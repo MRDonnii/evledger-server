@@ -827,7 +827,8 @@ class ChargingEngine:
             "ha": ha_info,
             "dry_run": dry_run,
             "ocpp_upstream_url": str(settings.get("ocpp_upstream_url") or "").strip(),
-            "refund_rate_kr": float(settings.get("refund_rate_kr") or 0.89),
+            "refund_enabled": str(settings.get("refund_enabled") or "0").lower() in ("1", "true", "yes"),
+            "refund_rate_kr": float(settings.get("refund_rate_kr") or 0.89) if str(settings.get("refund_enabled") or "0").lower() in ("1", "true", "yes") else 0.0,
             "stats": self.db.session_stats(),
         }
         await self._broadcast_ws()

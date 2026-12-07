@@ -771,14 +771,16 @@ def export_csv(_: dict = Depends(current_user)) -> PlainTextResponse:
 def get_monthly_report(month: str | None = None, _: dict = Depends(current_user)) -> dict[str, Any]:
     s = db.get_settings()
     rate = float(s.get("refund_rate_kr") or 0.89)
-    return db.monthly_refund_report(month_ym=month, refund_rate_kr=rate)
+    enabled = str(s.get("refund_enabled") or "0").lower() in ("1", "true", "yes")
+    return db.monthly_refund_report(month_ym=month, refund_rate_kr=rate, refund_enabled=enabled)
 
 
 @app.get("/api/reports/monthly.csv")
 def export_monthly_report_csv(month: str | None = None, _: dict = Depends(current_user)) -> PlainTextResponse:
     s = db.get_settings()
     rate = float(s.get("refund_rate_kr") or 0.89)
-    rep = db.monthly_refund_report(month_ym=month, refund_rate_kr=rate)
+    enabled = str(s.get("refund_enabled") or "0").lower() in ("1", "true", "yes")
+    rep = db.monthly_refund_report(month_ym=month, refund_rate_kr=rate, refund_enabled=enabled)
     buf = io.StringIO()
     cols = ["vehicle_name", "kind", "rfid_tag", "sessions", "kwh", "grid_kwh", "solar_kwh", "cost_kr", "refund_kr", "net_cost_kr"]
     w = csv.DictWriter(buf, fieldnames=cols, extrasaction="ignore")
@@ -797,7 +799,8 @@ def print_monthly_report(month: str | None = None, _: dict = Depends(current_use
     from html import escape
     s = db.get_settings()
     rate = float(s.get("refund_rate_kr") or 0.89)
-    rep = db.monthly_refund_report(month_ym=month, refund_rate_kr=rate)
+    enabled = str(s.get("refund_enabled") or "0").lower() in ("1", "true", "yes")
+    rep = db.monthly_refund_report(month_ym=month, refund_rate_kr=rate, refund_enabled=enabled)
     rows_html = "".join(
         f"<tr><td>{escape(g['vehicle_name'])}</td><td>{escape(g['kind'])}</td><td>{escape(g['rfid_tag'] or '–')}</td>"
         f"<td>{g['sessions']}</td><td>{g['kwh']:.1f} kWh</td><td>{g['grid_kwh']:.1f} kWh</td>"
@@ -812,7 +815,7 @@ def print_monthly_report(month: str | None = None, _: dict = Depends(current_use
     .kpi{{border:1px solid #cbd5e1;border-radius:10px;padding:12px}}.kpi span{{font-size:12px;color:#475569;display:block}}.kpi strong{{font-size:20px}}
     @media print{{.noprint{{display:none}}}}</style></head><body>
     <div style='display:flex;justify-content:space-between;align-items:center'><div><h1>⚡ EV Ledger — Månedlig afregning &amp; elrefusion</h1>
-    <div style='color:#475569'>Periode: <strong>{escape(rep['month'])}</strong> · Refusionssats: <strong>{rep['refund_rate_kr']:.2f} kr/kWh</strong> (elnet-kWh)</div></div>
+    <div style='color:#475569'>Periode: <strong>{escape(rep['month'])}</strong> · Refusionssats: <strong>{f"{rep['refund_rate_kr']:.2f} kr/kWh (elnet-kWh)" if rep.get('refund_enabled') else "Slået fra (suspend. i DK frem til 2028)"}</strong></div></div>
     <button class='noprint' onclick='window.print()' style='padding:8px 14px;border-radius:8px;border:0;background:#0284c7;color:#fff;font-weight:700;cursor:pointer'>🖨️ Udskriv / Gem PDF</button></div>
     <div class='kpis'>
       <div class='kpi'><span>Total opladet</span><strong>{rep['total_kwh']:.1f} kWh</strong></div>

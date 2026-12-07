@@ -2181,11 +2181,15 @@ async function loadRefundReport(month = "") {
         <td><strong>${g.net_cost_kr.toFixed(2).replace(".", ",")} kr</strong></td>
       </tr>
     `).join("") || `<tr><td colspan="9" class="muted">Ingen opladninger i ${escapeHtml(rep.month)}.</td></tr>`;
+    const offBanner = !rep.refund_enabled
+      ? `<div style="margin-bottom:10px;padding:9px 12px;border-radius:10px;background:rgba(148,163,184,.12);border:1px solid rgba(148,163,184,.28);font-size:12.5px;color:#cbd5e1">ℹ️ <strong>Dansk elrefusion er slået fra</strong> (forventes først tilbage i 2028). Du kan stadig se månedlig afregning pr. bil/RFID og slå refusion til igen under <em>Indstillinger → Styring</em>.</div>`
+      : "";
     body.innerHTML = `
+      ${offBanner}
       <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(160px,1fr));gap:10px;margin-bottom:12px">
         <div class="dep-card"><div class="muted small">Total opladet</div><strong style="font-size:18px">${rep.total_kwh.toFixed(1).replace(".", ",")} kWh</strong></div>
         <div class="dep-card"><div class="muted small">Elnet (refusionsberettiget)</div><strong style="font-size:18px;color:#38bdf8">${rep.total_grid_kwh.toFixed(1).replace(".", ",")} kWh</strong></div>
-        <div class="dep-card"><div class="muted small">Elrefusion (${rep.refund_rate_kr.toFixed(2).replace(".", ",")} kr/kWh)</div><strong style="font-size:18px;color:#4ade80">-${rep.total_refund_kr.toFixed(2).replace(".", ",")} kr</strong></div>
+        <div class="dep-card"><div class="muted small">${rep.refund_enabled ? `Elrefusion (${rep.refund_rate_kr.toFixed(2).replace(".", ",")} kr/kWh)` : "Elrefusion (slået fra)"}</div><strong style="font-size:18px;color:${rep.refund_enabled ? "#4ade80" : "#94a3b8"}">-${rep.total_refund_kr.toFixed(2).replace(".", ",")} kr</strong></div>
         <div class="dep-card"><div class="muted small">Netto udgift</div><strong style="font-size:18px">${rep.net_cost_kr.toFixed(2).replace(".", ",")} kr</strong></div>
       </div>
       <div class="table-wrap"><table><thead><tr><th>Bil</th><th>Type</th><th>RFID</th><th>Ladninger</th><th>Total kWh</th><th>Elnet kWh</th><th>Brutto</th><th>Elrefusion</th><th>Netto</th></tr></thead><tbody>${rows}</tbody></table></div>
@@ -2698,6 +2702,7 @@ async function loadSettings() {
   document.getElementById("s-batt-lock").checked = (s.battery_grid_lock || "1") === "1";
   document.getElementById("s-cloud-buf").value = s.solar_cloud_buffer_s || "180";
   if (document.getElementById("s-dry-run")) document.getElementById("s-dry-run").checked = String(s.dry_run || "").toLowerCase() === "true" || s.dry_run === "1";
+  if (document.getElementById("s-refund-enabled")) document.getElementById("s-refund-enabled").checked = String(s.refund_enabled || "0").toLowerCase() === "true" || s.refund_enabled === "1";
   if (document.getElementById("s-refund-rate")) document.getElementById("s-refund-rate").value = s.refund_rate_kr || "0.89";
   if (document.getElementById("s-business-rate")) document.getElementById("s-business-rate").value = s.business_rate_kr || "3.81";
   if (document.getElementById("s-business-cutoff")) document.getElementById("s-business-cutoff").value = s.business_cutoff_day || "0";
@@ -2981,6 +2986,7 @@ function setupForms() {
         battery_grid_lock: document.getElementById("s-batt-lock").checked ? "1" : "0",
         solar_cloud_buffer_s: document.getElementById("s-cloud-buf").value || "180",
         dry_run: document.getElementById("s-dry-run")?.checked ? "true" : "false",
+        refund_enabled: document.getElementById("s-refund-enabled")?.checked ? "1" : "0",
         refund_rate_kr: document.getElementById("s-refund-rate")?.value || "0.89",
         business_rate_kr: document.getElementById("s-business-rate")?.value || "3.81",
         business_cutoff_day: document.getElementById("s-business-cutoff")?.value || "0",

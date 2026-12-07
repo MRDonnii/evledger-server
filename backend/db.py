@@ -279,6 +279,8 @@ class Database:
                 "stromligning_api_key": "",
                 "business_rate_kr": "3.81",
                 "business_cutoff_day": "0",
+                "refund_enabled": "0",
+                "refund_rate_kr": "0.89",
             }
             for k, v in defaults.items():
                 conn.execute("INSERT OR IGNORE INTO settings (key, value) VALUES (?, ?)", (k, v))
@@ -728,8 +730,9 @@ class Database:
                         zf.write(f, arcname=f"uploads/{f.name}")
         return buf.getvalue()
 
-    def monthly_refund_report(self, month_ym: str | None = None, refund_rate_kr: float = 0.89) -> dict[str, Any]:
-        """Aggregate monthly sessions per vehicle/RFID with Danish electricity tax refund calculation."""
+    def monthly_refund_report(self, month_ym: str | None = None, refund_rate_kr: float = 0.89, refund_enabled: bool = False) -> dict[str, Any]:
+        """Aggregate monthly sessions per vehicle/RFID with optional Danish electricity tax refund calculation."""
+        eff_rate = float(refund_rate_kr) if refund_enabled else 0.0
         ym = month_ym or datetime.now(UTC).strftime("%Y-%m")
         with self.connect() as conn:
             rows = conn.execute(
@@ -752,8 +755,8 @@ class Database:
             grid_kwh = max(0.0, kwh - solar_kwh)
             cost = float(s.get("cost") or 0.0)
             kind = str(s.get("kind") or "home")
-            # Danish electricity tax refund applies to home grid-charged kWh
-            refund_kr = grid_kwh * refund_rate_kr if kind in ("home", "guest") else 0.0
+            # Danish electricity tax refund applies to home grid-charged kWh when enabled
+            refund_kr = grid_kwh * eff_rate if kind in ("home", "guest") else 0.0
             vname = s.get("vehicle_name") or "Ukendt bil"
             rfid = s.get("rfid_tag") or ""
             gkey = f"{vname}|{kind}|{rfid}"
@@ -807,7 +810,9 @@ class Database:
         return {
             "month": ym,
             "available_months": months_avail or [ym],
-            "refund_rate_kr": round(refund_rate_kr, 4),
+            "refund_enabled": bool(refund_enabled),
+            "configured_refund_rate_kr": round(refund_rate_kr, 4),
+            "refund_rate_kr": round(eff_rate, 4),
             "total_sessions": len(rows),
             "total_kwh": round(tot_kwh, 2),
             "total_grid_kwh": round(tot_grid_kwh, 2),

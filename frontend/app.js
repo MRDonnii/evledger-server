@@ -507,33 +507,83 @@ function renderHeroCockpit() {
 
   if (modeBarEl) {
     const curMode = String(v.charge_mode || "smart").toLowerCase();
+    const wpOn = Boolean(v.week_plan_enabled);
+    const otAct = Boolean(v.one_time_active);
+    const activeKey = otAct ? "onetime" : (curMode === "smart" && wpOn ? "schedule" : curMode);
     const modes = [
       { id: "smart", ico: "⚡", lbl: "Smart (billigst)", sub: "Automatisk elpris" },
+      { id: "schedule", ico: "📅", lbl: "Skema", sub: wpOn ? "Kalenderskema aktivt" : "Brug kalenderskema" },
+      { id: "onetime", ico: "🗺️", lbl: "Engangstur", sub: otAct ? `${Math.round(v.one_time_target_soc || 100)} % planlagt` : "Sæt enkelt tur" },
       ...(hasSolar ? [{ id: "pv_only", ico: "☀️", lbl: "Kun sol", sub: "100 % soloverskud" }] : []),
       { id: "now", ico: "🚀", lbl: "Lad nu", sub: "Fuld styrke straks" },
       { id: "pause", ico: "⏸️", lbl: "Pause", sub: "Sæt på hold" },
       { id: "off", ico: "⏹️", lbl: "Fra", sub: "Ingen opladning" },
     ];
+    const defaultOt = (() => {
+      const d = new Date(Date.now() + 86400000);
+      d.setHours(8, 0, 0, 0);
+      return new Date(d.getTime() - d.getTimezoneOffset() * 60000).toISOString().slice(0, 16);
+    })();
+    const otDrawerHtml = window._heroOtOpen ? `
+      <div style="margin-top:10px;padding:12px 14px;border-radius:14px;background:rgba(30,41,59,.82);border:1px solid rgba(167,139,250,.45);display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap">
+        <div>
+          <strong style="font-size:13px;color:#e9d5ff">🗺️ Planlæg engangstur</strong>
+          <div class="muted small">Overtrumfer midlertidigt ugeplanen og nulstilles automatisk efter afgang.</div>
+        </div>
+        ${otAct ? `
+          <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap">
+            <span class="small" style="color:#e9d5ff"><strong>${escapeHtml(v.active_schedule_label || v.one_time_deadline)}</strong></span>
+            <button type="button" class="dep-chip" style="border-color:rgba(248,113,113,.5);color:#fca5a5" id="hc-ot-cancel">✕ Annullér engangstur</button>
+            <button type="button" class="dep-chip" id="hc-ot-close">Luk</button>
+          </div>
+        ` : `
+          <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap">
+            <input type="datetime-local" id="hc-ot-dt" class="dep-time-input" style="max-width:200px" value="${defaultOt}" />
+            <select id="hc-ot-soc" class="dep-time-input" style="width:84px">
+              <option value="80">80 %</option>
+              <option value="90">90 %</option>
+              <option value="100" selected>100 %</option>
+            </select>
+            <button type="button" class="dep-chip active" id="hc-ot-save">🚀 Bekræft engangstur</button>
+            <button type="button" class="dep-chip" id="hc-ot-close">Luk</button>
+          </div>
+        `}
+      </div>
+    ` : "";
+
     modeBarEl.innerHTML = `<div class="hc-mode-bar">${modes.map((m) => {
-      const isAct = curMode === m.id;
+      const isAct = activeKey === m.id;
       const isArm = _heroArmedMode === m.id;
+      const armTxt = m.id === "onetime" ? (otAct ? "Tryk igen for at rette/stoppe" : "Tryk igen for at vælge tid") : "Tryk igen for at aktivere";
       return `<button type="button" class="hc-mode-btn ${isAct ? "active" : ""} ${isArm ? "armed" : ""}" data-hmode="${m.id}">
         <span class="m-ico">${m.ico}</span>
         <span class="m-lbl">${m.lbl}</span>
-        <span class="m-sub">${isArm ? "Tryk igen for at aktivere" : (isAct ? "Aktiv nu" : m.sub)}</span>
+        <span class="m-sub">${isArm ? armTxt : (isAct ? "Aktiv nu" : m.sub)}</span>
         ${isArm ? `<span class="m-prog"></span>` : ""}
       </button>`;
-    }).join("")}</div>`;
+    }).join("")}</div>${otDrawerHtml}`;
 
     modeBarEl.querySelectorAll("[data-hmode]").forEach((btn) => {
       btn.addEventListener("click", async () => {
         const mode = btn.dataset.hmode;
-        if (mode === curMode && !_heroArmedMode) return;
+        if (mode === activeKey && mode !== "onetime" && !_heroArmedMode) return;
         if (_heroArmedMode === mode) {
           clearTimeout(_heroArmTimer);
           _heroArmedMode = null;
+          if (mode === "onetime") {
+            window._heroOtOpen = true;
+            renderHeroCockpit();
+            return;
+          }
+          window._heroOtOpen = false;
           renderHeroCockpit();
-          await api(`/api/vehicles/${v.id}`, { method: "PATCH", body: JSON.stringify({ charge_mode: mode }) });
+          if (mode === "schedule") {
+            await api(`/api/vehicles/${v.id}`, { method: "PATCH", body: JSON.stringify({ charge_mode: "smart", week_plan_enabled: true, one_time_deadline: "", one_time_target_soc: null }) });
+          } else if (mode === "smart") {
+            await api(`/api/vehicles/${v.id}`, { method: "PATCH", body: JSON.stringify({ charge_mode: "smart", week_plan_enabled: false, one_time_deadline: "", one_time_target_soc: null }) });
+          } else {
+            await api(`/api/vehicles/${v.id}`, { method: "PATCH", body: JSON.stringify({ charge_mode: mode }) });
+          }
           await refreshAll();
           return;
         }
@@ -542,6 +592,24 @@ function renderHeroCockpit() {
         renderHeroCockpit();
         _heroArmTimer = setTimeout(() => { _heroArmedMode = null; renderHeroCockpit(); }, 5000);
       });
+    });
+
+    document.getElementById("hc-ot-close")?.addEventListener("click", () => {
+      window._heroOtOpen = false;
+      renderHeroCockpit();
+    });
+    document.getElementById("hc-ot-save")?.addEventListener("click", async () => {
+      const dt = document.getElementById("hc-ot-dt")?.value;
+      const soc = Number(document.getElementById("hc-ot-soc")?.value || 100);
+      if (!dt) return;
+      window._heroOtOpen = false;
+      await api(`/api/vehicles/${v.id}`, { method: "PATCH", body: JSON.stringify({ charge_mode: "smart", one_time_deadline: dt, one_time_target_soc: soc }) });
+      await refreshAll();
+    });
+    document.getElementById("hc-ot-cancel")?.addEventListener("click", async () => {
+      window._heroOtOpen = false;
+      await api(`/api/vehicles/${v.id}`, { method: "PATCH", body: JSON.stringify({ one_time_deadline: "", one_time_target_soc: null }) });
+      await refreshAll();
     });
   }
 }

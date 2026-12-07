@@ -1718,15 +1718,16 @@ function renderPriceChart() {
   const tip = document.getElementById("chart-tooltip");
   if (!canvas || !shell) return;
 
-  const cssW = Math.max(320, shell.clientWidth || 760);
-  const cssH = 260;
+  const cssW = Math.max(280, shell.clientWidth || 760);
+  const isNarrow = cssW < 460;
+  const cssH = isNarrow ? 210 : 260;
   const dpr = Math.min(window.devicePixelRatio || 1, 2);
   canvas.width = Math.round(cssW * dpr);
   canvas.height = Math.round(cssH * dpr);
   canvas.style.width = `${cssW}px`;
   canvas.style.height = `${cssH}px`;
 
-  const padL = 52, padR = 44, padT = 24, padB = 32;
+  const padL = isNarrow ? 28 : 52, padR = isNarrow ? 26 : 44, padT = isNarrow ? 16 : 24, padB = isNarrow ? 26 : 32;
   const plotW = cssW - padL - padR;
   const plotH = cssH - padT - padB;
   const stepX = plotW / points.length;

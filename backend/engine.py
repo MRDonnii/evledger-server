@@ -80,6 +80,7 @@ class ChargingEngine:
         self._task: asyncio.Task | None = None
         self._running = False
         self._last_limit_sync: dict[str, tuple[int, float]] = {}
+        self._startup_grace_until: float = 0.0
         self._active_trips: dict[str, dict[str, Any]] = {}
         self.reload_drivers()
 
@@ -242,6 +243,7 @@ class ChargingEngine:
 
     async def start(self) -> None:
         self._running = True
+        self._startup_grace_until = time_mod.time() + 25.0
         await self.prices.refresh_if_due(self.db.get_settings(), force=True)
         await self.tick()
         self._task = asyncio.create_task(self._loop(), name="evledger_engine")
@@ -725,7 +727,11 @@ class ChargingEngine:
                         await drv.set_current(a_cmd)
                         await drv.start()
                 elif action == Action.STOP:
-                    if dry_run:
+                    # Survive server restarts cleanly: never send STOP during the first 25s startup grace
+                    # unless explicitly paused/off, target reached, or fuse overload protection triggered.
+                    if time_mod.time() < self._startup_grace_until and status_text not in ("paused", "manual", "target_reached", "fuse_overload_protection"):
+                        _LOGGER.info("Startup grace: keeping active charge on %s (status=%s)", ch.get("name"), status_text)
+                    elif dry_run:
                         shadow_action = "🧪 Dry-Run: Ville stoppe ladning"
                     else:
                         await drv.stop()
@@ -1088,22 +1094,75 @@ class ChargingEngine:
             top_up_soc=top_up_soc,
             top_up_window_h=float(v.get("top_up_window_h", 3.0)),
         )
-        sched = plan_core.build_schedule(inp, now_local.astimezone(UTC))
-        blocks = []
-        for b in sched.blocks:
-            dur_h = max(0.05, (b.end - b.start).total_seconds() / 3600.0)
-            b_kw = b.kwh / dur_h
-            b_amps = max(6, min(16, round((b_kw * 1000.0) / (3 * 230.0))))
-            blocks.append({
-                "start": b.start.astimezone(LOCAL_TZ).isoformat(),
-                "end": b.end.astimezone(LOCAL_TZ).isoformat(),
-                "kwh": round(b.kwh, 2),
-                "cost": round(b.cost, 2),
-                "kw": round(b_kw, 1),
-                "amps": b_amps,
-                "throttled": b_kw < (11.0 * 0.92),
+        # Persist & restore active charging blocks across restarts so an ongoing block is never
+        # dropped or rescheduled mid-session when EV Ledger or Home Assistant restarts.
+        now_utc = now_local.astimezone(UTC)
+        plan_key = f"active_plan:{v['id']}"
+        saved_plan = self.db.get_archive(plan_key)
+        restored_blocks = None
+        if v.get("plugged") and isinstance(saved_plan, dict):
+            try:
+                sp_mode = saved_plan.get("mode")
+                sp_target = float(saved_plan.get("target_soc") or 0)
+                sp_deadline = datetime.fromisoformat(saved_plan["deadline"])
+                sp_blocks = saved_plan.get("blocks") or []
+                has_live_block = any(
+                    datetime.fromisoformat(b["start"]).astimezone(UTC) <= now_utc < datetime.fromisoformat(b["end"]).astimezone(UTC)
+                    for b in sp_blocks
+                )
+                if (
+                    sp_mode == mode
+                    and abs(sp_target - eff_target) < 1.0
+                    and sp_deadline > now_utc
+                    and has_live_block
+                    and float(v.get("soc") or 0) < eff_target - 0.5
+                ):
+                    restored_blocks = [
+                        b for b in sp_blocks
+                        if datetime.fromisoformat(b["end"]).astimezone(UTC) > now_utc
+                    ]
+            except Exception:
+                restored_blocks = None
+
+        if restored_blocks is not None:
+            blocks = restored_blocks
+            nxt = None
+            for b in blocks:
+                if datetime.fromisoformat(b["end"]).astimezone(UTC) > now_utc:
+                    nxt = type("_Blk", (), {
+                        "start": datetime.fromisoformat(b["start"]).astimezone(UTC),
+                        "end": datetime.fromisoformat(b["end"]).astimezone(UTC),
+                        "kwh": float(b.get("kwh") or 0),
+                    })()
+                    break
+        else:
+            sched = plan_core.build_schedule(inp, now_utc)
+            blocks = []
+            for b in sched.blocks:
+                dur_h = max(0.05, (b.end - b.start).total_seconds() / 3600.0)
+                b_kw = b.kwh / dur_h
+                b_amps = max(6, min(16, round((b_kw * 1000.0) / (3 * 230.0))))
+                blocks.append({
+                    "start": b.start.astimezone(LOCAL_TZ).isoformat(),
+                    "end": b.end.astimezone(LOCAL_TZ).isoformat(),
+                    "kwh": round(b.kwh, 2),
+                    "cost": round(b.cost, 2),
+                    "kw": round(b_kw, 1),
+                    "amps": b_amps,
+                    "throttled": b_kw < (11.0 * 0.92),
+                })
+            nxt = sched.next_block(now_utc)
+
+        if v.get("plugged") and blocks:
+            self.db.set_archive(plan_key, {
+                "mode": mode,
+                "target_soc": eff_target,
+                "deadline": deadline.astimezone(UTC).isoformat(),
+                "blocks": blocks,
             })
-        nxt = sched.next_block(now_local.astimezone(UTC))
+        elif not v.get("plugged"):
+            if saved_plan is not None:
+                self.db.set_archive(plan_key, None)
         skip_advice: dict[str, Any] | None = None
         if v.get("session_target_soc") is None and len(blocks) >= 2 and v.get("soc") is not None:
             cur_soc_f = float(v["soc"])

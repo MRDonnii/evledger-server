@@ -545,10 +545,10 @@ function renderHeroCockpit() {
 
   const wbIco = mkWallboxSvg(cableCol, charging);
   const wbSub = charging ? `${fmtW(chPowerW)}${ch?.current_a >= 1 ? ` · ${Math.round(ch.current_a)} A` : ""}` : (plugged ? "Tilsluttet" : "Klar");
-  const carCablePath = "M524.0 252.0 L519.0 258.0 L513.2 264.0 L507.9 270.0 L503.6 276.0 L500.4 282.0 L498.0 288.0 L496.0 294.0 L494.1 300.0 L492.4 306.0 L490.5 312.0 L488.8 318.0 L487.4 324.0 L486.0 330.0 L484.5 336.0 L483.0 342.0 L481.6 348.0 L480.5 354.0 L479.5 360.0 L478.2 366.0 L476.8 372.0 L475.5 378.0 L474.2 384.0 L472.8 390.0 L471.5 396.0 L470.2 402.0 L468.8 408.0 L467.2 414.0 L465.8 420.0 L464.2 426.0 L462.4 432.0 L460.1 438.0 L457.6 444.0 L453.8 450.5 L448.1 457.4 L442.0 463.1 L436.0 467.2 L430.0 470.5 L424.0 473.4 L418.0 476.0 L412.0 478.2 L406.0 480.1 L400.0 482.0 L394.0 483.8 L388.0 485.1 L382.0 486.4 L376.0 487.6 L370.0 488.9 L364.0 490.0";
+  const carCablePath = "M812.6 391.6 L791.7 406.1 L775.3 429.6 L766.3 452.4 L759.3 475.4 L753.5 498.3 L748.0 521.1 L742.9 544.0 L738.3 566.6 L733.2 589.9 L728.2 612.4 L722.7 635.4 L715.5 658.3 L705.5 681.8 L691.9 698.4 L668.7 716.0 L645.4 726.1 L622.2 733.6 L599.0 739.4 L575.8 743.8 L552.6 746.7 L529.3 747.4 L506.1 745.1 L482.9 739.5 L459.7 729.0 L436.5 711.9 L420.8 695.9 L405.8 673.5 L395.0 651.0 L387.1 628.0 L381.7 605.1 L378.1 582.2 L376.2 559.2 L374.9 535.9 L374.5 513.5 L373.8 496.0";
   // Stage coordinates (viewBox 440 x 116): car image (310px wide, centered in 440px -> left=65px)
-  // Cable tip in car image is at 364/889 = 40.94% -> x = 65 + 310*0.4094 = 192
-  const dropX = 192;
+  // Pedestal base in car image is at 374/1376 = 27.18% -> x = 65 + 310*0.2718 = 149
+  const dropX = 149;
   const wbX = 128;
   const wbY = 64;
   const srcX = 352;
@@ -592,7 +592,7 @@ function renderHeroCockpit() {
         <div class="hc-car-wrap">
           <img src="${carImg}" onerror="this.onerror=null;this.src='${fallbackImg}'" alt="${v.name}" class="hc-car-img ${charging ? "is-charging" : ""}" />
           ${(charging || plugged) && carImg.endsWith("_charging.webp") ? `
-            <svg class="hc-car-cable-overlay" viewBox="0 0 889 504" aria-hidden="true">
+            <svg class="hc-car-cable-overlay" viewBox="0 0 1376 768" aria-hidden="true">
               <defs>
                 <filter id="hc-car-glow" x="-30%" y="-30%" width="160%" height="160%">
                   <feGaussianBlur stdDeviation="4" result="b"/><feMerge><feMergeNode in="b"/><feMergeNode in="SourceGraphic"/></feMerge>

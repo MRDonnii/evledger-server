@@ -15720,11 +15720,11 @@ var TF_CSS = `
   --warn:var(--dashboard-warning,var(--warning-color,#f59e0b));--crit:var(--error-color,#ef4444);--idle:var(--secondary-text-color,#94a3b8);
   --tx:var(--primary-text-color,#16202c);--mu:var(--secondary-text-color,#64748b);--tone:var(--info);--bat:var(--good)}
 *{box-sizing:border-box}
-ha-card{display:block;position:relative;height:var(--tf-h);box-sizing:border-box;
+ha-card{display:block;position:relative;min-height:var(--tf-h);height:auto;box-sizing:border-box;
   background:var(--ha-card-background,var(--card-background-color,#fff));border:var(--ha-card-border-width,1px) solid var(--ha-card-border-color,var(--divider-color,rgba(0,0,0,.08)));box-shadow:var(--ha-card-box-shadow,none);overflow:hidden;isolation:isolate;padding:10px 12px;border-radius:var(--ha-card-border-radius,22px);cursor:pointer;
   -webkit-tap-highlight-color:transparent;user-select:none;-webkit-user-select:none;font-variant-numeric:tabular-nums;color:var(--tx)}
-.tf{position:relative;height:100%;display:grid;grid-template-columns:minmax(0,1fr) var(--side,128px);grid-template-rows:minmax(0,1fr);column-gap:10px}
-@container (min-width:700px){ha-card{--tf-h:138px;padding:11px 16px}.tf{--side:312px;column-gap:16px}
+.tf{position:relative;min-height:calc(var(--tf-h) - 20px);display:grid;grid-template-columns:minmax(0,1fr) var(--side,108px);grid-template-rows:minmax(0,1fr);column-gap:8px}
+@container (min-width:700px){ha-card{height:var(--tf-h);--tf-h:138px;padding:11px 16px}.tf{height:100%;--side:312px;column-gap:16px}
   .side .when{position:absolute;left:0;top:2px;width:96px}.side .car{height:92px;bottom:6px;right:-4px}}
 /* charging away: Tesla red for DC fast charging, gold for public AC, with denser, faster flow for DC */
 .tf[data-away=dc]{--chg:#e82127}.tf[data-away=ac]{--chg:#f2a516}
@@ -15764,8 +15764,8 @@ ha-card{display:block;position:relative;height:var(--tf-h);box-sizing:border-box
 .t1>span{overflow:hidden;text-overflow:ellipsis}
 .kw{flex:none;color:var(--chg);font-weight:650}
 .kw[hidden]{display:none}
-.t2{display:flex;align-items:center;gap:6px;min-width:0;font-size:12px;color:var(--mu);white-space:nowrap}
-.t2>span{overflow:hidden;text-overflow:ellipsis}
+.t2{display:flex;align-items:center;flex-wrap:wrap;gap:4px 6px;min-width:0;font-size:11.5px;color:var(--mu);white-space:normal}
+.t2>span{white-space:normal;line-height:1.25}
 .chip{flex:none;display:inline-flex;align-items:center;gap:5px;padding:2px 8px 2px 6px;border-radius:999px;font-size:10.5px;font-weight:700;letter-spacing:.02em;
   color:color-mix(in srgb,var(--tone) 78%,var(--tx));background:color-mix(in srgb,var(--tone) 14%,transparent);transition:color .5s,background .5s}
 .chip b{width:6px;height:6px;border-radius:50%;background:var(--tone);position:relative}
@@ -15848,12 +15848,12 @@ ha-card{display:block;position:relative;height:var(--tf-h);box-sizing:border-box
 .ticks span{position:absolute;transform:translateX(-50%);white-space:nowrap;transition:left .7s cubic-bezier(.16,1,.3,1)}
 .ticks span.n{transform:none;color:var(--tx)}
 .ticks span.r{color:color-mix(in srgb,var(--tone) 80%,var(--tx));font-weight:750}
-.row{display:flex;align-items:center;gap:6px;min-width:0;height:24px;margin-right:6px}
-.info{all:unset;flex:1 1 auto;min-width:0;display:flex;align-items:center;gap:5px;font-size:11.5px;color:color-mix(in srgb,var(--it,var(--mu)) 80%,var(--tx));cursor:default}
+.row{display:flex;align-items:center;flex-wrap:wrap;gap:5px 8px;min-width:0;margin-right:4px}
+.info{all:unset;flex:1 1 200px;min-width:0;display:flex;align-items:center;gap:5px;font-size:11.5px;color:color-mix(in srgb,var(--it,var(--mu)) 80%,var(--tx));cursor:default}
 .info[data-sheet]{cursor:pointer}
 .info[data-tone=warn]{--it:var(--warn)}.info[data-tone=good]{--it:var(--good)}.info[data-tone=info]{--it:var(--info)}.info[data-tone=chg]{--it:var(--chg)}
 .info ha-icon{--mdc-icon-size:15px;flex:none;color:var(--it,var(--mu))}
-.info span{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.info span{white-space:normal;line-height:1.25}
 .info[hidden]{visibility:hidden}
 .acts{flex:none;display:flex;gap:5px}
 .btn{all:unset;position:relative;overflow:hidden;display:inline-flex;align-items:center;gap:4px;height:24px;padding:0 10px 0 8px;border-radius:999px;cursor:pointer;

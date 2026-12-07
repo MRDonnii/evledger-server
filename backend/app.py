@@ -15,6 +15,7 @@ from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
 from .auth import SESSION_COOKIE, AuthManager, make_auth_deps
+from .catalog.car_images import resolve_default_car_image
 from .catalog import (
     catalog_summary,
     search_chargers,
@@ -208,7 +209,11 @@ def api_catalog_summary(_: dict = Depends(current_user)) -> dict[str, Any]:
 
 @app.get("/api/catalog/ev-models")
 def api_catalog_ev_models(q: str = "", brand: str = "", chemistry: str = "", _: dict = Depends(current_user)) -> list[dict[str, Any]]:
-    return search_ev_models(q=q, brand=brand, chemistry=chemistry)
+    rows = search_ev_models(q=q, brand=brand, chemistry=chemistry)
+    return [
+        {**m, "image_url": resolve_default_car_image(m.get("key", ""), f"{m.get('brand', '')} {m.get('model', '')}", m.get("body_style", "sedan"))}
+        for m in rows
+    ]
 
 
 @app.get("/api/catalog/chargers")

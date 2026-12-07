@@ -214,11 +214,9 @@ function renderDashboard() {
         </div>
 
         ${v ? `
-          ${v.image_url ? `
-            <div class="car-stage ${isCharging ? "is-charging" : ""}">
-              <img src="${v.image_url}" alt="${v.name}" class="car-photo" />
-            </div>
-          ` : ""}
+          <div class="car-stage ${isCharging ? "is-charging" : ""}">
+            <img src="${v.resolved_image_url || v.image_url || v.default_image_url || "/static/cars/generic_sedan.svg"}" onerror="this.onerror=null;this.src='${v.default_image_url || "/static/cars/generic_sedan.svg"}'" alt="${v.name}" class="car-photo" />
+          </div>
           ${renderBatteryBar(ch, v, soc, isCharging, isPlugged)}
           <div class="car-customizer" style="margin-top:8px">
             <div class="body-pills">
@@ -442,8 +440,9 @@ function renderHeroCockpit() {
   const statusLabel = charging ? `Lader · ${(chPowerW / 1000).toFixed(1).replace(".", ",")} kW` : (plugged ? "Tilsluttet" : "Parkeret");
   const statusCls = charging ? "charging" : (plugged ? "plugged" : "idle");
 
-  // Auto-switch car photo: reversed charging car when plugged/charging, parked car otherwise
-  const baseImg = v.image_url || "";
+  // Auto-switch car photo: custom uploaded photo (with _charging.webp if present), otherwise built-in model SVG or neutral fallback
+  const fallbackImg = v.default_image_url || "/static/cars/generic_sedan.svg";
+  const baseImg = v.resolved_image_url || v.image_url || fallbackImg;
   const carImg = (charging || plugged) && baseImg.endsWith(".webp") ? baseImg.replace(/\.webp$/, "_charging.webp") : baseImg;
 
   // Ring stroke calculation (r = 54, circumference = 339.3)
@@ -580,7 +579,7 @@ function renderHeroCockpit() {
 
       <div class="hc-car-stage">
         <div class="hc-car-wrap">
-          <img src="${carImg}" onerror="this.src='${baseImg}'" alt="${v.name}" class="hc-car-img ${charging ? "is-charging" : ""}" />
+          <img src="${carImg}" onerror="this.onerror=null;this.src='${fallbackImg}'" alt="${v.name}" class="hc-car-img ${charging ? "is-charging" : ""}" />
           ${(charging || plugged) && carImg.endsWith("_charging.webp") ? `
             <svg class="hc-car-cable-overlay" viewBox="0 0 889 504" aria-hidden="true">
               <defs>

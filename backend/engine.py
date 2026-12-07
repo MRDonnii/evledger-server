@@ -10,6 +10,7 @@ from zoneinfo import ZoneInfo
 
 import httpx
 
+from .catalog.car_images import resolve_car_image, resolve_default_car_image
 from .commute import compute_commute_advice, fetch_weather_forecast
 from .core import plan as plan_core
 from .core import solar as solar_core
@@ -380,9 +381,12 @@ class ChargingEngine:
                 v, self.prices.slots, now_local, recent_trips=v_trips, weather_by_date=weather_by_date
             )
             plan_info = self._plan_vehicle(v, now_local, commute_advice=commute_advice)
+            default_img = resolve_default_car_image(v.get("model_key", ""), v.get("name", ""), v.get("body_style", "sedan"))
             live_vehicles[v["id"]] = {
                 **self.db.mask_row(v),
                 **plan_info,
+                "default_image_url": default_img,
+                "resolved_image_url": resolve_car_image(v.get("model_key", ""), v.get("name", ""), v.get("body_style", "sedan"), v.get("image_url", "")),
                 "supports_commands": bool(getattr(vdrv, "supports_commands", False)),
                 "telemetry": self.db.get_archive(f"veh_tel_{v['id']}") or {},
                 "commute_advice": commute_advice,

@@ -1,0 +1,59 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 640 280" fill="none">
+  <defs>
+    <linearGradient id="paint" x1="0" y1="0" x2="0.15" y2="1">
+      <stop offset="0%" stop-color="#cbd5e1"/>
+      <stop offset="48%" stop-color="#64748b"/>
+      <stop offset="100%" stop-color="#1e293b"/>
+    </linearGradient>
+    <linearGradient id="glass" x1="0" y1="0" x2="0.2" y2="1">
+      <stop offset="0%" stop-color="#334155" stop-opacity="0.92"/>
+      <stop offset="55%" stop-color="#0f172a" stop-opacity="0.96"/>
+      <stop offset="100%" stop-color="#020617"/>
+    </linearGradient>
+    <radialGradient id="rimGrad" cx="45%" cy="35%" r="65%">
+      <stop offset="0%" stop-color="#475569"/>
+      <stop offset="100%" stop-color="#111827"/>
+    </radialGradient>
+    <radialGradient id="shadow" cx="50%" cy="50%" r="50%">
+      <stop offset="0%" stop-color="#000000" stop-opacity="0.65"/>
+      <stop offset="70%" stop-color="#000000" stop-opacity="0.24"/>
+      <stop offset="100%" stop-color="#000000" stop-opacity="0"/>
+    </radialGradient>
+    <filter id="ledGlow" x="-40%" y="-40%" width="180%" height="180%">
+      <feGaussianBlur stdDeviation="3.5" result="b"/>
+      <feMerge><feMergeNode in="b"/><feMergeNode in="SourceGraphic"/></feMerge>
+    </filter>
+  </defs>
+  <ellipse cx="322" cy="240" rx="268" ry="20" fill="url(#shadow)"/>
+  <path d="M68 188 C62 162 78 142 122 135 L196 124 C244 84 304 68 378 68 C438 68 486 88 532 124 L574 138 C592 146 598 164 594 188 L586 206 C583 214 576 218 566 218 L516 218 C516 178 442 178 442 218 L212 218 C212 178 138 178 138 218 L86 218 C74 218 68 206 68 188 Z" fill="url(#paint)" stroke="rgba(226,232,240,0.28)" stroke-width="1.8" stroke-linejoin="round"/>
+  <path d="M212 124 C252 90 306 77 374 77 C426 77 468 92 508 124 L434 128 L212 124 Z" fill="url(#glass)" stroke="rgba(148,163,184,0.28)" stroke-width="1.3" stroke-linejoin="round"/>
+  <path d="M128 146 C220 138 415 138 552 146" stroke="rgba(248,250,252,0.34)" stroke-width="2.2" stroke-linecap="round" fill="none"/>
+  
+  <path d="M78 152 L116 152 M100 144 L100 160" stroke="#e0f2fe" stroke-width="4" stroke-linecap="round" filter="url(#ledGlow)"/>
+  <path d="M532 146 L590 154" stroke="#f87171" stroke-width="4.5" stroke-linecap="round" filter="url(#ledGlow)"/>
+  
+      <g>
+        <circle cx="175" cy="212" r="34" fill="#090d16" stroke="#1e293b" stroke-width="2.5"/>
+        <circle cx="175" cy="212" r="23.1" fill="url(#rimGrad)" stroke="#475569" stroke-width="1.5"/>
+        <g stroke="#94a3b8" stroke-width="2" stroke-linecap="round" opacity="0.72">
+          <line x1="175" y1="191.9" x2="175" y2="232.1"/>
+          <line x1="154.9" y1="212" x2="195.1" y2="212"/>
+          <line x1="159" y1="196" x2="191" y2="228"/>
+          <line x1="191" y1="196" x2="159" y2="228"/>
+        </g>
+        <circle cx="175" cy="212" r="8.2" fill="#0f172a" stroke="#cbd5e1" stroke-width="1.4"/>
+      </g>
+  
+      <g>
+        <circle cx="479" cy="212" r="34" fill="#090d16" stroke="#1e293b" stroke-width="2.5"/>
+        <circle cx="479" cy="212" r="23.1" fill="url(#rimGrad)" stroke="#475569" stroke-width="1.5"/>
+        <g stroke="#94a3b8" stroke-width="2" stroke-linecap="round" opacity="0.72">
+          <line x1="479" y1="191.9" x2="479" y2="232.1"/>
+          <line x1="458.9" y1="212" x2="499.1" y2="212"/>
+          <line x1="463" y1="196" x2="495" y2="228"/>
+          <line x1="495" y1="196" x2="463" y2="228"/>
+        </g>
+        <circle cx="479" cy="212" r="8.2" fill="#0f172a" stroke="#cbd5e1" stroke-width="1.4"/>
+      </g>
+  <text x="320" y="268" text-anchor="middle" fill="rgba(148,163,184,0.55)" font-family="system-ui,sans-serif" font-size="11" font-weight="600" letter-spacing="1.4">POLESTAR 2</text>
+</svg>

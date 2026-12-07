@@ -1,0 +1,59 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 640 280" fill="none">
+  <defs>
+    <linearGradient id="paint" x1="0" y1="0" x2="0.15" y2="1">
+      <stop offset="0%" stop-color="#94a3b8"/>
+      <stop offset="48%" stop-color="#334155"/>
+      <stop offset="100%" stop-color="#0f172a"/>
+    </linearGradient>
+    <linearGradient id="glass" x1="0" y1="0" x2="0.2" y2="1">
+      <stop offset="0%" stop-color="#334155" stop-opacity="0.92"/>
+      <stop offset="55%" stop-color="#0f172a" stop-opacity="0.96"/>
+      <stop offset="100%" stop-color="#020617"/>
+    </linearGradient>
+    <radialGradient id="rimGrad" cx="45%" cy="35%" r="65%">
+      <stop offset="0%" stop-color="#475569"/>
+      <stop offset="100%" stop-color="#111827"/>
+    </radialGradient>
+    <radialGradient id="shadow" cx="50%" cy="50%" r="50%">
+      <stop offset="0%" stop-color="#000000" stop-opacity="0.65"/>
+      <stop offset="70%" stop-color="#000000" stop-opacity="0.24"/>
+      <stop offset="100%" stop-color="#000000" stop-opacity="0"/>
+    </radialGradient>
+    <filter id="ledGlow" x="-40%" y="-40%" width="180%" height="180%">
+      <feGaussianBlur stdDeviation="3.5" result="b"/>
+      <feMerge><feMergeNode in="b"/><feMergeNode in="SourceGraphic"/></feMerge>
+    </filter>
+  </defs>
+  <ellipse cx="322" cy="240" rx="268" ry="20" fill="url(#shadow)"/>
+  <path d="M58 192 C54 166 74 146 122 138 L206 126 C256 86 314 74 388 74 C448 74 494 94 536 128 L580 142 C598 150 604 168 598 192 L590 208 C586 216 578 218 568 218 L518 218 C518 178 444 178 444 218 L208 218 C208 178 134 178 134 218 L80 218 C68 218 60 206 58 192 Z" fill="url(#paint)" stroke="rgba(226,232,240,0.28)" stroke-width="1.8" stroke-linejoin="round"/>
+  <path d="M222 126 C264 94 316 83 382 83 C434 83 474 98 512 128 L434 130 L222 126 Z" fill="url(#glass)" stroke="rgba(148,163,184,0.28)" stroke-width="1.3" stroke-linejoin="round"/>
+  <path d="M128 146 C220 138 415 138 552 146" stroke="rgba(248,250,252,0.34)" stroke-width="2.2" stroke-linecap="round" fill="none"/>
+  
+  <g fill="#e0f2fe" filter="url(#ledGlow)"><rect x="94" y="148" width="9" height="6" rx="1"/><rect x="108" y="147" width="9" height="6" rx="1"/><rect x="122" y="146" width="9" height="6" rx="1"/></g>
+  <g fill="#ef4444" filter="url(#ledGlow)"><rect x="524" y="146" width="8" height="6" rx="1"/><rect x="536" y="147" width="8" height="6" rx="1"/><rect x="548" y="149" width="8" height="6" rx="1"/></g>
+  
+      <g>
+        <circle cx="171" cy="212" r="35" fill="#090d16" stroke="#1e293b" stroke-width="2.5"/>
+        <circle cx="171" cy="212" r="23.8" fill="url(#rimGrad)" stroke="#475569" stroke-width="1.5"/>
+        <g stroke="#94a3b8" stroke-width="2" stroke-linecap="round" opacity="0.72">
+          <line x1="171" y1="191.2" x2="171" y2="232.8"/>
+          <line x1="150.2" y1="212" x2="191.8" y2="212"/>
+          <line x1="155" y1="196" x2="187" y2="228"/>
+          <line x1="187" y1="196" x2="155" y2="228"/>
+        </g>
+        <circle cx="171" cy="212" r="8.4" fill="#0f172a" stroke="#cbd5e1" stroke-width="1.4"/>
+      </g>
+  
+      <g>
+        <circle cx="481" cy="212" r="35" fill="#090d16" stroke="#1e293b" stroke-width="2.5"/>
+        <circle cx="481" cy="212" r="23.8" fill="url(#rimGrad)" stroke="#475569" stroke-width="1.5"/>
+        <g stroke="#94a3b8" stroke-width="2" stroke-linecap="round" opacity="0.72">
+          <line x1="481" y1="191.2" x2="481" y2="232.8"/>
+          <line x1="460.2" y1="212" x2="501.8" y2="212"/>
+          <line x1="465" y1="196" x2="497" y2="228"/>
+          <line x1="497" y1="196" x2="465" y2="228"/>
+        </g>
+        <circle cx="481" cy="212" r="8.4" fill="#0f172a" stroke="#cbd5e1" stroke-width="1.4"/>
+      </g>
+  <text x="320" y="268" text-anchor="middle" fill="rgba(148,163,184,0.55)" font-family="system-ui,sans-serif" font-size="11" font-weight="600" letter-spacing="1.4">HYUNDAI IONIQ 6</text>
+</svg>

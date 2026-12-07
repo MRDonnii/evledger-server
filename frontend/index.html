@@ -377,24 +377,32 @@
           </div>
         </form>
 
-        <!-- SUBTAB: UGESKEMA (FULL WIDTH) -->
+        <!-- SUBTAB: UGESKEMA (INTERAKTIVT KALENDERSKEMA) -->
         <div class="settings-pane hidden" data-pane="schedule">
           <div class="card">
             <div class="card-head">
               <div>
-                <h2>📅 Ugeskema for opladning</h2>
-                <p class="muted small">Sæt forskellige afgangstider og mål-SoC % for hver ugedag (fx 06:45 / 80 % på hverdage og 09:30 / 100 % søndag).</p>
+                <h2>📅 Interaktivt kalenderskema for opladning</h2>
+                <p class="muted small">Tryk direkte på dage, tidspunkter og batteriprocent — ændringer gemmes automatisk med det samme.</p>
               </div>
               <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap">
                 <select id="wp-vehicle" style="max-width:190px"></select>
-                <button type="button" class="btn ghost small" id="btn-wp-copy-weekdays">📋 Kopiér Mandag → Man–Fre</button>
-                <button type="button" class="btn primary" id="btn-wp-save">💾 Gem ugeskema</button>
+                <button type="button" class="btn primary small" id="btn-wp-save">💾 Gem nu</button>
               </div>
             </div>
-            <label class="inline-check mt-sm" style="font-size:14px;color:#e2e8f0">
-              <input type="checkbox" id="wp-enabled" /> <strong>Aktivér ugeskema for denne bil</strong> (tilsidesætter standard *Klar senest*)
-            </label>
-            <div id="wp-days-grid" class="week-grid mt"></div>
+            <div style="display:flex;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap;margin-top:10px">
+              <label class="inline-check" style="font-size:14px;color:#e2e8f0;cursor:pointer">
+                <input type="checkbox" id="wp-enabled" /> <strong>Aktivér kalenderskema for denne bil</strong>
+              </label>
+              <div class="cal-presets" id="wp-presets">
+                <button type="button" class="dep-chip" data-wpreset="weekdays">🏢 Hverdage 07:00 (80%)</button>
+                <button type="button" class="dep-chip" data-wpreset="early">🌅 Tidlig 06:30 (80%)</button>
+                <button type="button" class="dep-chip" data-wpreset="all">🏠 Alle dage 07:30 (80%)</button>
+                <button type="button" class="dep-chip" data-wpreset="sunday100">🔋 Søndag 100%</button>
+                <button type="button" class="dep-chip" id="btn-wp-copy-weekdays">📋 Kopiér Man → Fre</button>
+              </div>
+            </div>
+            <div id="wp-days-grid" class="cal-week-grid mt"></div>
             <div id="wp-status" class="muted small mt-sm"></div>
           </div>
 

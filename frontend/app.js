@@ -2665,6 +2665,99 @@ window.openWeekScheduleTab = () => {
   document.querySelector('#settings-subnav .subtab[data-sub="schedule"]')?.click();
 };
 
+let wpDraft = {};
+let wpAutoSaveTimer = null;
+
+function renderWeekPlanCards() {
+  const grid = document.getElementById("wp-days-grid");
+  if (!grid) return;
+  const timePills = ["06:30", "07:00", "07:30", "08:00", "09:00", "16:00"];
+  const socPills = [70, 80, 90, 100];
+  grid.innerHTML = WP_DAYS.map((dayName, idx) => {
+    const k = String(idx);
+    const d = wpDraft[k] || { enabled: idx < 5, ready_by: idx < 5 ? "07:00" : "09:00", target_soc: 80 };
+    const on = !!d.enabled;
+    const t = String(d.ready_by || "07:00").slice(0, 5);
+    const soc = Math.round(Number(d.target_soc || 80));
+    const [hh, mm] = t.split(":").map(Number);
+    const pctDay = Math.min(98, Math.max(4, (((hh || 7) * 60 + (mm || 0)) / 1440) * 100));
+    const winStart = Math.max(0, pctDay - 18);
+    return `
+      <div class="cal-day ${on ? "is-on" : "is-off"}" data-day="${k}">
+        <button type="button" class="cal-day-head" onclick="toggleWeekCalDay('${k}')">
+          <span>${dayName}</span>
+          <span class="cal-badge">${on ? "Aktiv" : "Fri"}</span>
+        </button>
+        <div class="cal-day-body">
+          <div class="cal-hero">
+            <span class="cal-hero-time">${on ? t : "–"}</span>
+            <span class="cal-hero-soc">${on ? `${soc} %` : "Ingen"}</span>
+          </div>
+          <div class="cal-bar"><div class="cal-bar-fill" style="width:${on ? soc : 0}%"></div></div>
+          <div class="cal-timeline" title="Forventet ladevindue frem til kl. ${t}">
+            ${on ? `<div class="cal-tl-win" style="left:${winStart}%;width:${pctDay - winStart}%"></div><div class="cal-tl-dot" style="left:${pctDay}%"></div>` : ""}
+          </div>
+          <div class="cal-pills">
+            ${timePills.map((tp) => `<button type="button" class="cal-pill ${t === tp && on ? "active" : ""}" onclick="setWeekCalTime('${k}','${tp}')">${tp}</button>`).join("")}
+          </div>
+          <input type="time" class="cal-custom-time" value="${t}" onchange="setWeekCalTime('${k}', this.value)" title="Valgfrit klokkeslæt" />
+          <div class="cal-pills soc">
+            ${socPills.map((sp) => `<button type="button" class="cal-pill ${soc === sp && on ? "soc-active" : ""}" onclick="setWeekCalSoc('${k}',${sp})">${sp}%</button>`).join("")}
+          </div>
+        </div>
+      </div>
+    `;
+  }).join("");
+}
+
+function scheduleWeekPlanAutoSave() {
+  const st = document.getElementById("wp-status");
+  if (st) st.textContent = "⏳ Gemmer kalenderskema...";
+  clearTimeout(wpAutoSaveTimer);
+  wpAutoSaveTimer = setTimeout(() => saveWeekPlanNow(true), 450);
+}
+
+window.toggleWeekCalDay = function (k) {
+  wpDraft[k] = wpDraft[k] || { enabled: false, ready_by: "07:00", target_soc: 80 };
+  wpDraft[k].enabled = !wpDraft[k].enabled;
+  if (wpDraft[k].enabled) document.getElementById("wp-enabled").checked = true;
+  renderWeekPlanCards();
+  scheduleWeekPlanAutoSave();
+};
+
+window.setWeekCalTime = function (k, val) {
+  if (!val) return;
+  wpDraft[k] = wpDraft[k] || { enabled: true, ready_by: "07:00", target_soc: 80 };
+  wpDraft[k].enabled = true;
+  wpDraft[k].ready_by = val.slice(0, 5);
+  document.getElementById("wp-enabled").checked = true;
+  renderWeekPlanCards();
+  scheduleWeekPlanAutoSave();
+};
+
+window.setWeekCalSoc = function (k, soc) {
+  wpDraft[k] = wpDraft[k] || { enabled: true, ready_by: "07:00", target_soc: 80 };
+  wpDraft[k].enabled = true;
+  wpDraft[k].target_soc = Number(soc);
+  document.getElementById("wp-enabled").checked = true;
+  renderWeekPlanCards();
+  scheduleWeekPlanAutoSave();
+};
+
+async function saveWeekPlanNow(silent = false) {
+  const vid = document.getElementById("wp-vehicle")?.value;
+  if (!vid) return;
+  const enabled = document.getElementById("wp-enabled").checked;
+  await api(`/api/vehicles/${vid}`, {
+    method: "PATCH",
+    body: JSON.stringify({ week_plan_enabled: enabled, week_plan: wpDraft }),
+  });
+  await refreshAll();
+  const st = document.getElementById("wp-status");
+  if (st) st.textContent = enabled ? "✅ Kalenderskema gemt og aktivt i ladeplanen!" : "✅ Gemt (kalenderskema er sat på pause).";
+  if (!silent) loadWeekPlanEditor();
+}
+
 function loadWeekPlanEditor() {
   const sel = document.getElementById("wp-vehicle");
   const grid = document.getElementById("wp-days-grid");
@@ -2679,26 +2772,15 @@ function loadWeekPlanEditor() {
   const v = state.vehicles[curId];
   document.getElementById("wp-enabled").checked = !!v.week_plan_enabled;
   const wp = (v.week_plan && typeof v.week_plan === "object") ? v.week_plan : {};
-  grid.innerHTML = WP_DAYS.map((dayName, idx) => {
-    const d = wp[String(idx)] || { enabled: idx < 5, ready_by: idx < 5 ? "07:00" : "09:00", target_soc: 80 };
-    const on = !!d.enabled;
-    return `
-      <div class="week-card ${on ? "is-on" : "is-off"}" data-day="${idx}">
-        <div class="week-card-head">
-          <span>${dayName}</span>
-          <label class="inline-check"><input type="checkbox" class="wp-day-on" ${on ? "checked" : ""} onchange="this.closest('.week-card').className='week-card '+(this.checked?'is-on':'is-off')" /> Aktiv</label>
-        </div>
-        <label class="small muted">Klar senest
-          <input type="time" class="wp-day-time" value="${d.ready_by || "07:00"}" />
-        </label>
-        <label class="small muted">Mål-SoC (%)
-          <input type="number" class="wp-day-soc" min="30" max="100" step="5" value="${Math.round(Number(d.target_soc || 80))}" />
-        </label>
-      </div>
-    `;
-  }).join("");
+  wpDraft = {};
+  WP_DAYS.forEach((_, idx) => {
+    const k = String(idx);
+    const d = wp[k] || { enabled: idx < 5, ready_by: idx < 5 ? "07:00" : "09:00", target_soc: 80 };
+    wpDraft[k] = { enabled: !!d.enabled, ready_by: String(d.ready_by || "07:00").slice(0, 5), target_soc: Math.round(Number(d.target_soc || 80)) };
+  });
+  renderWeekPlanCards();
   const st = document.getElementById("wp-status");
-  if (st) st.textContent = v.active_schedule_label ? `Næste planlagte afgang fra ugeskemaet: ${v.active_schedule_label}` : "Ugeskema er inaktivt (bruger standard Klar senest).";
+  if (st) st.textContent = v.active_schedule_label ? `Næste planlagte afgang fra kalenderskemaet: ${v.active_schedule_label}` : "Kalenderskemaet er inaktivt (tryk på en dag eller et preset for at aktivere).";
 
   // Also populate Commute Advisor fields for the selected vehicle
   const cm = (v.commute_config && typeof v.commute_config === "object") ? v.commute_config : {};
@@ -2819,42 +2901,36 @@ document.getElementById("btn-cm-save")?.addEventListener("click", async () => {
 });
 
 document.getElementById("wp-vehicle")?.addEventListener("change", loadWeekPlanEditor);
+document.getElementById("wp-enabled")?.addEventListener("change", () => scheduleWeekPlanAutoSave());
+
+document.querySelectorAll("#wp-presets [data-wpreset]").forEach((btn) => {
+  btn.addEventListener("click", () => {
+    const p = btn.dataset.wpreset;
+    document.getElementById("wp-enabled").checked = true;
+    for (let i = 0; i < 7; i++) {
+      const k = String(i);
+      if (p === "weekdays") wpDraft[k] = { enabled: i < 5, ready_by: "07:00", target_soc: 80 };
+      else if (p === "early") wpDraft[k] = { enabled: i < 5, ready_by: "06:30", target_soc: 80 };
+      else if (p === "all") wpDraft[k] = { enabled: true, ready_by: i < 5 ? "07:30" : "09:30", target_soc: 80 };
+      else if (p === "sunday100") {
+        wpDraft[k] = wpDraft[k] || { enabled: i < 5, ready_by: "07:00", target_soc: 80 };
+        if (i === 6) wpDraft[k] = { enabled: true, ready_by: "09:00", target_soc: 100 };
+      }
+    }
+    renderWeekPlanCards();
+    scheduleWeekPlanAutoSave();
+  });
+});
+
 document.getElementById("btn-wp-copy-weekdays")?.addEventListener("click", () => {
-  const mon = document.querySelector('#wp-days-grid .week-card[data-day="0"]');
-  if (!mon) return;
-  const on = mon.querySelector(".wp-day-on").checked;
-  const tm = mon.querySelector(".wp-day-time").value;
-  const soc = mon.querySelector(".wp-day-soc").value;
-  for (let i = 1; i <= 4; i++) {
-    const card = document.querySelector(`#wp-days-grid .week-card[data-day="${i}"]`);
-    if (!card) continue;
-    card.querySelector(".wp-day-on").checked = on;
-    card.querySelector(".wp-day-time").value = tm;
-    card.querySelector(".wp-day-soc").value = soc;
-    card.className = "week-card " + (on ? "is-on" : "is-off");
-  }
+  const mon = wpDraft["0"] || { enabled: true, ready_by: "07:00", target_soc: 80 };
+  for (let i = 1; i <= 4; i++) wpDraft[String(i)] = { ...mon };
+  document.getElementById("wp-enabled").checked = true;
+  renderWeekPlanCards();
+  scheduleWeekPlanAutoSave();
 });
-document.getElementById("btn-wp-save")?.addEventListener("click", async () => {
-  const vid = document.getElementById("wp-vehicle")?.value;
-  if (!vid) return;
-  const enabled = document.getElementById("wp-enabled").checked;
-  const plan = {};
-  document.querySelectorAll("#wp-days-grid .week-card").forEach((card) => {
-    plan[card.dataset.day] = {
-      enabled: card.querySelector(".wp-day-on").checked,
-      ready_by: card.querySelector(".wp-day-time").value || "07:00",
-      target_soc: Number(card.querySelector(".wp-day-soc").value || 80),
-    };
-  });
-  await api(`/api/vehicles/${vid}`, {
-    method: "PATCH",
-    body: JSON.stringify({ week_plan_enabled: enabled, week_plan: plan }),
-  });
-  await refreshAll();
-  loadWeekPlanEditor();
-  const st = document.getElementById("wp-status");
-  if (st) st.textContent = "✅ Ugeskema gemt og aktivt i ladeplanen!";
-});
+
+document.getElementById("btn-wp-save")?.addEventListener("click", () => saveWeekPlanNow(false));
 
 document.querySelectorAll("#settings-subnav .subtab").forEach((btn) => {
   btn.onclick = () => {

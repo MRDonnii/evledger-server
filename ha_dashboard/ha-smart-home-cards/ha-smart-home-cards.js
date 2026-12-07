@@ -12430,19 +12430,15 @@ function definePremium(Base) {
           sources.push({ key: "grid", label: "Elnet", sub: fmtW(gridW) || (chg ? fmtW(chPowerW) : "Klar"), active: gridActive, col: "#4ade80", glow: "#86efac", ico: mkGrid(gridActive) });
           if (hasBattery) sources.push({ key: "battery", label: "Batteri", sub: [battSoc != null ? `${Math.round(battSoc)}%` : "", fmtW(battW)].filter(Boolean).join(" · ") || "Klar", active: battActive, col: "#38bdf8", glow: "#bae6fd", ico: mkBat(battSoc, battActive) });
           const wbSub = chg ? `${fmtW(chPowerW)}${chAmps && chAmps >= 1 ? ` · ${Math.round(chAmps)} A` : ""}` : "Tilsluttet";
-          const wbIco = mkWb(mainCol, chg);
           const srcNodes = sources.map((s) => `
-            <span class="pv-hf-wire ${s.active ? "on" : ""}" style="--wc:${s.col}"></span>
             <div class="pv-hf-node ${s.key} ${s.active ? "active" : ""}">
-              <span class="pv-hf-ico">${s.ico}</span>
               <div class="pv-hf-txt"><b>${s.label}</b><small>${s.sub}</small></div>
             </div>
           `).join("");
           const html = `
             <div class="pv-hf-dock">
               <div class="pv-hf-node wallbox ${chg ? (solActive && !gridActive ? "solar" : "charging") : ""}">
-                <span class="pv-hf-ico">${wbIco}</span>
-                <div class="pv-hf-txt"><b>Ladeboks</b><small>${wbSub}</small></div>
+                <div class="pv-hf-txt"><b>${chg ? "Lader" : "Ladeboks"}</b><small>${wbSub}</small></div>
               </div>
               ${srcNodes}
             </div>

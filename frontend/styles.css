@@ -91,8 +91,8 @@ th { color: var(--muted); font-weight: 600; }
 
 /* v0.2.0 Catalog, OAuth/Login Wizard & Badges */
 .cat-subtabs { display: flex; gap: 6px; flex-wrap: wrap; }
-.inline-check { display: inline-flex; align-items: center; gap: 6px; font-size: 13px; color: var(--muted); white-space: nowrap; }
-.inline-check input { width: auto; }
+label.inline-check, .inline-check { display: flex !important; flex-direction: row !important; align-items: center !important; justify-content: flex-start !important; gap: 10px; font-size: 13px; color: var(--muted); white-space: normal; text-align: left; line-height: 1.35; cursor: pointer; }
+.inline-check input { width: auto !important; flex-shrink: 0; margin: 0; }
 .cat-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(260px, 1fr)); gap: 10px; max-height: 520px; overflow-y: auto; padding-right: 4px; }
 .cat-item { background: rgba(255,255,255,0.03); border: 1px solid var(--border); border-radius: 10px; padding: 12px; display: flex; flex-direction: column; justify-content: space-between; gap: 8px; }
 .cat-item:hover { border-color: var(--accent); }

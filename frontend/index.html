@@ -413,8 +413,10 @@
                   <label>Skybuffer ved solladning (sekunder)<input id="s-cloud-buf" type="number" min="0" max="600" step="15" /></label>
                 </div>
                 <div class="form-row">
-                  <label class="inline-check" style="color:#fde68a"><input type="checkbox" id="s-dry-run" /> 🧪 Prøvekørsel (Dry-Run) — beregn planer og vis hvad der ville ske uden at sende kommandoer til ladeboksen</label>
-                  <label class="inline-check"><input type="checkbox" id="s-refund-enabled" /> Aktivér dansk elrefusion (pt. slået fra i DK frem til 2028)</label>
+                  <label class="inline-check" style="grid-column:1 / -1;color:#fde68a"><input type="checkbox" id="s-dry-run" /> <span>🧪 <strong>Prøvekørsel (Dry-Run)</strong> — beregn planer og vis hvad der ville ske uden at sende kommandoer til ladeboksen</span></label>
+                </div>
+                <div class="form-row">
+                  <label class="inline-check"><input type="checkbox" id="s-refund-enabled" /> <span>Aktivér dansk elrefusion (pt. slået fra i DK frem til 2028)</span></label>
                   <label>Dansk elrefusionssats (kr/kWh inkl. moms)<input id="s-refund-rate" type="number" min="0" max="2" step="0.01" placeholder="0.89" /></label>
                 </div>
                 <div class="form-row">

@@ -5651,7 +5651,8 @@ function collectPlans(hass, cfg = {}, carFallback = false) {
   if (P3 && c2?.plan) {
     const mode = c2.mode && st[c2.mode]?.state || st[c2.plan]?.attributes?.mode;
     const live3 = plugOn(hass, c2, carFallback);
-    if (live3 && mode && !["off", "manual", "unknown", "unavailable"].includes(mode)) add(c2.plan, c2.name || "Bilen", "car", { car: true, live: true });
+    const chargingNow = !!(c2.charging && st[c2.charging]?.state === "on");
+    if (live3 && mode && !["off", "manual", "unknown", "unavailable"].includes(mode)) add(c2.plan, c2.name || "Bilen", "car", { car: true, live: true, charging: chargingNow });
   }
   if (Array.isArray(P3)) {
     for (const x of P3) if (x?.entity && x.entity !== c2?.plan) add(x.entity, x.name || st[x.entity]?.attributes?.friendly_name || "Plan", TI[x.icon] ? x.icon : "bolt");
@@ -5699,7 +5700,7 @@ function overlay2(plans, t0, t1, now = Date.now()) {
     if (mark2) {
       const i = mk.length, a = Math.max(big.t, t0), z = Math.min(big.e, t1);
       mk.push({ a, z, pieces: p.car ? [] : runPieces(a, z, p.lv), col: p.col, car: !!p.car });
-      h += p.car ? `<div class="ppm ppmc" data-i="${i}"><span>${ti("evc", 12, 2)}</span></div>` : `<div class="ppp" data-i="${i}"></div><div class="ppm" data-i="${i}"><span>${ti(p.icon, 11, 2.2)}</span></div>`;
+      h += p.car ? `<div class="ppm ppmc${p.charging ? " live" : ""}" data-i="${i}"><span>${ti("evc", 12, 2)}</span></div>` : `<div class="ppp" data-i="${i}"></div><div class="ppm" data-i="${i}"><span>${ti(p.icon, 11, 2.2)}</span></div>`;
     }
   }
   return { html: h, mk, tw: { t0, t1 } };
@@ -5821,7 +5822,9 @@ var PLAN_CSS = `
 .ppo .ppb{position:absolute;top:0;bottom:0;background:linear-gradient(to top,color-mix(in srgb,var(--ppo-ev) 22%,transparent),transparent 28%)}
 .ppo .ppb::after{content:"";position:absolute;left:0;right:0;bottom:0;height:4px;border-radius:3px;background:var(--ppo-ev);box-shadow:0 0 0 1px rgba(10,12,18,.55),0 0 8px color-mix(in srgb,var(--ppo-ev) 60%,transparent)}
 .ppo .ppb.ppsv::after{border-radius:0;background:var(--lvc);box-shadow:0 0 0 1px rgba(10,12,18,.55),0 0 8px color-mix(in srgb,var(--lvc) 60%,transparent)}
-.ppo .ppb.ppcar{background:none}.ppo .ppb.ppcar::after{display:none}
+.ppo .ppb.ppcar{background:linear-gradient(to top,color-mix(in srgb,var(--lvc,var(--ppo-ev)) 32%,transparent),color-mix(in srgb,var(--lvc,var(--ppo-ev)) 8%,transparent) 58%,transparent)}
+@keyframes ppoCarPulse{0%,100%{transform:scale(1);box-shadow:0 0 0 2px rgba(255,255,255,.92),0 0 0 3px rgba(10,12,18,.55),0 0 10px rgba(34,197,94,.7)}50%{transform:scale(1.15);box-shadow:0 0 0 2px rgba(255,255,255,.96),0 0 0 6px rgba(34,197,94,.35),0 0 16px rgba(34,197,94,.95)}}
+.ppo .ppm.ppmc.live span{background:#22c55e;animation:ppoCarPulse 1.6s ease-in-out infinite}
 .ppo .ppb span{position:absolute;bottom:5px;left:50%;transform:translateX(-50%);display:grid;place-items:center;width:19px;height:19px;border-radius:50%;color:#10131a;background:var(--ppo-ev);box-shadow:0 0 0 2px rgba(255,255,255,.92),0 0 0 3px rgba(10,12,18,.55),0 2px 8px rgba(0,0,0,.5)}
 .ppo .ppb.ppsv span{background:var(--lvc,var(--ppo-ev))}
 .ppo svg{display:block}.ppo .ppb span svg,.ppo .ppm span svg{width:11px;height:11px}

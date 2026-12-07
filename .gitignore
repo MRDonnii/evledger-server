@@ -1,0 +1,13 @@
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+node_modules/
+data/
+*.db
+*.db-shm
+*.db-wal
+.secret_key
+.env
+.DS_Store
+ha_integration/

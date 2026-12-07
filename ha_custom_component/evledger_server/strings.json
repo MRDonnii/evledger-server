@@ -1,0 +1,21 @@
+{
+  "config": {
+    "step": {
+      "user": {
+        "title": "Forbind til EV Ledger Server",
+        "description": "Indtast adressen på din EV Ledger Server (Docker) og en API-nøgle oprettet under Indstillinger & HA i Web-UI'et.",
+        "data": {
+          "url": "Server URL",
+          "api_key": "API-nøgle"
+        }
+      }
+    },
+    "error": {
+      "cannot_connect": "Kunne ikke forbinde til EV Ledger Server.",
+      "invalid_auth": "Ugyldig API-nøgle."
+    },
+    "abort": {
+      "already_configured": "Denne EV Ledger Server er allerede tilføjet."
+    }
+  }
+}

@@ -1,0 +1,761 @@
+"""FastAPI application for EV Ledger Server: REST API, WebSocket, Auth, OCPP, and Web-UI."""
+from __future__ import annotations
+
+import csv
+import io
+import os
+from contextlib import asynccontextmanager
+from datetime import UTC, datetime
+from pathlib import Path
+from typing import Any
+
+from fastapi import Depends, FastAPI, File, HTTPException, Request, Response, UploadFile, WebSocket, WebSocketDisconnect
+from fastapi.responses import FileResponse, PlainTextResponse
+from fastapi.staticfiles import StaticFiles
+from pydantic import BaseModel
+
+from .auth import SESSION_COOKIE, AuthManager, make_auth_deps
+from .catalog import (
+    catalog_summary,
+    search_chargers,
+    search_ev_models,
+    search_meters,
+    search_vehicle_apis,
+)
+from .commute import calculate_commute_route, search_places
+from .db import VEHICLE_CATALOG, Database
+from .drivers.chargers import GoeChargerDriver, SimulatorChargerDriver, discover_chargers
+from .drivers.ocpp_server import OcppCentralSystem
+from .drivers.prices import discover_stromligning
+from .drivers.solar_meters import (
+    FroniusHttpDriver,
+    HomeWizardP1Driver,
+    ModbusHuaweiDriver,
+    ModbusSunSpecDriver,
+    Shelly3EMDriver,
+    SimulatorSolarDriver,
+)
+from .drivers.vehicles import TeslaFleetDriver, TeslaOwnerReadOnlyDriver
+from .engine import ChargingEngine
+
+FRONTEND_DIR = Path(__file__).resolve().parent.parent / "frontend"
+UPLOADS_DIR = Path(os.environ.get("EVLEDGER_DB_PATH", "/data/evledger.db")).parent / "uploads"
+UPLOADS_DIR.mkdir(parents=True, exist_ok=True)
+
+db = Database()
+db.seed_demo_if_empty()
+auth = AuthManager(db)
+current_user, require_admin = make_auth_deps(auth)
+ocpp_port = int(os.environ.get("EVLEDGER_OCPP_PORT", db.get_settings().get("ocpp_port", "8887")))
+ocpp_server = OcppCentralSystem(port=ocpp_port)
+engine = ChargingEngine(db, ocpp_server)
+
+
+@asynccontextmanager
+async def lifespan(app: FastAPI):
+    await ocpp_server.start()
+    await engine.start()
+    try:
+        yield
+    finally:
+        await engine.stop()
+        await ocpp_server.stop()
+
+
+app = FastAPI(title="EV Ledger Server", version="0.24.0", lifespan=lifespan)
+
+
+# --- Models ---
+class SetupRequest(BaseModel):
+    username: str
+    password: str
+    display_name: str = ""
+
+
+class LoginRequest(BaseModel):
+    username: str
+    password: str
+
+
+class CreateUserRequest(BaseModel):
+    username: str
+    password: str
+    role: str = "family"
+    display_name: str = ""
+    rfid_tag: str | None = None
+
+
+class ApiKeyRequest(BaseModel):
+    name: str
+    role: str = "admin"
+
+
+# --- Health (public) ---
+@app.get("/api/health")
+def health() -> dict[str, Any]:
+    return {
+        "status": "ok",
+        "version": "0.24.0",
+        "setup_required": not auth.has_users(),
+        "ocpp_port": ocpp_port,
+        "ocpp_connected": len(ocpp_server.points),
+        "ha_connected": bool(engine.live_state.get("ha", {}).get("connected")),
+        "price_source": engine.prices.last_source,
+        "catalog": catalog_summary(),
+    }
+
+
+@app.post("/api/ha/test")
+async def test_ha_connection(_: dict = Depends(require_admin)) -> dict[str, Any]:
+    res = await engine.check_ha_connection(force=True)
+    await engine.tick()
+    return res
+
+
+# --- Auth ---
+@app.get("/api/auth/me")
+def auth_me(request: Request) -> dict[str, Any]:
+    return {
+        "setup_required": not auth.has_users(),
+        "user": auth.resolve_request_user(request),
+    }
+
+
+@app.post("/api/auth/setup")
+def auth_setup(body: SetupRequest, response: Response) -> dict[str, Any]:
+    if auth.has_users():
+        raise HTTPException(status_code=400, detail="Administrator er allerede oprettet")
+    try:
+        auth.create_user(body.username, body.password, role="admin", display_name=body.display_name or body.username)
+    except ValueError as err:
+        raise HTTPException(status_code=400, detail=str(err)) from err
+    res = auth.authenticate(body.username, body.password)
+    assert res is not None
+    user, token = res
+    response.set_cookie(SESSION_COOKIE, token, httponly=True, samesite="lax", max_age=14 * 86400)
+    return {"user": user}
+
+
+@app.post("/api/auth/login")
+def auth_login(body: LoginRequest, response: Response) -> dict[str, Any]:
+    res = auth.authenticate(body.username, body.password)
+    if not res:
+        raise HTTPException(status_code=401, detail="Forkert brugernavn eller adgangskode")
+    user, token = res
+    response.set_cookie(SESSION_COOKIE, token, httponly=True, samesite="lax", max_age=14 * 86400)
+    return {"user": user}
+
+
+@app.post("/api/auth/logout")
+def auth_logout(request: Request, response: Response) -> dict[str, bool]:
+    auth.logout(request.cookies.get(SESSION_COOKIE))
+    response.delete_cookie(SESSION_COOKIE)
+    return {"ok": True}
+
+
+@app.get("/api/users")
+def list_users(_: dict = Depends(require_admin)) -> list[dict[str, Any]]:
+    return auth.list_users()
+
+
+@app.post("/api/users")
+def create_user(body: CreateUserRequest, _: dict = Depends(require_admin)) -> dict[str, Any]:
+    try:
+        return auth.create_user(body.username, body.password, body.role, body.display_name, body.rfid_tag)
+    except Exception as err:
+        raise HTTPException(status_code=400, detail=str(err)) from err
+
+
+@app.delete("/api/users/{user_id}")
+def delete_user(user_id: str, user: dict = Depends(require_admin)) -> dict[str, bool]:
+    if user["id"] == user_id:
+        raise HTTPException(status_code=400, detail="Du kan ikke slette dig selv")
+    return {"deleted": db.delete_row("users", user_id)}
+
+
+# --- API Keys (for Home Assistant integration) ---
+@app.get("/api/api-keys")
+def list_api_keys(_: dict = Depends(require_admin)) -> list[dict[str, Any]]:
+    return auth.list_api_keys()
+
+
+@app.post("/api/api-keys")
+def create_api_key(body: ApiKeyRequest, _: dict = Depends(require_admin)) -> dict[str, Any]:
+    return auth.create_api_key(body.name, body.role)
+
+
+@app.delete("/api/api-keys/{key_id}")
+def delete_api_key(key_id: str, _: dict = Depends(require_admin)) -> dict[str, bool]:
+    return {"deleted": auth.delete_api_key(key_id)}
+
+
+# --- Live state & prices ---
+@app.get("/api/state")
+def get_state(_: dict = Depends(current_user)) -> dict[str, Any]:
+    return engine.live_state
+
+
+@app.get("/api/catalog")
+def get_catalog(_: dict = Depends(current_user)) -> list[dict[str, Any]]:
+    return VEHICLE_CATALOG
+
+
+# --- Expanded EVCC-derived Device & EV Catalogs ---
+@app.get("/api/catalog/summary")
+def api_catalog_summary(_: dict = Depends(current_user)) -> dict[str, Any]:
+    return catalog_summary()
+
+
+@app.get("/api/catalog/ev-models")
+def api_catalog_ev_models(q: str = "", brand: str = "", chemistry: str = "", _: dict = Depends(current_user)) -> list[dict[str, Any]]:
+    return search_ev_models(q=q, brand=brand, chemistry=chemistry)
+
+
+@app.get("/api/catalog/chargers")
+def api_catalog_chargers(q: str = "", native_only: bool = False, _: dict = Depends(current_user)) -> list[dict[str, Any]]:
+    return search_chargers(q=q, native_only=native_only)
+
+
+@app.get("/api/catalog/meters")
+def api_catalog_meters(q: str = "", usage: str = "", native_only: bool = False, _: dict = Depends(current_user)) -> list[dict[str, Any]]:
+    return search_meters(q=q, usage=usage, native_only=native_only)
+
+
+@app.get("/api/catalog/vehicle-apis")
+def api_catalog_vehicle_apis(q: str = "", native_only: bool = False, _: dict = Depends(current_user)) -> list[dict[str, Any]]:
+    return search_vehicle_apis(q=q, native_only=native_only)
+
+
+# --- Public API Login / OAuth2 & Auto-Discovery ---
+@app.post("/api/discover/chargers")
+async def api_discover_chargers(payload: dict[str, Any], _: dict = Depends(require_admin)) -> dict[str, Any]:
+    driver = str(payload.get("driver") or "").lower()
+    if driver not in ("zaptec", "easee"):
+        raise HTTPException(status_code=400, detail="Auto-discovery understøtter pt. zaptec og easee")
+    try:
+        found = await discover_chargers(driver, payload)
+        return {"ok": True, "chargers": found}
+    except Exception as err:
+        raise HTTPException(status_code=400, detail=f"Login fejlede: {err}")
+
+
+@app.post("/api/discover/tesla")
+async def api_discover_tesla(payload: dict[str, Any], _: dict = Depends(require_admin)) -> dict[str, Any]:
+    try:
+        mode = str(payload.get("driver") or payload.get("mode") or "tesla_owner").lower()
+        drv = TeslaOwnerReadOnlyDriver(payload) if mode == "tesla_owner" else TeslaFleetDriver(payload)
+        found = await drv.discover_vehicles()
+        return {"ok": True, "vehicles": found}
+    except Exception as err:
+        raise HTTPException(status_code=400, detail=f"Tesla API fejlede: {err}")
+
+
+@app.post("/api/oauth/tesla/url")
+def api_tesla_oauth_url(payload: dict[str, Any], _: dict = Depends(require_admin)) -> dict[str, str]:
+    client_id = str(payload.get("clientId") or "").strip()
+    redirect_uri = str(payload.get("redirectUri") or "").strip()
+    if not client_id or not redirect_uri:
+        raise HTTPException(status_code=400, detail="clientId og redirectUri skal udfyldes")
+    return {"url": TeslaFleetDriver.build_oauth_url(client_id, redirect_uri)}
+
+
+@app.post("/api/oauth/tesla/exchange")
+async def api_tesla_oauth_exchange(payload: dict[str, Any], _: dict = Depends(require_admin)) -> dict[str, Any]:
+    try:
+        tokens = await TeslaFleetDriver.exchange_code(
+            client_id=str(payload.get("clientId") or ""),
+            client_secret=str(payload.get("clientSecret") or ""),
+            code=str(payload.get("code") or ""),
+            redirect_uri=str(payload.get("redirectUri") or ""),
+            region=str(payload.get("region") or "EU"),
+        )
+        return {"ok": True, **tokens}
+    except Exception as err:
+        raise HTTPException(status_code=400, detail=f"Token-udveksling fejlede: {err}")
+
+
+@app.get("/api/commute/suggest")
+async def api_commute_suggest(q: str = "", _: dict = Depends(current_user)) -> list[dict[str, Any]]:
+    return await search_places(q, limit=6)
+
+
+@app.post("/api/commute/route")
+async def api_commute_route(payload: dict[str, Any], _: dict = Depends(current_user)) -> dict[str, Any]:
+    s = db.get_settings()
+    try:
+        fb_lat = float(s["stromligning_lat"]) if s.get("stromligning_lat") else None
+        fb_lon = float(s["stromligning_lon"]) if s.get("stromligning_lon") else None
+        res = await calculate_commute_route(
+            home_address=str(payload.get("home_address") or ""),
+            dest_address=str(payload.get("dest_address") or ""),
+            fallback_home_lat=fb_lat,
+            fallback_home_lon=fb_lon,
+        )
+        return {"ok": True, **res}
+    except Exception as err:
+        raise HTTPException(status_code=400, detail=str(err))
+
+
+# --- Strømligning (all Danish grid operators & electricity providers) ---
+@app.post("/api/prices/stromligning/discover")
+async def api_stromligning_discover(payload: dict[str, Any], _: dict = Depends(require_admin)) -> dict[str, Any]:
+    try:
+        res = await discover_stromligning(
+            postal_code=str(payload.get("postal_code") or "").strip(),
+            lat=payload.get("lat"),
+            lon=payload.get("lon"),
+            api_key=str(payload.get("api_key") or "").strip(),
+        )
+        return {"ok": True, **res}
+    except Exception as err:
+        raise HTTPException(status_code=400, detail=f"Strømligning opslag fejlede: {err}")
+
+
+# --- 1-click Live Device Connection Tester ---
+@app.post("/api/test/device")
+async def api_test_device(payload: dict[str, Any], _: dict = Depends(require_admin)) -> dict[str, Any]:
+    driver = str(payload.get("driver") or "").lower()
+    cfg = payload.get("config") or payload
+    try:
+        if driver == "shelly_3em":
+            tel = await Shelly3EMDriver(
+                str(cfg.get("host") or ""),
+                str(cfg.get("username") or "admin"),
+                str(cfg.get("password") or ""),
+            ).poll()
+            if not tel.online:
+                raise ValueError("Shelly svarede ikke på angivne IP")
+            return {"ok": True, "summary": f"Forbundet! Elnet: {tel.grid_w} W · Faser: {tel.phase_a} A"}
+        if driver == "homewizard_p1":
+            tel = await HomeWizardP1Driver(str(cfg.get("host") or "")).poll()
+            if not tel.online:
+                raise ValueError("HomeWizard P1 svarede ikke på angivne IP")
+            return {"ok": True, "summary": f"Forbundet! Elnet: {tel.grid_w} W · Faser: {tel.phase_a}"}
+        if driver == "fronius_http":
+            tel = await FroniusHttpDriver(str(cfg.get("host") or "")).poll()
+            if not tel.online:
+                raise ValueError("Fronius svarede ikke på angivne IP")
+            return {"ok": True, "summary": f"Forbundet! Sol: {tel.pv_w} W · Net: {tel.grid_w} W · Batteri SoC: {tel.battery_soc}%"}
+        if driver == "modbus_huawei":
+            tel = await ModbusHuaweiDriver(cfg).poll()
+            if not tel.online:
+                raise ValueError("Huawei Modbus TCP svarede ikke")
+            return {"ok": True, "summary": f"Forbundet! Sol: {tel.pv_w} W · Net: {tel.grid_w} W · Batteri: {tel.battery_soc}%"}
+        if driver == "modbus_sunspec":
+            tel = await ModbusSunSpecDriver(cfg).poll()
+            if not tel.online:
+                raise ValueError("SunSpec Modbus TCP svarede ikke")
+            return {"ok": True, "summary": f"Forbundet! Sol: {tel.pv_w} W · Net: {tel.grid_w} W"}
+        if driver == "goe":
+            tel = await GoeChargerDriver(str(cfg.get("host") or "")).poll()
+            if not tel.online:
+                raise ValueError("go-e / Wattpilot svarede ikke på angivne IP")
+            return {"ok": True, "summary": f"Forbundet! Status: {tel.state.value} · Effekt: {tel.power_w} W"}
+        if driver in ("zaptec", "easee"):
+            found = await discover_chargers(driver, cfg)
+            return {"ok": True, "summary": f"Login OK! Fandt {len(found)} lader(e).", "chargers": found}
+        return {"ok": True, "summary": f"Konfiguration for '{driver}' ser gyldig ud."}
+    except Exception as err:
+        raise HTTPException(status_code=400, detail=f"Test fejlede: {err}")
+
+
+# --- Custom Vehicle Photo Upload ---
+@app.post("/api/vehicles/{vehicle_id}/image")
+async def upload_vehicle_image(
+    vehicle_id: str,
+    file: UploadFile = File(...),
+    _: dict = Depends(current_user),
+) -> dict[str, Any]:
+    if not db.get_row("vehicles", vehicle_id):
+        raise HTTPException(status_code=404, detail="Bil ikke fundet")
+    ext = Path(file.filename or "car.webp").suffix.lower()
+    if ext not in (".png", ".jpg", ".jpeg", ".webp", ".svg"):
+        raise HTTPException(status_code=400, detail="Kun PNG, JPG, WEBP eller SVG tilladt")
+    data = await file.read()
+    if len(data) > 5 * 1024 * 1024:
+        raise HTTPException(status_code=400, detail="Billedet må maks være 5 MB")
+    fname = f"veh_{vehicle_id}{ext}"
+    (UPLOADS_DIR / fname).write_bytes(data)
+    url = f"/api/uploads/{fname}"
+    v = db.save_vehicle({"image_url": url}, vehicle_id=vehicle_id)
+    await engine.tick()
+    return {"ok": True, "image_url": url, "vehicle": db.mask_row(v)}
+
+
+@app.delete("/api/vehicles/{vehicle_id}/image")
+async def delete_vehicle_image(vehicle_id: str, _: dict = Depends(current_user)) -> dict[str, Any]:
+    if not db.get_row("vehicles", vehicle_id):
+        raise HTTPException(status_code=404, detail="Bil ikke fundet")
+    db.save_vehicle({"image_url": ""}, vehicle_id=vehicle_id)
+    await engine.tick()
+    return {"ok": True}
+
+
+@app.get("/api/uploads/{filename}")
+def get_upload(filename: str) -> FileResponse:
+    safe = Path(filename).name
+    target = UPLOADS_DIR / safe
+    if not target.exists():
+        raise HTTPException(status_code=404, detail="Fil ikke fundet")
+    return FileResponse(target)
+
+
+@app.get("/api/prices")
+def get_prices(_: dict = Depends(current_user)) -> dict[str, Any]:
+    return {
+        "source": engine.prices.last_source,
+        "currency": db.get_settings().get("currency", "DKK"),
+        "slots": [
+            {"start": s.start.isoformat(), "end": s.end.isoformat(), "price": s.price, "estimated": s.estimated}
+            for s in engine.prices.slots
+        ],
+    }
+
+
+# --- Settings ---
+@app.get("/api/settings")
+def get_settings(_: dict = Depends(require_admin)) -> dict[str, str]:
+    s = db.get_settings()
+    for secret_k in ("ha_token", "stromligning_api_key"):
+        if s.get(secret_k):
+            s[secret_k] = ""
+            s[f"{secret_k}_set"] = "true"
+        else:
+            s[f"{secret_k}_set"] = "false"
+    return s
+
+
+@app.put("/api/settings")
+async def update_settings(payload: dict[str, Any], _: dict = Depends(require_admin)) -> dict[str, str]:
+    allowed = {
+        "price_area", "currency", "vat_rate", "tariff_dkk", "price_source",
+        "ha_url", "ha_token", "site_name",
+        "phase_switch_enabled", "phase_switch_delay_s", "battery_grid_lock", "solar_cloud_buffer_s",
+        "stromligning_postal", "stromligning_lat", "stromligning_lon",
+        "stromligning_supplier", "stromligning_company_id", "stromligning_company_name",
+        "stromligning_forecasts", "stromligning_api_key",
+    }
+    clean = {}
+    for k, v in payload.items():
+        if k not in allowed:
+            continue
+        if k == "ha_token" and not str(v).strip():
+            if "ha_url" in payload and not str(payload.get("ha_url", "")).strip():
+                clean[k] = ""  # explicitly clear token when disconnecting HA
+            continue
+        if k == "stromligning_api_key" and not str(v).strip():
+            continue
+        clean[k] = str(v).strip()
+    db.set_settings(clean)
+    engine.reload_drivers()
+    await engine.prices.refresh_if_due(db.get_settings(), force=True)
+    await engine.tick()
+    return get_settings()
+
+
+# --- Vehicles ---
+@app.get("/api/vehicles")
+def list_vehicles(_: dict = Depends(current_user)) -> list[dict[str, Any]]:
+    return [db.mask_row(v) for v in db.list_rows("vehicles")]
+
+
+@app.post("/api/vehicles")
+async def create_vehicle(payload: dict[str, Any], _: dict = Depends(require_admin)) -> dict[str, Any]:
+    v = db.save_vehicle(payload)
+    engine.reload_drivers()
+    await engine.tick()
+    return db.mask_row(v)
+
+
+@app.patch("/api/vehicles/{vehicle_id}")
+async def update_vehicle(vehicle_id: str, payload: dict[str, Any], _: dict = Depends(current_user)) -> dict[str, Any]:
+    if not db.get_row("vehicles", vehicle_id):
+        raise HTTPException(status_code=404, detail="Bil ikke fundet")
+    v = db.save_vehicle(payload, vehicle_id=vehicle_id)
+    engine.reload_drivers()
+    await engine.tick()
+    return db.mask_row(v)
+
+
+@app.post("/api/vehicles/{vehicle_id}/sync")
+async def sync_vehicle(vehicle_id: str, wake: bool = False, _: dict = Depends(current_user)) -> dict[str, Any]:
+    if not db.get_row("vehicles", vehicle_id):
+        raise HTTPException(status_code=404, detail="Bil ikke fundet")
+    res = await engine.sync_vehicle(vehicle_id, force_wake=wake)
+    await engine.tick()
+    return res
+
+
+@app.delete("/api/vehicles/{vehicle_id}")
+async def delete_vehicle(vehicle_id: str, _: dict = Depends(require_admin)) -> dict[str, bool]:
+    ok = db.delete_row("vehicles", vehicle_id)
+    engine.reload_drivers()
+    await engine.tick()
+    return {"deleted": ok}
+
+
+# --- Chargers ---
+@app.get("/api/chargers")
+def list_chargers(_: dict = Depends(current_user)) -> list[dict[str, Any]]:
+    return [db.mask_row(c) for c in db.list_rows("chargers")]
+
+
+@app.post("/api/chargers")
+async def create_charger(payload: dict[str, Any], _: dict = Depends(require_admin)) -> dict[str, Any]:
+    ch = db.save_charger(payload)
+    engine.reload_drivers()
+    await engine.tick()
+    return db.mask_row(ch)
+
+
+@app.patch("/api/chargers/{charger_id}")
+async def update_charger(charger_id: str, payload: dict[str, Any], _: dict = Depends(require_admin)) -> dict[str, Any]:
+    if not db.get_row("chargers", charger_id):
+        raise HTTPException(status_code=404, detail="Lader ikke fundet")
+    ch = db.save_charger(payload, charger_id=charger_id)
+    engine.reload_drivers()
+    await engine.tick()
+    return db.mask_row(ch)
+
+
+@app.delete("/api/chargers/{charger_id}")
+async def delete_charger(charger_id: str, _: dict = Depends(require_admin)) -> dict[str, bool]:
+    ok = db.delete_row("chargers", charger_id)
+    engine.reload_drivers()
+    await engine.tick()
+    return {"deleted": ok}
+
+
+# --- Solar sites ---
+@app.get("/api/solar")
+def list_solar(_: dict = Depends(current_user)) -> list[dict[str, Any]]:
+    return [db.mask_row(s) for s in db.list_rows("solar_sites")]
+
+
+@app.post("/api/solar")
+async def create_solar(payload: dict[str, Any], _: dict = Depends(require_admin)) -> dict[str, Any]:
+    s = db.save_solar(payload)
+    engine.reload_drivers()
+    await engine.tick()
+    return db.mask_row(s)
+
+
+@app.patch("/api/solar/{site_id}")
+async def update_solar(site_id: str, payload: dict[str, Any], _: dict = Depends(require_admin)) -> dict[str, Any]:
+    if not db.get_row("solar_sites", site_id):
+        raise HTTPException(status_code=404, detail="Solcelleanlæg ikke fundet")
+    s = db.save_solar(payload, site_id=site_id)
+    engine.reload_drivers()
+    await engine.tick()
+    return db.mask_row(s)
+
+
+@app.delete("/api/solar/{site_id}")
+async def delete_solar(site_id: str, _: dict = Depends(require_admin)) -> dict[str, bool]:
+    ok = db.delete_row("solar_sites", site_id)
+    engine.reload_drivers()
+    await engine.tick()
+    return {"deleted": ok}
+
+
+# --- Circuits (hierarchical load balancing) ---
+@app.get("/api/circuits")
+def list_circuits(_: dict = Depends(current_user)) -> list[dict[str, Any]]:
+    return db.list_rows("circuits")
+
+
+@app.post("/api/circuits")
+async def create_circuit(payload: dict[str, Any], _: dict = Depends(require_admin)) -> dict[str, Any]:
+    c = db.save_circuit(payload)
+    await engine.tick()
+    return c
+
+
+@app.delete("/api/circuits/{circuit_id}")
+async def delete_circuit(circuit_id: str, _: dict = Depends(require_admin)) -> dict[str, bool]:
+    ok = db.delete_row("circuits", circuit_id)
+    await engine.tick()
+    return {"deleted": ok}
+
+
+# --- Simulator live controls (for easy testing in Web-UI) ---
+@app.post("/api/simulator")
+async def update_simulator(payload: dict[str, Any], _: dict = Depends(current_user)) -> dict[str, Any]:
+    for drv in engine.solar_drivers.values():
+        if isinstance(drv, SimulatorSolarDriver):
+            if "pv_w" in payload:
+                drv.pv_w = float(payload["pv_w"])
+            if "house_w" in payload:
+                drv.house_w = float(payload["house_w"])
+            if "battery_w" in payload:
+                drv.battery_w = float(payload["battery_w"])
+            if "battery_soc" in payload:
+                drv.battery_soc = float(payload["battery_soc"])
+    for drv in engine.charger_drivers.values():
+        if isinstance(drv, SimulatorChargerDriver):
+            if "plugged" in payload:
+                drv.plugged = bool(payload["plugged"])
+            if "rfid_tag" in payload:
+                drv.rfid_tag = payload["rfid_tag"] or None
+    return await engine.tick()
+
+
+# --- Home Assistant Bridge push endpoint ---
+@app.post("/api/ha-bridge/push")
+async def ha_bridge_push(payload: dict[str, Any], _: dict = Depends(current_user)) -> dict[str, Any]:
+    """Allows the Home Assistant integration to push fresh car SoC, plug status, or price slots."""
+    for v_upd in payload.get("vehicles") or []:
+        vid = v_upd.get("id")
+        if vid and db.get_row("vehicles", vid):
+            allowed = {k: v_upd[k] for k in ("soc", "plugged", "charging", "charge_mode", "target_soc") if k in v_upd}
+            if allowed:
+                db.save_vehicle(allowed, vehicle_id=vid)
+    if payload.get("prices"):
+        engine.prices.set_ha_prices(payload["prices"])
+    return await engine.tick()
+
+
+# --- Sessions, Trips & CSV export ---
+@app.get("/api/sessions")
+def list_sessions(limit: int = 500, _: dict = Depends(current_user)) -> list[dict[str, Any]]:
+    return db.list_sessions(min(max(limit, 1), 2000))
+
+
+@app.get("/api/trips")
+def list_trips(limit: int = 1000, _: dict = Depends(current_user)) -> list[dict[str, Any]]:
+    return db.list_trips(min(max(limit, 1), 5000))
+
+
+@app.get("/api/history/summary")
+def history_summary(_: dict = Depends(current_user)) -> dict[str, Any]:
+    return db.history_summary()
+
+
+@app.post("/api/tyres")
+def save_tyres(payload: dict[str, Any], _: dict = Depends(current_user)) -> dict[str, Any]:
+    """Add a tyre set or log a tyre change directly from Web-UI or Home Assistant."""
+    cur = db.get_archive("tyres") or {"sets": [], "changes": [], "notified": None}
+    action = str(payload.get("action") or "add_set")
+    if action == "add_set":
+        new_id = secrets.token_hex(6)
+        new_set = {
+            "id": new_id,
+            "name": str(payload.get("name") or "Nyt dæksæt").strip(),
+            "kind": str(payload.get("kind") or "summer"),
+            "brand": payload.get("brand") or None,
+            "model": payload.get("model") or None,
+            "rim_inch": float(payload["rim_inch"]) if payload.get("rim_inch") else None,
+            "km_before": float(payload.get("km_before") or 0.0),
+            "note": payload.get("note") or None,
+            "retired": False,
+            "treads": [],
+        }
+        cur.setdefault("sets", []).append(new_set)
+        if payload.get("mount_now"):
+            cur.setdefault("changes", []).append({
+                "id": secrets.token_hex(6),
+                "set_id": new_id,
+                "at": datetime.now(UTC).isoformat(),
+                "odometer_km": float(payload["odometer_km"]) if payload.get("odometer_km") else db.history_summary().get("odometer_km"),
+                "note": payload.get("note") or None,
+            })
+    elif action == "mount":
+        sid = str(payload.get("set_id") or "")
+        if not any(s.get("id") == sid for s in cur.get("sets") or []):
+            raise HTTPException(404, "Dæksæt ikke fundet")
+        cur.setdefault("changes", []).append({
+            "id": secrets.token_hex(6),
+            "set_id": sid,
+            "at": datetime.now(UTC).isoformat(),
+            "odometer_km": float(payload["odometer_km"]) if payload.get("odometer_km") else db.history_summary().get("odometer_km"),
+            "note": payload.get("note") or None,
+        })
+    db.set_archive("tyres", cur)
+    return db.history_summary().get("tyres_summary") or {}
+
+
+@app.get("/api/export/trips.csv")
+def export_trips_csv(_: dict = Depends(current_user)) -> PlainTextResponse:
+    buf = io.StringIO()
+    cols = ["id", "started_at", "ended_at", "vehicle_name", "distance_km", "start_odometer_km", "end_odometer_km", "start_soc", "end_soc", "outside_temp_c"]
+    w = csv.DictWriter(buf, fieldnames=cols, extrasaction="ignore")
+    w.writeheader()
+    for row in db.list_trips(5000):
+        w.writerow(row)
+    return PlainTextResponse(
+        buf.getvalue(),
+        media_type="text/csv; charset=utf-8",
+        headers={"Content-Disposition": 'attachment; filename="evledger-trips.csv"'},
+    )
+
+
+@app.post("/api/sessions")
+def add_session(payload: dict[str, Any], _: dict = Depends(current_user)) -> dict[str, Any]:
+    return db.add_session(payload)
+
+
+@app.get("/api/export/sessions.csv")
+def export_csv(_: dict = Depends(current_user)) -> PlainTextResponse:
+    buf = io.StringIO()
+    cols = ["id", "started_at", "ended_at", "vehicle_name", "charger_name", "kind", "rfid_tag", "kwh", "cost", "currency", "solar_share_pct", "avg_co2_g", "note"]
+    w = csv.DictWriter(buf, fieldnames=cols, extrasaction="ignore")
+    w.writeheader()
+    for row in db.list_sessions(2000):
+        w.writerow(row)
+    return PlainTextResponse(
+        buf.getvalue(),
+        media_type="text/csv; charset=utf-8",
+        headers={"Content-Disposition": 'attachment; filename="evledger-sessions.csv"'},
+    )
+
+
+@app.get("/api/backup/list")
+def list_backups(_: dict = Depends(current_user)) -> dict[str, Any]:
+    return {"backups": db.list_backups()}
+
+
+@app.post("/api/backup/now")
+def trigger_backup(_: dict = Depends(require_admin)) -> dict[str, Any]:
+    p = db.create_backup(keep=14)
+    return {"ok": True, "name": p.name, "backups": db.list_backups()}
+
+
+@app.get("/api/backup/download")
+def download_backup(_: dict = Depends(require_admin)) -> Response:
+    data = db.build_backup_zip()
+    stamp = datetime.now(UTC).strftime("%Y-%m-%d")
+    return Response(
+        content=data,
+        media_type="application/zip",
+        headers={"Content-Disposition": f'attachment; filename="evledger-backup-{stamp}.zip"'},
+    )
+
+
+# --- WebSocket for real-time UI ---
+@app.websocket("/ws")
+async def ws_endpoint(ws: WebSocket) -> None:
+    token = ws.cookies.get(SESSION_COOKIE)
+    if not token:
+        await ws.close(code=4401)
+        return
+    await ws.accept()
+    engine._ws_clients.add(ws)
+    try:
+        await ws.send_json({"type": "state", "data": engine.live_state})
+        while True:
+            await ws.receive_text()
+    except WebSocketDisconnect:
+        pass
+    finally:
+        engine._ws_clients.discard(ws)
+
+
+# --- Frontend static serving ---
+if FRONTEND_DIR.exists():
+    app.mount("/static", StaticFiles(directory=str(FRONTEND_DIR)), name="static")
+
+    @app.get("/{full_path:path}")
+    def serve_spa(full_path: str):
+        if full_path.startswith("api/"):
+            raise HTTPException(status_code=404)
+        return FileResponse(FRONTEND_DIR / "index.html")

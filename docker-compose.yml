@@ -1,0 +1,12 @@
+services:
+  evledger-server:
+    image: ghcr.io/mrdonnii/evledger-server:latest
+    container_name: evledger-server
+    restart: unless-stopped
+    ports:
+      - "8780:8780" # Web-UI og REST/WebSocket API
+      - "8887:8887" # OCPP 1.6J WebSocket-server til ladebokse
+    volumes:
+      - ./data:/data
+    environment:
+      - TZ=Europe/Copenhagen

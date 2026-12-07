@@ -1,0 +1,1026 @@
+"""SQLite persistence (WAL mode) and multi-brand EV catalog for EV Ledger Server."""
+from __future__ import annotations
+
+import json
+import os
+import sqlite3
+import uuid
+from datetime import UTC, datetime
+from pathlib import Path
+from typing import Any
+
+from backend.catalog import load_ev_models
+from backend.crypto import SecretBox
+
+DEFAULT_DB_PATH = Path(os.environ.get("EVLEDGER_DB_PATH", "/data/evledger.db"))
+
+# Expanded multi-brand EV catalog (Tesla, Mercedes-Benz, VW, Skoda, Hyundai, Kia, Polestar, Volvo, BMW, etc.)
+VEHICLE_CATALOG: list[dict[str, Any]] = [
+    {"key": "model3_2021_rwd", "brand": "Tesla", "name": "Model 3 RWD LFP (2021–2023)", "capacity_kwh": 57.5, "wh_per_km": 144, "chemistry": "lfp", "max_ac_kw": 11.0, "phases": 3},
+    {"key": "model3_2023_rwd", "brand": "Tesla", "name": "Model 3 RWD Highland LFP (2024+)", "capacity_kwh": 57.5, "wh_per_km": 137, "chemistry": "lfp", "max_ac_kw": 11.0, "phases": 3},
+    {"key": "model3_2017_lr_awd", "brand": "Tesla", "name": "Model 3 Long Range AWD (2019–2023)", "capacity_kwh": 75.0, "wh_per_km": 158, "chemistry": "nmc", "max_ac_kw": 11.0, "phases": 3},
+    {"key": "model3_2023_lr_awd", "brand": "Tesla", "name": "Model 3 Long Range AWD Highland (2024+)", "capacity_kwh": 75.0, "wh_per_km": 142, "chemistry": "nmc", "max_ac_kw": 11.0, "phases": 3},
+    {"key": "modely_2020_rwd", "brand": "Tesla", "name": "Model Y RWD LFP (2022–2024)", "capacity_kwh": 60.0, "wh_per_km": 153, "chemistry": "lfp", "max_ac_kw": 11.0, "phases": 3},
+    {"key": "modely_2020_lr_awd", "brand": "Tesla", "name": "Model Y Long Range AWD (2020–2024)", "capacity_kwh": 75.0, "wh_per_km": 163, "chemistry": "nmc", "max_ac_kw": 11.0, "phases": 3},
+    {"key": "eqa_250", "brand": "Mercedes-Benz", "name": "EQA 250 / 300 / 350 4MATIC (2021–2023)", "capacity_kwh": 66.5, "wh_per_km": 175, "chemistry": "nmc", "max_ac_kw": 11.0, "phases": 3},
+    {"key": "eqa_250_plus", "brand": "Mercedes-Benz", "name": "EQA 250+ / 350 4MATIC (2023+)", "capacity_kwh": 70.5, "wh_per_km": 165, "chemistry": "nmc", "max_ac_kw": 11.0, "phases": 3},
+    {"key": "eqb_250_plus", "brand": "Mercedes-Benz", "name": "EQB 250+ (2023+)", "capacity_kwh": 70.5, "wh_per_km": 172, "chemistry": "nmc", "max_ac_kw": 11.0, "phases": 3},
+    {"key": "vw_id4_pro", "brand": "Volkswagen", "name": "ID.4 Pro (77 kWh)", "capacity_kwh": 77.0, "wh_per_km": 168, "chemistry": "nmc", "max_ac_kw": 11.0, "phases": 3},
+    {"key": "skoda_enyaq_85", "brand": "Skoda", "name": "Enyaq 85 (77 kWh)", "capacity_kwh": 77.0, "wh_per_km": 162, "chemistry": "nmc", "max_ac_kw": 11.0, "phases": 3},
+    {"key": "hyundai_ioniq5_lr", "brand": "Hyundai", "name": "IONIQ 5 Long Range (77.4 kWh)", "capacity_kwh": 74.0, "wh_per_km": 170, "chemistry": "nmc", "max_ac_kw": 11.0, "phases": 3},
+    {"key": "kia_ev6_lr", "brand": "Kia", "name": "EV6 Long Range (77.4 kWh)", "capacity_kwh": 74.0, "wh_per_km": 165, "chemistry": "nmc", "max_ac_kw": 11.0, "phases": 3},
+    {"key": "polestar_2_lr", "brand": "Polestar", "name": "Polestar 2 Long Range (79 kWh)", "capacity_kwh": 79.0, "wh_per_km": 159, "chemistry": "nmc", "max_ac_kw": 11.0, "phases": 3},
+    {"key": "volvo_ex30_sr", "brand": "Volvo", "name": "EX30 Single Motor LFP (49 kWh)", "capacity_kwh": 49.0, "wh_per_km": 167, "chemistry": "lfp", "max_ac_kw": 11.0, "phases": 3},
+    {"key": "volvo_ex30_er", "brand": "Volvo", "name": "EX30 Extended Range NMC (64 kWh)", "capacity_kwh": 64.0, "wh_per_km": 165, "chemistry": "nmc", "max_ac_kw": 11.0, "phases": 3},
+    {"key": "bmw_i4_edrive40", "brand": "BMW", "name": "i4 eDrive40 (80.7 kWh)", "capacity_kwh": 80.7, "wh_per_km": 161, "chemistry": "nmc", "max_ac_kw": 11.0, "phases": 3},
+    {"key": "custom", "brand": "Anden bil", "name": "Brugerdefineret elbil", "capacity_kwh": 60.0, "wh_per_km": 165, "chemistry": "nmc", "max_ac_kw": 11.0, "phases": 3},
+]
+
+CATALOG_BY_KEY = {v["key"]: v for v in VEHICLE_CATALOG}
+
+
+def lookup_ev_model(model_key: str) -> dict[str, Any]:
+    if not model_key:
+        return {}
+    if model_key in CATALOG_BY_KEY:
+        return CATALOG_BY_KEY[model_key]
+    for m in load_ev_models():
+        if m["id"] == model_key:
+            return {
+                "key": m["id"],
+                "brand": m["brand"],
+                "name": m["model"],
+                "capacity_kwh": m["battery_kwh"],
+                "chemistry": m["chemistry"].lower(),
+                "max_ac_kw": m["ac_kw"],
+                "phases": m["ac_phases"],
+                "api_template": m.get("api_template", ""),
+                "lfp_calibration_days": m.get("lfp_calibration_days", 0),
+                "recommended_daily_pct": m.get("recommended_daily_pct", 80),
+            }
+    return {}
+
+
+def utcnow_iso() -> str:
+    return datetime.now(UTC).isoformat()
+
+
+class Database:
+    def __init__(self, path: Path | str | None = None) -> None:
+        self.path = Path(path or DEFAULT_DB_PATH)
+        self.path.parent.mkdir(parents=True, exist_ok=True)
+        self.secrets = SecretBox(self.path.parent / ".secret_key")
+        self._init_schema()
+
+    def connect(self) -> sqlite3.Connection:
+        conn = sqlite3.connect(self.path, timeout=15.0)
+        conn.row_factory = sqlite3.Row
+        conn.execute("PRAGMA journal_mode=WAL;")
+        conn.execute("PRAGMA foreign_keys=ON;")
+        return conn
+
+    def _init_schema(self) -> None:
+        with self.connect() as conn:
+            conn.executescript("""
+                CREATE TABLE IF NOT EXISTS users (
+                    id TEXT PRIMARY KEY,
+                    username TEXT UNIQUE NOT NULL,
+                    password_hash TEXT NOT NULL,
+                    role TEXT NOT NULL DEFAULT 'family',
+                    display_name TEXT NOT NULL DEFAULT '',
+                    rfid_tag TEXT,
+                    created_at TEXT NOT NULL,
+                    last_login TEXT
+                );
+                CREATE TABLE IF NOT EXISTS auth_sessions (
+                    token_hash TEXT PRIMARY KEY,
+                    user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+                    expires_at TEXT NOT NULL,
+                    created_at TEXT NOT NULL
+                );
+                CREATE TABLE IF NOT EXISTS api_keys (
+                    id TEXT PRIMARY KEY,
+                    name TEXT NOT NULL,
+                    key_hash TEXT UNIQUE NOT NULL,
+                    prefix TEXT NOT NULL,
+                    role TEXT NOT NULL DEFAULT 'admin',
+                    created_at TEXT NOT NULL,
+                    last_used TEXT
+                );
+                CREATE TABLE IF NOT EXISTS settings (
+                    key TEXT PRIMARY KEY,
+                    value TEXT NOT NULL
+                );
+                CREATE TABLE IF NOT EXISTS vehicles (
+                    id TEXT PRIMARY KEY,
+                    name TEXT NOT NULL,
+                    model_key TEXT NOT NULL DEFAULT 'custom',
+                    capacity_kwh REAL NOT NULL DEFAULT 60.0,
+                    chemistry TEXT NOT NULL DEFAULT 'nmc',
+                    charge_mode TEXT NOT NULL DEFAULT 'smart',
+                    target_soc REAL NOT NULL DEFAULT 80.0,
+                    min_soc REAL NOT NULL DEFAULT 20.0,
+                    ready_by TEXT NOT NULL DEFAULT '07:00',
+                    price_cap REAL NOT NULL DEFAULT 2.0,
+                    nmc_top_up INTEGER NOT NULL DEFAULT 1,
+                    top_up_soc REAL NOT NULL DEFAULT 80.0,
+                    top_up_window_h REAL NOT NULL DEFAULT 3.0,
+                    lfp_calibration_days INTEGER NOT NULL DEFAULT 0,
+                    last_full_at TEXT,
+                    soc REAL,
+                    plugged INTEGER NOT NULL DEFAULT 0,
+                    charging INTEGER NOT NULL DEFAULT 0,
+                    rfid_tag TEXT,
+                    owner_user_id TEXT,
+                    ha_config TEXT NOT NULL DEFAULT '{}',
+                    created_at TEXT NOT NULL
+                );
+                CREATE TABLE IF NOT EXISTS chargers (
+                    id TEXT PRIMARY KEY,
+                    name TEXT NOT NULL,
+                    driver TEXT NOT NULL DEFAULT 'simulator',
+                    config TEXT NOT NULL DEFAULT '{}',
+                    max_current REAL NOT NULL DEFAULT 16.0,
+                    min_current REAL NOT NULL DEFAULT 6.0,
+                    phases INTEGER NOT NULL DEFAULT 3,
+                    supports_phase_switch INTEGER NOT NULL DEFAULT 0,
+                    main_fuse_a REAL NOT NULL DEFAULT 25.0,
+                    active_vehicle_id TEXT,
+                    enabled INTEGER NOT NULL DEFAULT 1,
+                    created_at TEXT NOT NULL
+                );
+                CREATE TABLE IF NOT EXISTS solar_sites (
+                    id TEXT PRIMARY KEY,
+                    name TEXT NOT NULL,
+                    driver TEXT NOT NULL DEFAULT 'simulator',
+                    config TEXT NOT NULL DEFAULT '{}',
+                    battery_priority TEXT NOT NULL DEFAULT 'car_first',
+                    export_price REAL NOT NULL DEFAULT 0.30,
+                    enabled INTEGER NOT NULL DEFAULT 1,
+                    created_at TEXT NOT NULL
+                );
+                CREATE TABLE IF NOT EXISTS charge_sessions (
+                    id TEXT PRIMARY KEY,
+                    vehicle_id TEXT,
+                    vehicle_name TEXT NOT NULL DEFAULT '',
+                    charger_id TEXT,
+                    charger_name TEXT NOT NULL DEFAULT '',
+                    user_id TEXT,
+                    rfid_tag TEXT,
+                    kind TEXT NOT NULL DEFAULT 'home',
+                    started_at TEXT NOT NULL,
+                    ended_at TEXT,
+                    kwh REAL NOT NULL DEFAULT 0.0,
+                    cost REAL NOT NULL DEFAULT 0.0,
+                    currency TEXT NOT NULL DEFAULT 'DKK',
+                    solar_share_pct REAL NOT NULL DEFAULT 0.0,
+                    avg_co2_g REAL,
+                    note TEXT NOT NULL DEFAULT ''
+                );
+                CREATE TABLE IF NOT EXISTS circuits (
+                    id TEXT PRIMARY KEY,
+                    name TEXT NOT NULL,
+                    max_current_a REAL NOT NULL DEFAULT 25.0,
+                    max_power_w REAL NOT NULL DEFAULT 17250.0,
+                    parent_id TEXT,
+                    created_at TEXT NOT NULL
+                );
+                CREATE TABLE IF NOT EXISTS trips (
+                    id TEXT PRIMARY KEY,
+                    vehicle_id TEXT,
+                    vehicle_name TEXT NOT NULL DEFAULT '',
+                    started_at TEXT NOT NULL,
+                    ended_at TEXT,
+                    distance_km REAL NOT NULL DEFAULT 0.0,
+                    start_odometer_km REAL,
+                    end_odometer_km REAL,
+                    start_soc REAL,
+                    end_soc REAL,
+                    outside_temp_c REAL
+                );
+                CREATE TABLE IF NOT EXISTS kv_archive (
+                    key TEXT PRIMARY KEY,
+                    value TEXT NOT NULL
+                );
+            """)
+            # Lightweight idempotent column migrations for v0.2.0 - v0.7.0
+            migrations = [
+                ("vehicles", "api_driver", "TEXT NOT NULL DEFAULT 'manual'"),
+                ("vehicles", "api_template", "TEXT NOT NULL DEFAULT ''"),
+                ("vehicles", "api_config", "TEXT NOT NULL DEFAULT ''"),
+                ("vehicles", "vin", "TEXT NOT NULL DEFAULT ''"),
+                ("vehicles", "range_km", "REAL"),
+                ("vehicles", "last_api_sync", "TEXT"),
+                ("vehicles", "color", "TEXT NOT NULL DEFAULT '#e2e8f0'"),
+                ("vehicles", "body_style", "TEXT NOT NULL DEFAULT 'sedan'"),
+                ("vehicles", "image_url", "TEXT NOT NULL DEFAULT ''"),
+                ("vehicles", "week_plan_enabled", "INTEGER NOT NULL DEFAULT 0"),
+                ("vehicles", "week_plan", "TEXT NOT NULL DEFAULT '{}'"),
+                ("vehicles", "commute_config", "TEXT NOT NULL DEFAULT '{}'"),
+                ("vehicles", "plan_strategy", "TEXT NOT NULL DEFAULT 'daily'"),
+                ("vehicles", "cheap_price_limit", "REAL"),
+                ("vehicles", "one_time_deadline", "TEXT NOT NULL DEFAULT ''"),
+                ("vehicles", "one_time_target_soc", "REAL"),
+                ("chargers", "template_id", "TEXT NOT NULL DEFAULT ''"),
+                ("chargers", "circuit_id", "TEXT"),
+                ("chargers", "priority", "INTEGER NOT NULL DEFAULT 1"),
+                ("solar_sites", "template_id", "TEXT NOT NULL DEFAULT ''"),
+                ("solar_sites", "battery_grid_lock", "INTEGER NOT NULL DEFAULT 1"),
+                ("solar_sites", "cloud_buffer_s", "INTEGER NOT NULL DEFAULT 180"),
+                ("charge_sessions", "start_soc", "REAL"),
+                ("charge_sessions", "end_soc", "REAL"),
+                ("charge_sessions", "operator", "TEXT NOT NULL DEFAULT ''"),
+                ("charge_sessions", "location_name", "TEXT NOT NULL DEFAULT ''"),
+            ]
+            for tbl, col, ddl in migrations:
+                cols = {r["name"] for r in conn.execute(f"PRAGMA table_info({tbl})").fetchall()}
+                if col not in cols:
+                    conn.execute(f"ALTER TABLE {tbl} ADD COLUMN {col} {ddl}")
+            # Default global settings
+            defaults = {
+                "price_area": "DK1",
+                "currency": "DKK",
+                "vat_rate": "0.25",
+                "tariff_dkk": "0.90",
+                "price_source": "energidataservice",
+                "ha_url": "",
+                "ha_token": "",
+                "ocpp_port": "8887",
+                "site_name": "EV Ledger",
+                "phase_switch_enabled": "1",
+                "phase_switch_delay_s": "180",
+                "battery_grid_lock": "1",
+                "solar_cloud_buffer_s": "180",
+                "stromligning_postal": "",
+                "stromligning_lat": "",
+                "stromligning_lon": "",
+                "stromligning_supplier": "",
+                "stromligning_company_id": "",
+                "stromligning_company_name": "",
+                "stromligning_forecasts": "1",
+                "stromligning_api_key": "",
+            }
+            for k, v in defaults.items():
+                conn.execute("INSERT OR IGNORE INTO settings (key, value) VALUES (?, ?)", (k, v))
+
+    # --- Settings ---
+    def get_settings(self) -> dict[str, str]:
+        with self.connect() as conn:
+            raw = {r["key"]: r["value"] for r in conn.execute("SELECT key, value FROM settings")}
+        if raw.get("ha_token"):
+            raw["ha_token"] = self.secrets.decrypt_str(raw["ha_token"])
+        if raw.get("stromligning_api_key"):
+            raw["stromligning_api_key"] = self.secrets.decrypt_str(raw["stromligning_api_key"])
+        return raw
+
+    def set_settings(self, updates: dict[str, Any]) -> None:
+        with self.connect() as conn:
+            for k, v in updates.items():
+                val = str(v)
+                if k in ("ha_token", "stromligning_api_key") and val and not val.startswith("enc:v1:"):
+                    if val == "••••••••":
+                        continue
+                    val = self.secrets.encrypt_str(val)
+                conn.execute("INSERT OR REPLACE INTO settings (key, value) VALUES (?, ?)", (k, val))
+
+    def mask_row(self, row: dict[str, Any]) -> dict[str, Any]:
+        out = dict(row)
+        for col in ("config", "api_config", "ha_config"):
+            if isinstance(out.get(col), dict):
+                out[col] = self.secrets.mask_config(out[col])
+        return out
+
+    # --- Generic helpers ---
+    def list_rows(self, table: str, order_by: str = "created_at ASC") -> list[dict[str, Any]]:
+        with self.connect() as conn:
+            rows = conn.execute(f"SELECT * FROM {table} ORDER BY {order_by}").fetchall()
+            return [self._decode_row(dict(r)) for r in rows]
+
+    def get_row(self, table: str, row_id: str) -> dict[str, Any] | None:
+        with self.connect() as conn:
+            row = conn.execute(f"SELECT * FROM {table} WHERE id = ?", (row_id,)).fetchone()
+            return self._decode_row(dict(row)) if row else None
+
+    def delete_row(self, table: str, row_id: str) -> bool:
+        with self.connect() as conn:
+            cur = conn.execute(f"DELETE FROM {table} WHERE id = ?", (row_id,))
+            return cur.rowcount > 0
+
+    def _decode_row(self, row: dict[str, Any]) -> dict[str, Any]:
+        for json_col in ("config", "ha_config", "api_config", "week_plan", "commute_config"):
+            if json_col in row and isinstance(row[json_col], str):
+                raw_val = row[json_col]
+                if raw_val.startswith("enc:v1:"):
+                    row[json_col] = self.secrets.decrypt_dict(raw_val)
+                elif raw_val:
+                    try:
+                        row[json_col] = json.loads(raw_val)
+                    except json.JSONDecodeError:
+                        row[json_col] = {}
+                else:
+                    row[json_col] = {}
+        for bool_col in ("nmc_top_up", "plugged", "charging", "supports_phase_switch", "enabled", "battery_grid_lock", "week_plan_enabled"):
+            if bool_col in row:
+                row[bool_col] = bool(row[bool_col])
+        return row
+
+    # --- Vehicles ---
+    def save_vehicle(self, data: dict[str, Any], vehicle_id: str | None = None) -> dict[str, Any]:
+        vid = vehicle_id or data.get("id") or uuid.uuid4().hex[:12]
+        existing = self.get_row("vehicles", vid)
+        cat = lookup_ev_model(data.get("model_key", ""))
+        existing_api_cfg = existing.get("api_config", {}) if existing else {}
+        incoming_api_cfg = data.get("api_config")
+        merged_api_cfg = (
+            self.secrets.merge_masked_update(existing_api_cfg, incoming_api_cfg)
+            if isinstance(incoming_api_cfg, dict)
+            else existing_api_cfg
+        )
+        row = {
+            "id": vid,
+            "name": data.get("name") or (existing["name"] if existing else "Elbil"),
+            "model_key": data.get("model_key", existing["model_key"] if existing else "custom"),
+            "capacity_kwh": float(data.get("capacity_kwh", existing["capacity_kwh"] if existing else cat.get("capacity_kwh", 60.0))),
+            "chemistry": data.get("chemistry", existing["chemistry"] if existing else cat.get("chemistry", "nmc")),
+            "charge_mode": data.get("charge_mode", existing["charge_mode"] if existing else "smart"),
+            "target_soc": float(data.get("target_soc", existing["target_soc"] if existing else cat.get("recommended_daily_pct", 80.0))),
+            "min_soc": float(data.get("min_soc", existing["min_soc"] if existing else 20.0)),
+            "ready_by": data.get("ready_by", existing["ready_by"] if existing else "07:00"),
+            "price_cap": float(data.get("price_cap", existing["price_cap"] if existing else 2.0)),
+            "nmc_top_up": int(bool(data.get("nmc_top_up", existing["nmc_top_up"] if existing else (cat.get("chemistry") == "nmc")))),
+            "top_up_soc": float(data.get("top_up_soc", existing["top_up_soc"] if existing else 80.0)),
+            "top_up_window_h": float(data.get("top_up_window_h", existing["top_up_window_h"] if existing else 3.0)),
+            "lfp_calibration_days": int(data.get("lfp_calibration_days", existing["lfp_calibration_days"] if existing else (cat.get("lfp_calibration_days") or (7 if cat.get("chemistry") == "lfp" else 0)))),
+            "last_full_at": data.get("last_full_at", existing["last_full_at"] if existing else None),
+            "soc": data.get("soc", existing["soc"] if existing else 50.0),
+            "plugged": int(bool(data.get("plugged", existing["plugged"] if existing else False))),
+            "charging": int(bool(data.get("charging", existing["charging"] if existing else False))),
+            "rfid_tag": data.get("rfid_tag", existing["rfid_tag"] if existing else None),
+            "owner_user_id": data.get("owner_user_id", existing["owner_user_id"] if existing else None),
+            "ha_config": json.dumps(data.get("ha_config", existing["ha_config"] if existing else {})),
+            "api_driver": data.get("api_driver", existing.get("api_driver", "manual") if existing else "manual"),
+            "api_template": data.get("api_template", existing.get("api_template", "") if existing else cat.get("api_template", "")),
+            "api_config": self.secrets.encrypt_dict(merged_api_cfg),
+            "vin": data.get("vin", existing.get("vin", "") if existing else ""),
+            "range_km": data.get("range_km", existing.get("range_km") if existing else None),
+            "last_api_sync": data.get("last_api_sync", existing.get("last_api_sync") if existing else None),
+            "color": data.get("color", existing.get("color", "#e2e8f0") if existing else "#e2e8f0"),
+            "body_style": data.get("body_style", existing.get("body_style") if existing else self._guess_body_style(data.get("name", "") + " " + data.get("model_key", ""))),
+            "image_url": data.get("image_url", existing.get("image_url", "") if existing else ""),
+            "week_plan_enabled": int(bool(data.get("week_plan_enabled", existing.get("week_plan_enabled", False) if existing else False))),
+            "week_plan": json.dumps(data.get("week_plan", existing.get("week_plan", {}) if existing else {})),
+            "commute_config": json.dumps(data.get("commute_config", existing.get("commute_config", {}) if existing else {})),
+            "plan_strategy": (
+                str(data.get("plan_strategy") or (existing.get("plan_strategy") if existing else "daily"))
+                if str(data.get("plan_strategy") or (existing.get("plan_strategy") if existing else "daily")) in ("daily", "week_safe", "week_cheapest")
+                else "daily"
+            ),
+            "cheap_price_limit": (
+                None if ("cheap_price_limit" in data and data["cheap_price_limit"] in ("", None))
+                else (float(data["cheap_price_limit"]) if "cheap_price_limit" in data else (existing.get("cheap_price_limit") if existing else None))
+            ),
+            "one_time_deadline": (
+                str(data["one_time_deadline"] or "") if "one_time_deadline" in data
+                else str(existing.get("one_time_deadline", "") if existing else "")
+            ),
+            "one_time_target_soc": (
+                None if ("one_time_target_soc" in data and data["one_time_target_soc"] in ("", None))
+                else (float(data["one_time_target_soc"]) if "one_time_target_soc" in data else (existing.get("one_time_target_soc") if existing else None))
+            ),
+            "created_at": existing["created_at"] if existing else utcnow_iso(),
+        }
+        cols = ", ".join(row.keys())
+        placeholders = ", ".join("?" for _ in row)
+        with self.connect() as conn:
+            conn.execute(f"INSERT OR REPLACE INTO vehicles ({cols}) VALUES ({placeholders})", list(row.values()))
+        return self.get_row("vehicles", vid) or row
+
+    @staticmethod
+    def _guess_body_style(text: str) -> str:
+        t = (text or "").lower()
+        if "buzz" in t or "van" in t:
+            return "van"
+        if any(k in t for k in ("id3", "id.3", "born", "mg4", "e208", "e-208", "500e", "renault_5", "zoe", "leaf", "spring", "mini", "dolphin", "ec3", "corsa", "inster")):
+            return "hatch"
+        if any(k in t for k in ("modely", "model_y", "model y", "my_", "eqa", "eqb", "eqc", "suv", "id4", "id.4", "id5", "enyaq", "elroq", "q4", "q6", "q8", "tavascan", "macan", "ioniq5", "kona", "ev3", "ev6", "ev9", "niro", "ex30", "ex40", "ex90", "polestar_3", "polestar_4", "ix1", "ix2", "ix3", "ix_", "atto", "sealion", "seal_u", "zs", "marvel", "scenic", "3008", "5008", "explorer", "capri", "mache", "mach-e", "g6", "g9", "el6", "zeekr_x", "smart", "ariya", "bz4x", "solterra", "avenger", "countryman", "grandland")):
+            return "suv"
+        return "sedan"
+
+    # --- Chargers ---
+    def save_charger(self, data: dict[str, Any], charger_id: str | None = None) -> dict[str, Any]:
+        cid = charger_id or data.get("id") or uuid.uuid4().hex[:12]
+        existing = self.get_row("chargers", cid)
+        existing_cfg = existing.get("config", {}) if existing else {}
+        incoming_cfg = data.get("config")
+        merged_cfg = (
+            self.secrets.merge_masked_update(existing_cfg, incoming_cfg)
+            if isinstance(incoming_cfg, dict)
+            else existing_cfg
+        )
+        row = {
+            "id": cid,
+            "name": data.get("name") or (existing["name"] if existing else "Ladeboks"),
+            "driver": data.get("driver", existing["driver"] if existing else "simulator"),
+            "template_id": data.get("template_id", existing.get("template_id", "") if existing else ""),
+            "config": self.secrets.encrypt_dict(merged_cfg),
+            "max_current": float(data.get("max_current", existing["max_current"] if existing else 16.0)),
+            "min_current": float(data.get("min_current", existing["min_current"] if existing else 6.0)),
+            "phases": int(data.get("phases", existing["phases"] if existing else 3)),
+            "supports_phase_switch": int(bool(data.get("supports_phase_switch", existing["supports_phase_switch"] if existing else False))),
+            "main_fuse_a": float(data.get("main_fuse_a", existing["main_fuse_a"] if existing else 25.0)),
+            "circuit_id": data.get("circuit_id", existing.get("circuit_id") if existing else None),
+            "priority": int(data.get("priority", existing.get("priority", 1) if existing else 1)),
+            "active_vehicle_id": data.get("active_vehicle_id", existing["active_vehicle_id"] if existing else None),
+            "enabled": int(bool(data.get("enabled", existing["enabled"] if existing else True))),
+            "created_at": existing["created_at"] if existing else utcnow_iso(),
+        }
+        cols = ", ".join(row.keys())
+        placeholders = ", ".join("?" for _ in row)
+        with self.connect() as conn:
+            conn.execute(f"INSERT OR REPLACE INTO chargers ({cols}) VALUES ({placeholders})", list(row.values()))
+        return self.get_row("chargers", cid) or row
+
+    # --- Solar sites ---
+    def save_solar(self, data: dict[str, Any], site_id: str | None = None) -> dict[str, Any]:
+        sid = site_id or data.get("id") or uuid.uuid4().hex[:12]
+        existing = self.get_row("solar_sites", sid)
+        existing_cfg = existing.get("config", {}) if existing else {}
+        incoming_cfg = data.get("config")
+        merged_cfg = (
+            self.secrets.merge_masked_update(existing_cfg, incoming_cfg)
+            if isinstance(incoming_cfg, dict)
+            else existing_cfg
+        )
+        row = {
+            "id": sid,
+            "name": data.get("name") or (existing["name"] if existing else "Solcelleanlæg"),
+            "driver": data.get("driver", existing["driver"] if existing else "simulator"),
+            "template_id": data.get("template_id", existing.get("template_id", "") if existing else ""),
+            "config": self.secrets.encrypt_dict(merged_cfg),
+            "battery_priority": data.get("battery_priority", existing["battery_priority"] if existing else "car_first"),
+            "battery_grid_lock": int(bool(data.get("battery_grid_lock", existing.get("battery_grid_lock", True) if existing else True))),
+            "cloud_buffer_s": int(data.get("cloud_buffer_s", existing.get("cloud_buffer_s", 180) if existing else 180)),
+            "export_price": float(data.get("export_price", existing["export_price"] if existing else 0.30)),
+            "enabled": int(bool(data.get("enabled", existing["enabled"] if existing else True))),
+            "created_at": existing["created_at"] if existing else utcnow_iso(),
+        }
+        cols = ", ".join(row.keys())
+        placeholders = ", ".join("?" for _ in row)
+        with self.connect() as conn:
+            conn.execute(f"INSERT OR REPLACE INTO solar_sites ({cols}) VALUES ({placeholders})", list(row.values()))
+        return self.get_row("solar_sites", sid) or row
+
+    # --- Circuits (hierarchical load balancing) ---
+    def save_circuit(self, data: dict[str, Any], circuit_id: str | None = None) -> dict[str, Any]:
+        cid = circuit_id or data.get("id") or uuid.uuid4().hex[:12]
+        existing = self.get_row("circuits", cid)
+        row = {
+            "id": cid,
+            "name": data.get("name") or (existing["name"] if existing else "Hovedsikring"),
+            "max_current_a": float(data.get("max_current_a", existing["max_current_a"] if existing else 25.0)),
+            "max_power_w": float(data.get("max_power_w", existing["max_power_w"] if existing else 17250.0)),
+            "parent_id": data.get("parent_id", existing["parent_id"] if existing else None),
+            "created_at": existing["created_at"] if existing else utcnow_iso(),
+        }
+        cols = ", ".join(row.keys())
+        placeholders = ", ".join("?" for _ in row)
+        with self.connect() as conn:
+            conn.execute(f"INSERT OR REPLACE INTO circuits ({cols}) VALUES ({placeholders})", list(row.values()))
+        return self.get_row("circuits", cid) or row
+
+    # --- Charge sessions ---
+    def add_session(self, data: dict[str, Any]) -> dict[str, Any]:
+        sid = data.get("id") or uuid.uuid4().hex[:12]
+        row = {
+            "id": sid,
+            "vehicle_id": data.get("vehicle_id"),
+            "vehicle_name": data.get("vehicle_name", ""),
+            "charger_id": data.get("charger_id"),
+            "charger_name": data.get("charger_name", ""),
+            "user_id": data.get("user_id"),
+            "rfid_tag": data.get("rfid_tag"),
+            "kind": data.get("kind", "home"),
+            "started_at": data.get("started_at") or utcnow_iso(),
+            "ended_at": data.get("ended_at"),
+            "kwh": round(float(data.get("kwh", 0.0)), 3),
+            "cost": round(float(data.get("cost", 0.0)), 2),
+            "currency": data.get("currency", "DKK"),
+            "solar_share_pct": round(float(data.get("solar_share_pct", 0.0)), 1),
+            "avg_co2_g": data.get("avg_co2_g"),
+            "note": data.get("note", ""),
+            "start_soc": data.get("start_soc"),
+            "end_soc": data.get("end_soc"),
+            "operator": str(data.get("operator") or ""),
+            "location_name": str(data.get("location_name") or ""),
+        }
+        cols = ", ".join(row.keys())
+        placeholders = ", ".join("?" for _ in row)
+        with self.connect() as conn:
+            conn.execute(f"INSERT OR REPLACE INTO charge_sessions ({cols}) VALUES ({placeholders})", list(row.values()))
+        return self.get_row("charge_sessions", sid) or row
+
+    def list_sessions(self, limit: int = 500) -> list[dict[str, Any]]:
+        with self.connect() as conn:
+            rows = conn.execute(
+                "SELECT * FROM charge_sessions ORDER BY started_at DESC LIMIT ?", (limit,)
+            ).fetchall()
+            return [dict(r) for r in rows]
+
+    # --- Trips & Archive (imported from HA EV Ledger) ---
+    def add_trip(self, data: dict[str, Any]) -> dict[str, Any]:
+        tid = str(data.get("id") or uuid.uuid4().hex[:12])
+        row = {
+            "id": tid,
+            "vehicle_id": data.get("vehicle_id"),
+            "vehicle_name": str(data.get("vehicle_name") or ""),
+            "started_at": str(data.get("started_at") or utcnow_iso()),
+            "ended_at": data.get("ended_at"),
+            "distance_km": round(float(data.get("distance_km") or 0.0), 2),
+            "start_odometer_km": data.get("start_odometer_km"),
+            "end_odometer_km": data.get("end_odometer_km"),
+            "start_soc": data.get("start_soc"),
+            "end_soc": data.get("end_soc"),
+            "outside_temp_c": data.get("outside_temp_c"),
+        }
+        cols = ", ".join(row.keys())
+        placeholders = ", ".join("?" for _ in row)
+        with self.connect() as conn:
+            conn.execute(f"INSERT OR REPLACE INTO trips ({cols}) VALUES ({placeholders})", list(row.values()))
+        return row
+
+    def list_trips(self, limit: int = 1000) -> list[dict[str, Any]]:
+        with self.connect() as conn:
+            rows = conn.execute("SELECT * FROM trips ORDER BY started_at DESC LIMIT ?", (limit,)).fetchall()
+            return [dict(r) for r in rows]
+
+    def set_archive(self, key: str, value: Any) -> None:
+        with self.connect() as conn:
+            conn.execute("INSERT OR REPLACE INTO kv_archive (key, value) VALUES (?, ?)", (key, json.dumps(value, ensure_ascii=False)))
+
+    def get_archive(self, key: str) -> Any:
+        with self.connect() as conn:
+            row = conn.execute("SELECT value FROM kv_archive WHERE key = ?", (key,)).fetchone()
+            return json.loads(row["value"]) if row else None
+
+    def create_backup(self, keep: int = 14) -> Path:
+        """Create a consistent online SQLite backup (WAL-safe) and prune old backups."""
+        bdir = self.path.parent / "backups"
+        bdir.mkdir(parents=True, exist_ok=True)
+        stamp = datetime.now(UTC).strftime("%Y-%m-%d")
+        target = bdir / f"evledger-{stamp}.db"
+        tmp = bdir / f".evledger-{stamp}.tmp.db"
+        with sqlite3.connect(self.path) as src, sqlite3.connect(tmp) as dst:
+            src.backup(dst)
+        tmp.replace(target)
+        existing = sorted(bdir.glob("evledger-*.db"), key=lambda p: p.name, reverse=True)
+        for old in existing[keep:]:
+            try:
+                old.unlink()
+            except OSError:
+                pass
+        return target
+
+    def list_backups(self) -> list[dict[str, Any]]:
+        bdir = self.path.parent / "backups"
+        if not bdir.is_dir():
+            return []
+        out = []
+        for p in sorted(bdir.glob("evledger-*.db"), key=lambda x: x.name, reverse=True):
+            st = p.stat()
+            out.append({
+                "name": p.name,
+                "size_kb": round(st.st_size / 1024, 1),
+                "modified": datetime.fromtimestamp(st.st_mtime, tz=UTC).isoformat(),
+            })
+        return out
+
+    def build_backup_zip(self) -> bytes:
+        """Return a zip archive with a fresh online SQLite backup + uploaded vehicle photos."""
+        import io, zipfile
+        fresh = self.create_backup()
+        buf = io.BytesIO()
+        with zipfile.ZipFile(buf, "w", compression=zipfile.ZIP_DEFLATED) as zf:
+            zf.write(fresh, arcname="evledger.db")
+            up_dir = self.path.parent / "uploads"
+            if up_dir.is_dir():
+                for f in up_dir.iterdir():
+                    if f.is_file():
+                        zf.write(f, arcname=f"uploads/{f.name}")
+        return buf.getvalue()
+
+    def history_summary(self) -> dict[str, Any]:
+        now_local = datetime.now(UTC).astimezone()
+        day_prefix = now_local.strftime("%Y-%m-%d")
+        month_prefix = now_local.strftime("%Y-%m")
+        with self.connect() as conn:
+            sc = conn.execute("SELECT COUNT(*) AS n, COALESCE(SUM(kwh),0) AS kwh, COALESCE(SUM(cost),0) AS cost FROM charge_sessions").fetchone()
+            tc = conn.execute("SELECT COUNT(*) AS n, COALESCE(SUM(distance_km),0) AS km, MAX(end_odometer_km) AS odo FROM trips").fetchone()
+            dt_row = conn.execute("SELECT COALESCE(SUM(distance_km),0) AS km FROM trips WHERE started_at LIKE ?", (day_prefix + "%",)).fetchone()
+            miss_row = conn.execute("SELECT COUNT(*) AS n FROM charge_sessions WHERE kwh > 0.1 AND (cost IS NULL OR cost <= 0)").fetchone()
+            lt_row = conn.execute(
+                "SELECT distance_km, started_at, ended_at, start_soc, end_soc, outside_temp_c FROM trips ORDER BY started_at DESC LIMIT 1"
+            ).fetchone()
+            lc_row = conn.execute(
+                "SELECT kwh, cost, started_at, ended_at, start_soc, end_soc, kind, location_name FROM charge_sessions ORDER BY started_at DESC LIMIT 1"
+            ).fetchone()
+            m_trips = conn.execute(
+                "SELECT substr(started_at,1,7) AS ym, COALESCE(SUM(distance_km),0) AS km FROM trips WHERE started_at IS NOT NULL GROUP BY ym ORDER BY ym DESC LIMIT 12"
+            ).fetchall()
+            m_chg = conn.execute(
+                "SELECT substr(started_at,1,7) AS ym, COALESCE(SUM(kwh),0) AS kwh, COALESCE(SUM(cost),0) AS cost FROM charge_sessions WHERE started_at IS NOT NULL GROUP BY ym ORDER BY ym DESC LIMIT 12"
+            ).fetchall()
+
+        total_kwh = round(float(sc["kwh"]), 1)
+        total_cost = round(float(sc["cost"]), 2)
+        total_km = round(float(tc["km"]), 1)
+
+        chg_by_m = {r["ym"]: {"kwh": round(float(r["kwh"]), 1), "cost": round(float(r["cost"]), 2)} for r in m_chg}
+        trip_by_m = {r["ym"]: round(float(r["km"]), 1) for r in m_trips}
+        all_months = sorted(set(chg_by_m.keys()) | set(trip_by_m.keys()), reverse=True)[:12]
+        months = [
+            {
+                "month": ym,
+                "distance_km": trip_by_m.get(ym, 0.0),
+                "kwh": chg_by_m.get(ym, {}).get("kwh", 0.0),
+                "cost": chg_by_m.get(ym, {}).get("cost", 0.0),
+            }
+            for ym in all_months
+        ]
+
+        # Efficiency score from real trips (start_soc -> end_soc) vs 160 Wh/km Danish baseline
+        with self.connect() as conn:
+            cap_row = conn.execute("SELECT capacity_kwh FROM vehicles LIMIT 1").fetchone()
+            cap_kwh = float(cap_row["capacity_kwh"]) if cap_row and cap_row["capacity_kwh"] else 57.5
+            trip_eff_rows = conn.execute(
+                "SELECT substr(started_at,1,7) AS ym, distance_km, start_soc, end_soc FROM trips "
+                "WHERE distance_km >= 3 AND start_soc IS NOT NULL AND end_soc IS NOT NULL AND start_soc > end_soc"
+            ).fetchall()
+
+        tot_ekm, tot_ekwh = 0.0, 0.0
+        cur_ekm, cur_ekwh = 0.0, 0.0
+        for r in trip_eff_rows:
+            dkm = float(r["distance_km"])
+            dkwh = ((float(r["start_soc"]) - float(r["end_soc"])) / 100.0) * cap_kwh
+            if 0.05 * dkm <= dkwh <= 0.45 * dkm:
+                tot_ekm += dkm
+                tot_ekwh += dkwh
+                if r["ym"] == month_prefix:
+                    cur_ekm += dkm
+                    cur_ekwh += dkwh
+
+        eff_score = 100
+        if tot_ekm >= 30 and tot_ekwh > 3:
+            wh_km = (tot_ekwh * 1000.0) / tot_ekm
+            eff_score = max(60, min(135, round((160.0 / max(80.0, wh_km)) * 100.0)))
+
+        monthly_perf = eff_score
+        if cur_ekm >= 15 and cur_ekwh > 1.5:
+            m_wh_km = (cur_ekwh * 1000.0) / cur_ekm
+            monthly_perf = max(60, min(135, round((160.0 / max(80.0, m_wh_km)) * 100.0)))
+
+        last_trip = None
+        if lt_row:
+            last_trip = {
+                "distance_km": round(float(lt_row["distance_km"] or 0.0), 1),
+                "started_at": lt_row["started_at"],
+                "ended_at": lt_row["ended_at"],
+                "start_soc": lt_row["start_soc"],
+                "end_soc": lt_row["end_soc"],
+                "outside_temp_c": lt_row["outside_temp_c"],
+            }
+
+        last_charge = None
+        if lc_row:
+            last_charge = {
+                "kwh": round(float(lc_row["kwh"] or 0.0), 2),
+                "price": round(float(lc_row["cost"] or 0.0), 2),
+                "price_currency": "DKK",
+                "started_at": lc_row["started_at"],
+                "ended_at": lc_row["ended_at"],
+                "start_battery_pct": lc_row["start_soc"],
+                "end_battery_pct": lc_row["end_soc"],
+                "location_name": lc_row["location_name"] or ("Hjemme" if lc_row["kind"] == "home" else "Offentlig"),
+            }
+
+        # 12-month cost chart + year-before comparison for HA Ladeudgifter chart
+        with self.connect() as conn:
+            cs_all = conn.execute(
+                "SELECT substr(started_at,1,7) AS ym, kind, kwh, cost FROM charge_sessions WHERE started_at IS NOT NULL"
+            ).fetchall()
+        cur_y = now_local.year
+        cur_m = now_local.month
+        year_prefix = f"{cur_y}"
+        prev_year_prefix = f"{cur_y - 1}"
+        by_ym: dict[str, dict[str, Any]] = {}
+        year_kwh = 0.0
+        year_unpriced = 0
+        prev_year_cost = 0.0
+        prev_year_kwh = 0.0
+        for row in cs_all:
+            ym = str(row["ym"] or "")
+            if len(ym) != 7:
+                continue
+            k = float(row["kwh"] or 0.0)
+            c = float(row["cost"] or 0.0)
+            is_home = str(row["kind"] or "home").lower() == "home"
+            rec = by_ym.setdefault(ym, {"month": ym, "cost": 0.0, "kwh": 0.0, "home_cost": 0.0, "public_cost": 0.0, "charges": 0, "unpriced": 0})
+            rec["cost"] += c
+            rec["kwh"] += k
+            if is_home:
+                rec["home_cost"] += c
+            else:
+                rec["public_cost"] += c
+            rec["charges"] += 1
+            if k > 0.1 and c <= 0:
+                rec["unpriced"] += 1
+            if ym.startswith(year_prefix):
+                year_kwh += k
+                if k > 0.1 and c <= 0:
+                    year_unpriced += 1
+            elif ym.startswith(prev_year_prefix):
+                prev_year_cost += c
+                prev_year_kwh += k
+
+        def _ym_shift(y: int, m: int, delta: int) -> str:
+            idx = (y * 12 + (m - 1)) + delta
+            return f"{idx // 12:04d}-{(idx % 12) + 1:02d}"
+
+        def _norm_m(ym_key: str) -> dict[str, Any]:
+            r = by_ym.get(ym_key)
+            if not r:
+                return {"month": ym_key, "cost": 0.0, "kwh": 0.0, "home_cost": 0.0, "public_cost": 0.0, "charges": 0, "unpriced": 0}
+            return {
+                "month": ym_key,
+                "cost": round(r["cost"], 2),
+                "kwh": round(r["kwh"], 1),
+                "home_cost": round(r["home_cost"], 2),
+                "public_cost": round(r["public_cost"], 2),
+                "charges": int(r["charges"]),
+                "unpriced": int(r["unpriced"]),
+            }
+
+        months_12 = [_norm_m(_ym_shift(cur_y, cur_m, d)) for d in range(-11, 1)]
+        months_12_before = [_norm_m(_ym_shift(cur_y, cur_m, d - 12)) for d in range(-11, 1)]
+        cost_chart = {
+            "kwh": round(year_kwh, 1),
+            "previous_year": round(prev_year_cost, 2),
+            "previous_year_kwh": round(prev_year_kwh, 1),
+            "unpriced": int(year_unpriced),
+            "months": months_12,
+            "months_year_before": months_12_before,
+        }
+
+        tyres_raw = self.get_archive("tyres") or {"sets": [], "changes": []}
+        tyres_summary = self._compute_tyres_summary(tyres_raw, round(float(tc["odo"]), 1) if tc["odo"] is not None else None, cap_kwh)
+
+        return {
+            "sessions_count": int(sc["n"]),
+            "total_kwh": total_kwh,
+            "total_cost": total_cost,
+            "avg_price_per_kwh": round(total_cost / total_kwh, 2) if total_kwh > 0 else 0.0,
+            "trips_count": int(tc["n"]),
+            "total_km": total_km,
+            "distance_today_km": round(float(dt_row["km"]), 1),
+            "charges_needing_price": int(miss_row["n"]),
+            "last_trip": last_trip,
+            "last_charge": last_charge,
+            "monthly_performance": monthly_perf,
+            "months": months,
+            "cost_chart": cost_chart,
+            "battery_efficiency_score": eff_score,
+            "odometer_km": round(float(tc["odo"]), 0) if tc["odo"] is not None else None,
+            "tyres": tyres_raw,
+            "tyres_summary": tyres_summary,
+            "operator_prices": self.get_archive("operator_prices"),
+        }
+
+    def _compute_tyres_summary(self, tyres_raw: dict[str, Any], current_odo_km: float | None, cap_kwh: float) -> dict[str, Any]:
+        """Compute per-tyre-set distance, Wh/km consumption, avg temperature, and active set."""
+        sets = list(tyres_raw.get("sets") or [])
+        changes = sorted(list(tyres_raw.get("changes") or []), key=lambda c: str(c.get("at") or ""))
+        with self.connect() as conn:
+            trips = conn.execute(
+                "SELECT started_at, distance_km, start_soc, end_soc, outside_temp_c FROM trips WHERE started_at IS NOT NULL ORDER BY started_at ASC"
+            ).fetchall()
+
+        # Build intervals: [(start_iso, end_iso_or_none, set_id, start_odo, end_odo_or_current)]
+        intervals: list[tuple[str, str | None, str, float | None, float | None]] = []
+        for i, ch in enumerate(changes):
+            sid = str(ch.get("set_id") or "")
+            t_start = str(ch.get("at") or "")
+            t_end = str(changes[i + 1].get("at") or "") if i + 1 < len(changes) else None
+            odo_s = float(ch["odometer_km"]) if ch.get("odometer_km") is not None else None
+            odo_e = (
+                float(changes[i + 1]["odometer_km"])
+                if (i + 1 < len(changes) and changes[i + 1].get("odometer_km") is not None)
+                else current_odo_km
+            )
+            intervals.append((t_start, t_end, sid, odo_s, odo_e))
+
+        per_set: dict[str, dict[str, Any]] = {}
+        for s in sets:
+            sid = str(s.get("id") or "")
+            per_set[sid] = {
+                **s,
+                "km_tracked": 0.0,
+                "km_odo": 0.0,
+                "kwh_used": 0.0,
+                "eff_km": 0.0,
+                "trips": 0,
+                "temps": [],
+                "bands": {
+                    "frost": {"label": "< 0 °C", "icon": "🥶", "km": 0.0, "kwh": 0.0, "trips": 0},
+                    "cold": {"label": "0–5 °C", "icon": "❄️", "km": 0.0, "kwh": 0.0, "trips": 0},
+                    "cool": {"label": "5–10 °C", "icon": "🌬️", "km": 0.0, "kwh": 0.0, "trips": 0},
+                    "mild": {"label": "10–15 °C", "icon": "🌤️", "km": 0.0, "kwh": 0.0, "trips": 0},
+                    "warm": {"label": "≥ 15 °C", "icon": "☀️", "km": 0.0, "kwh": 0.0, "trips": 0},
+                },
+                "mounted_since": None,
+                "mounted_odo": None,
+                "last_note": None,
+            }
+
+        for t_start, t_end, sid, odo_s, odo_e in intervals:
+            if sid not in per_set:
+                continue
+            ps = per_set[sid]
+            if odo_s is not None and odo_e is not None and odo_e >= odo_s:
+                ps["km_odo"] += (odo_e - odo_s)
+            ps["mounted_since"] = t_start
+            ps["mounted_odo"] = round(odo_s, 0) if odo_s is not None else None
+
+        for ch in changes:
+            sid = str(ch.get("set_id") or "")
+            if sid in per_set and ch.get("note"):
+                per_set[sid]["last_note"] = ch.get("note")
+
+        for tr in trips:
+            ts = str(tr["started_at"] or "")
+            dkm = float(tr["distance_km"] or 0.0)
+            if dkm <= 0.1:
+                continue
+            matched_sid = None
+            for t_start, t_end, sid, _, _ in intervals:
+                if ts >= t_start and (t_end is None or ts < t_end):
+                    matched_sid = sid
+                    break
+            if not matched_sid and intervals:
+                matched_sid = intervals[-1][2]
+            if matched_sid and matched_sid in per_set:
+                ps = per_set[matched_sid]
+                ps["km_tracked"] += dkm
+                ps["trips"] += 1
+                s0, s1 = tr["start_soc"], tr["end_soc"]
+                if dkm >= 3 and s0 is not None and s1 is not None and float(s0) > float(s1):
+                    dkwh = ((float(s0) - float(s1)) / 100.0) * cap_kwh
+                    if 0.05 * dkm <= dkwh <= 0.45 * dkm:
+                        ps["kwh_used"] += dkwh
+                        ps["eff_km"] += dkm
+                        if tr["outside_temp_c"] is not None:
+                            tc_v = float(tr["outside_temp_c"])
+                            bkey = "frost" if tc_v < 0 else ("cold" if tc_v < 5 else ("cool" if tc_v < 10 else ("mild" if tc_v < 15 else "warm")))
+                            ps["bands"][bkey]["km"] += dkm
+                            ps["bands"][bkey]["kwh"] += dkwh
+                            ps["bands"][bkey]["trips"] += 1
+                if tr["outside_temp_c"] is not None:
+                    ps["temps"].append(float(tr["outside_temp_c"]))
+
+        active_set_id = str(changes[-1].get("set_id") or "") if changes else (str(sets[0].get("id") or "") if sets else None)
+        sets_out = []
+        for s in sets:
+            sid = str(s.get("id") or "")
+            ps = per_set[sid]
+            km_total = round(float(s.get("km_before") or 0.0) + max(ps["km_odo"], ps["km_tracked"]), 0)
+            wh_km = round((ps["kwh_used"] / ps["eff_km"]) * 1000.0) if ps["eff_km"] >= 15 else None
+            avg_temp = round(sum(ps["temps"]) / len(ps["temps"]), 1) if ps["temps"] else None
+            temp_bands = []
+            for bkey in ("frost", "cold", "cool", "mild", "warm"):
+                b = ps["bands"][bkey]
+                if b["km"] >= 5.0 and b["kwh"] > 0.2:
+                    temp_bands.append({
+                        "key": bkey,
+                        "label": b["label"],
+                        "icon": b["icon"],
+                        "wh_per_km": round((b["kwh"] / b["km"]) * 1000.0),
+                        "km": round(b["km"], 0),
+                        "trips": b["trips"],
+                    })
+            sets_out.append({
+                "id": sid,
+                "name": s.get("name") or "Dæksæt",
+                "kind": s.get("kind") or "summer",
+                "brand": s.get("brand"),
+                "model": s.get("model"),
+                "rim_inch": s.get("rim_inch"),
+                "active": sid == active_set_id,
+                "retired": bool(s.get("retired")),
+                "km_total": km_total,
+                "km_since_change": round(max(ps["km_odo"], ps["km_tracked"]), 0),
+                "trips": ps["trips"],
+                "kwh_used": round(ps["kwh_used"], 1),
+                "wh_per_km": wh_km,
+                "avg_temp_c": avg_temp,
+                "temp_bands": temp_bands,
+                "mounted_since": ps["mounted_since"],
+                "mounted_odo": ps["mounted_odo"],
+                "note": ps["last_note"] or s.get("note"),
+            })
+
+        active_set = next((x for x in sets_out if x["active"]), sets_out[0] if sets_out else None)
+        return {
+            "active_set_id": active_set["id"] if active_set else None,
+            "active_name": active_set["name"] if active_set else None,
+            "active_kind": active_set["kind"] if active_set else None,
+            "odometer_km": round(current_odo_km, 0) if current_odo_km is not None else None,
+            "sets": sets_out,
+            "changes": list(reversed(changes))[:12],
+        }
+
+    def session_stats(self) -> dict[str, Any]:
+        """Aggregate charging kWh and cost for today, this month, this year, and all-time."""
+        now_local = datetime.now(UTC).astimezone()
+        day_prefix = now_local.strftime("%Y-%m-%d")
+        month_prefix = now_local.strftime("%Y-%m")
+        year_prefix = now_local.strftime("%Y")
+        totals = {
+            "energy_today_kwh": 0.0,
+            "cost_today": 0.0,
+            "energy_month_kwh": 0.0,
+            "cost_month": 0.0,
+            "energy_year_kwh": 0.0,
+            "cost_year": 0.0,
+            "energy_total_kwh": 0.0,
+            "cost_total": 0.0,
+        }
+        per_vehicle: dict[str, dict[str, float]] = {}
+        with self.connect() as conn:
+            rows = conn.execute("SELECT vehicle_id, started_at, kwh, cost FROM charge_sessions").fetchall()
+        for r in rows:
+            ts = str(r["started_at"] or "")
+            kwh = float(r["kwh"] or 0.0)
+            cost = float(r["cost"] or 0.0)
+            vid = str(r["vehicle_id"] or "")
+            totals["energy_total_kwh"] += kwh
+            totals["cost_total"] += cost
+            if ts.startswith(year_prefix):
+                totals["energy_year_kwh"] += kwh
+                totals["cost_year"] += cost
+            if ts.startswith(month_prefix):
+                totals["energy_month_kwh"] += kwh
+                totals["cost_month"] += cost
+            if ts.startswith(day_prefix):
+                totals["energy_today_kwh"] += kwh
+                totals["cost_today"] += cost
+            if vid:
+                pv = per_vehicle.setdefault(vid, {
+                    "energy_today_kwh": 0.0, "cost_today": 0.0,
+                    "energy_month_kwh": 0.0, "cost_month": 0.0,
+                    "energy_year_kwh": 0.0, "cost_year": 0.0,
+                    "energy_total_kwh": 0.0, "cost_total": 0.0,
+                })
+                pv["energy_total_kwh"] += kwh
+                pv["cost_total"] += cost
+                if ts.startswith(year_prefix):
+                    pv["energy_year_kwh"] += kwh
+                    pv["cost_year"] += cost
+                if ts.startswith(month_prefix):
+                    pv["energy_month_kwh"] += kwh
+                    pv["cost_month"] += cost
+                if ts.startswith(day_prefix):
+                    pv["energy_today_kwh"] += kwh
+                    pv["cost_today"] += cost
+        for k in totals:
+            totals[k] = round(totals[k], 2)
+        for pv in per_vehicle.values():
+            for k in pv:
+                pv[k] = round(pv[k], 2)
+        return {"totals": totals, "by_vehicle": per_vehicle}
+
+    def seed_demo_if_empty(self) -> None:
+        """Seed a ready-to-test simulator setup on first boot so the user can test immediately."""
+        if self.list_rows("vehicles") or self.list_rows("chargers"):
+            return
+        v1 = self.save_vehicle({
+            "name": "Model 3 RWD (Demo)",
+            "model_key": "model3_2021_rwd",
+            "capacity_kwh": 57.5,
+            "chemistry": "lfp",
+            "charge_mode": "solar_cheapest",
+            "target_soc": 80.0,
+            "soc": 54.0,
+            "plugged": True,
+            "lfp_calibration_days": 7,
+        })
+        self.save_charger({
+            "name": "Indkørsel (Simulator / OCPP-klar)",
+            "driver": "simulator",
+            "max_current": 16.0,
+            "phases": 3,
+            "main_fuse_a": 25.0,
+            "active_vehicle_id": v1["id"],
+        })
+        self.save_solar({
+            "name": "Solceller & Husbatteri (Simulator)",
+            "driver": "simulator",
+            "config": {"pv_w": 6200, "house_w": 1100, "battery_w": 0, "battery_soc": 78},
+        })

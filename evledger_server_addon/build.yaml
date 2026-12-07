@@ -1,0 +1,7 @@
+build_from:
+  amd64: python:3.12-slim
+  aarch64: python:3.12-slim
+labels:
+  org.opencontainers.image.title: "EV Ledger Server (Home Assistant Add-on)"
+  org.opencontainers.image.description: "Selvstændig EV-ladestyring, danske elpriser, solcelleoverskud, pendler-rådgiver og OCPP 1.6J"
+  org.opencontainers.image.source: "https://github.com/MRDonnii/evledger-server"

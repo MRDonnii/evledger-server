@@ -1,0 +1,2872 @@
+const MODES = [
+  ["smart", "Billigst"],
+  ["solar_cheapest", "Sol + billigst"],
+  ["solar", "Kun sol"],
+  ["price_cap", "Prisloft"],
+  ["now", "Lad nu"],
+  ["off", "Pause"],
+  ["manual", "Manuel"],
+];
+
+let currentUser = null;
+let state = null;
+let pricesData = null;
+let historySummary = null;
+let catalog = [];
+let ws = null;
+
+const BASE_PATH = location.pathname.replace(/\/+$/, "");
+
+async function api(path, opts = {}) {
+  const url = path.startsWith("/") ? `${BASE_PATH}${path}` : path;
+  const res = await fetch(url, {
+    headers: { "Content-Type": "application/json", ...(opts.headers || {}) },
+    ...opts,
+  });
+  if (!res.ok) {
+    const err = await res.json().catch(() => ({ detail: res.statusText }));
+    throw new Error(err.detail || res.statusText);
+  }
+  return res.json();
+}
+
+function fmtW(w) {
+  if (w == null) return "–";
+  return Math.abs(w) >= 1000 ? `${(w / 1000).toFixed(2)} kW` : `${Math.round(w)} W`;
+}
+
+function fmtTime(iso) {
+  if (!iso) return "–";
+  const d = new Date(iso);
+  return d.toLocaleTimeString("da-DK", { hour: "2-digit", minute: "2-digit" });
+}
+
+async function init() {
+  const me = await api("/api/auth/me");
+  if (!me.user) {
+    showAuth(me.setup_required);
+    return;
+  }
+  currentUser = me.user;
+  startApp();
+}
+
+function showAuth(isSetup) {
+  document.getElementById("auth-screen").classList.remove("hidden");
+  document.getElementById("app").classList.add("hidden");
+  document.getElementById("auth-title").textContent = isSetup ? "Opret administrator" : "Log ind";
+  document.getElementById("auth-subtitle").textContent = isSetup
+    ? "Første opstart — vælg brugernavn og adgangskode til EV Ledger Server"
+    : "Log ind på EV Ledger Server";
+  document.getElementById("auth-btn").textContent = isSetup ? "Opret & fortsæt" : "Log ind";
+  document.getElementById("auth-name-wrap").classList.toggle("hidden", !isSetup);
+
+  document.getElementById("auth-form").onsubmit = async (e) => {
+    e.preventDefault();
+    const errEl = document.getElementById("auth-err");
+    errEl.classList.add("hidden");
+    try {
+      const payload = {
+        username: document.getElementById("auth-user").value,
+        password: document.getElementById("auth-pass").value,
+      };
+      if (isSetup) payload.display_name = document.getElementById("auth-display").value;
+      const res = await api(isSetup ? "/api/auth/setup" : "/api/auth/login", {
+        method: "POST",
+        body: JSON.stringify(payload),
+      });
+      currentUser = res.user;
+      startApp();
+    } catch (err) {
+      errEl.textContent = err.message;
+      errEl.classList.remove("hidden");
+    }
+  };
+}
+
+async function startApp() {
+  document.getElementById("auth-screen").classList.add("hidden");
+  document.getElementById("app").classList.remove("hidden");
+  document.getElementById("user-badge").textContent = `${currentUser.display_name || currentUser.username} (${currentUser.role})`;
+  const isAdmin = currentUser.role === "admin";
+  document.querySelectorAll(".admin-only").forEach((el) => el.classList.toggle("hidden", !isAdmin));
+
+  catalog = await api("/api/catalog");
+  const modelSel = document.getElementById("v-model");
+  modelSel.innerHTML = catalog.map((m) => `<option value="${m.key}">${m.brand} — ${m.name} (${m.chemistry.toUpperCase()})</option>`).join("");
+
+  document.getElementById("ocpp-url-pill").textContent = `ws://${location.hostname}:8887/ocpp/<id>`;
+  setupNav();
+  setupForms();
+  await refreshAll();
+  connectWs();
+}
+
+function setupNav() {
+  document.querySelectorAll("#nav-tabs .tab").forEach((btn) => {
+    btn.onclick = () => {
+      document.querySelectorAll("#nav-tabs .tab").forEach((b) => b.classList.remove("active"));
+      btn.classList.add("active");
+      document.querySelectorAll(".tab-panel").forEach((p) => p.classList.add("hidden"));
+      document.getElementById(`tab-${btn.dataset.tab}`).classList.remove("hidden");
+      if (btn.dataset.tab === "sessions") loadSessions();
+      if (btn.dataset.tab === "settings") loadSettings();
+    };
+  });
+  document.getElementById("btn-logout").onclick = async () => {
+    await api("/api/auth/logout", { method: "POST" });
+    location.reload();
+  };
+}
+
+function connectWs() {
+  const proto = location.protocol === "https:" ? "wss:" : "ws:";
+  ws = new WebSocket(`${proto}//${location.host}${BASE_PATH}/ws`);
+  ws.onmessage = (ev) => {
+    const msg = JSON.parse(ev.data);
+    if (msg.type === "state") {
+      state = msg.data;
+      renderDashboard();
+      renderDevices();
+    }
+  };
+  ws.onclose = () => setTimeout(connectWs, 4000);
+}
+
+async function refreshAll() {
+  const [st, pr, hs] = await Promise.all([
+    api("/api/state"),
+    api("/api/prices"),
+    api("/api/history/summary").catch(() => null),
+  ]);
+  state = st;
+  pricesData = pr;
+  if (hs) historySummary = hs;
+  renderDashboard();
+  renderDevices();
+}
+
+function renderDashboard() {
+  if (!state) return;
+  const s = state.site || {};
+  document.getElementById("pill-price").textContent = state.price_now != null ? `${state.price_now.toFixed(2)} ${state.currency || "kr"}/kWh` : "–";
+  document.getElementById("pill-co2").textContent = state.co2_now != null ? `${Math.round(state.co2_now)} g CO₂` : "– g CO₂";
+
+  const hasSolar = s.has_solar !== false && (s.has_solar === true || Number(s.pv_w || 0) > 5);
+  const hasBattery = s.has_battery === true || s.battery_soc != null;
+  const cardSolar = document.getElementById("card-solar");
+  const cardBatt = document.getElementById("card-battery");
+  const cardsWrap = document.getElementById("energy-cards");
+  if (cardSolar) cardSolar.classList.toggle("hidden", !hasSolar);
+  if (cardBatt) cardBatt.classList.toggle("hidden", !hasBattery);
+  if (cardsWrap) {
+    const visibleCnt = 2 + (hasSolar ? 1 : 0) + (hasBattery ? 1 : 0);
+    cardsWrap.className = visibleCnt <= 2 ? "grid-2" : "grid-4";
+  }
+
+  document.getElementById("val-pv").textContent = fmtW(s.pv_w || 0);
+  document.getElementById("sub-surplus").textContent = `Overskud: ${fmtW(s.surplus_w || 0)} · Til bil: ${fmtW(s.sun_to_car_w || 0)}`;
+  document.getElementById("val-house").textContent = fmtW(s.house_w || 0);
+  document.getElementById("sub-phases").textContent = s.phase_a ? `L1/L2/L3: ${s.phase_a.join(" / ")} A` : "Faser: –";
+  document.getElementById("val-batt").textContent = s.battery_soc != null ? `${Math.round(s.battery_soc)} %` : "Ingen";
+  document.getElementById("sub-batt-w").textContent = (s.battery_w != null ? fmtW(s.battery_w) : "–") + (s.battery_grid_locked ? " · 🔒 Net-lås" : "");
+  document.getElementById("val-grid").textContent = fmtW(s.grid_w);
+  document.getElementById("sub-grid-dir").textContent = s.grid_w == null ? "Offline" : (s.grid_w < 0 ? "Eksporterer til net" : "Importerer fra net");
+
+  const ha = state.ha || { configured: false, connected: false, message: "Selvstændig drift" };
+  applyHaMode(ha);
+  renderEnergyFlow(s);
+
+  const grid = document.getElementById("chargers-grid");
+  const chargers = Object.values(state.chargers || {});
+  const vehicles = state.vehicles || {};
+  grid.innerHTML = chargers.map((ch) => {
+    const v = vehicles[ch.active_vehicle_id] || Object.values(vehicles)[0];
+    const soc = v ? Math.round(v.soc || 0) : 0;
+    const isCharging = ch.state === "charging";
+    const isPlugged = ch.state !== "disconnected";
+    const chemBadge = v ? `<span class="pill ${v.chemistry === "lfp" ? "blue" : "warn"}">${v.chemistry.toUpperCase()}</span>` : "";
+    const lfpBadge = v && v.lfp_calibration_due ? `<span class="pill warn">LFP 100% kalibrering</span>` : "";
+    const fuseBadge = ch.fuse_throttled ? `<span class="pill warn">Hovedsikring: maks ${ch.fuse_limit_a} A</span>` : `<span class="pill">Sikring: ${ch.main_fuse_a} A</span>`;
+    const explainCls = isCharging ? (ch.status === "solar_charging" ? "solar" : "charging") : (ch.status === "fuse_overload_protection" ? "warn" : "");
+    const carColor = (v && v.color) || "#e2e8f0";
+    const bodyStyle = (v && v.body_style) || "sedan";
+    return `
+      <div class="card">
+        <div class="card-head">
+          <h2>⚡ ${ch.name}</h2>
+          <div style="display:flex;gap:.35rem;flex-wrap:wrap">${chemBadge}${lfpBadge}${fuseBadge}</div>
+        </div>
+        <div class="muted small">Bil: <strong>${v ? v.name : "Ingen"}</strong> · Lader: <strong>${ch.state}</strong> (${fmtW(ch.power_w)} · ${ch.current_a} A · ${ch.active_phases || ch.phases}P)</div>
+
+        <div class="explain-box ${explainCls}">
+          ${isCharging ? `<span class="pulse-dot"></span>` : `<span>ℹ️</span>`}
+          <span>${ch.status_explain || ch.status}</span>
+        </div>
+
+        ${v ? `
+          ${v.image_url ? `
+            <div class="car-stage ${isCharging ? "is-charging" : ""}">
+              <img src="${v.image_url}" alt="${v.name}" class="car-photo" />
+            </div>
+          ` : ""}
+          ${renderBatteryBar(ch, v, soc, isCharging, isPlugged)}
+          <div class="car-customizer" style="margin-top:8px">
+            <div class="body-pills">
+              ${v.active_schedule_label ? `<button type="button" class="body-pill active" onclick="openWeekScheduleTab()" title="Klik for at redigere ugeskema">📅 ${v.active_schedule_label}</button>` : `<button type="button" class="body-pill" onclick="openWeekScheduleTab()">📅 Opsæt ugeskema</button>`}
+              <label class="body-pill ${v.image_url ? "active" : ""}" style="cursor:pointer" title="Upload eget bilbillede (PNG/JPG/WEBP)">📷 ${v.image_url ? "Skift bilfoto" : "Tilføj eget bilfoto"}<input type="file" accept="image/*" style="display:none" onchange="uploadCarPhoto('${v.id}', this)" /></label>
+              ${v.image_url ? `<button type="button" class="body-pill" onclick="updateVehicleField('${v.id}', {image_url:''})">✕ Fjern foto</button>` : ""}
+            </div>
+          </div>
+          <div class="mode-row">
+            ${getVisibleModes(hasSolar).map(([k, ico, lbl]) => {
+              const isAct = v.charge_mode === k;
+              const isConf = pendingModeConfirm && pendingModeConfirm.vid === v.id && pendingModeConfirm.mode === k;
+              return `
+                <button type="button" class="mode-btn ${isAct ? "active" : ""} ${isConf ? "confirming" : ""}" onclick="armOrSetMode('${v.id}','${k}', ${isAct})">
+                  <span class="m-ico">${isConf ? "⚡" : ico}</span>
+                  <span class="m-lbl">${isConf ? "Tryk igen" : lbl}</span>
+                  <span class="m-sub">${isConf ? "Bekræft (5s)" : (isAct ? "Aktiv nu" : "")}</span>
+                  ${isConf ? `<span class="m-bar"></span>` : ""}
+                </button>`;
+            }).join("")}
+          </div>
+          <div class="departure-box">
+            <div class="dep-card">
+              <div class="dep-head">
+                <span class="dep-label">🎯 Mål-batteri</span>
+                <span class="dep-val" style="color:#facc15">${Math.round(v.target_soc)} %</span>
+              </div>
+              <input type="range" min="30" max="100" step="5" value="${v.target_soc}" onchange="updateVehicleField('${v.id}', {target_soc: Number(this.value)})" />
+              <div class="dep-presets">
+                ${[60, 80, 90, 100].map((p) => `<button type="button" class="dep-chip ${Math.round(v.target_soc) === p ? "active" : ""}" onclick="updateVehicleField('${v.id}', {target_soc:${p}})">${p}%</button>`).join("")}
+              </div>
+              ${renderSocGuide(v)}
+            </div>
+
+            <div class="dep-card">
+              <div class="dep-head">
+                <span class="dep-label">🕒 Klar senest</span>
+                <span class="dep-val" style="color:#38bdf8">${v.active_schedule_label ? v.active_schedule_label.split(" ")[2] || v.ready_by : v.ready_by}</span>
+              </div>
+              ${v.active_schedule_label ? `
+                <div class="muted small">📅 Styres af ugeskema: <strong style="color:#e0f2fe">${v.active_schedule_label}</strong></div>
+                <div class="dep-presets"><button type="button" class="dep-chip active" onclick="openWeekScheduleTab()">Redigér ugeskema</button></div>
+              ` : `
+                <input type="time" class="dep-time-input" value="${v.ready_by}" onchange="updateVehicleField('${v.id}', {ready_by: this.value})" />
+                <div class="dep-presets">
+                  ${["06:30", "07:00", "08:00", "09:00"].map((t) => `<button type="button" class="dep-chip ${v.ready_by === t ? "active" : ""}" onclick="updateVehicleField('${v.id}', {ready_by:'${t}'})">${t}</button>`).join("")}
+                </div>
+              `}
+            </div>
+            <div class="dep-card">
+              <div class="dep-head">
+                <span class="dep-label">🧠 Lade-strategi</span>
+                <span class="dep-val" style="color:#4ade80">${v.plan_strategy === "week_cheapest" ? "⭐ Uge-Billigst" : (v.plan_strategy === "week_safe" ? "🛡️ Uge-Tryg" : "🕒 Daglig")}</span>
+              </div>
+              <div class="dep-presets" style="margin-top:6px">
+                <button type="button" class="dep-chip ${(v.plan_strategy || "daily") === "daily" ? "active" : ""}" onclick="updateVehicleField('${v.id}', {plan_strategy:'daily'})">🕒 Daglig</button>
+                <button type="button" class="dep-chip ${v.plan_strategy === "week_safe" ? "active" : ""}" onclick="updateVehicleField('${v.id}', {plan_strategy:'week_safe'})">🛡️ Uge-Tryg</button>
+                <button type="button" class="dep-chip ${v.plan_strategy === "week_cheapest" ? "active" : ""}" onclick="updateVehicleField('${v.id}', {plan_strategy:'week_cheapest'})">⭐ Uge-Billigst</button>
+              </div>
+              <div class="muted small" style="margin-top:6px">${v.deferred_reason ? escapeHtml(v.deferred_reason) : (v.plan_strategy === "week_cheapest" ? "Venter automatisk til ugens absolut billigste nat (ned til nød-minimum)." : (v.plan_strategy === "week_safe" ? "Venter automatisk til ugens billigste nat mens batteriet holder sig ≥ 35 %." : "Planlægger billigste blokke frem til næste klar-tid."))}</div>
+            </div>
+
+            <div class="dep-card">
+              <div class="dep-head">
+                <span class="dep-label">🚨 Nød-minimum &amp; 💸 Prisloft</span>
+                <span class="dep-val" style="color:#fbbf24">${Math.round(v.min_soc || 20)} % · ${v.cheap_price_limit != null ? Number(v.cheap_price_limit).toFixed(2).replace(".", ",") + " kr" : "Fra"}</span>
+              </div>
+              <div class="muted small" style="margin-top:4px">Nød-minimum (lader straks op til grænsen uanset pris):</div>
+              <div class="dep-presets" style="margin-top:4px">
+                ${[10, 15, 20, 25, 30].map((m) => `<button type="button" class="dep-chip ${Math.round(v.min_soc || 20) === m ? "active" : ""}" onclick="updateVehicleField('${v.id}', {min_soc:${m}})">${m} %</button>`).join("")}
+              </div>
+              <div class="muted small" style="margin-top:8px">Lad altid op til mål hvis elprisen er under:</div>
+              <div class="dep-presets" style="margin-top:4px">
+                <button type="button" class="dep-chip ${v.cheap_price_limit == null ? "active" : ""}" onclick="updateVehicleField('${v.id}', {cheap_price_limit:null})">Fra</button>
+                ${[0.0, 0.5, 0.8, 1.2].map((p) => `<button type="button" class="dep-chip ${v.cheap_price_limit != null && Math.abs(Number(v.cheap_price_limit) - p) < 0.01 ? "active" : ""}" onclick="updateVehicleField('${v.id}', {cheap_price_limit:${p}})">${p.toFixed(2).replace(".", ",")} kr</button>`).join("")}
+              </div>
+            </div>
+
+            <div class="dep-card" style="grid-column:1 / -1">
+              <div class="dep-head">
+                <span class="dep-label">🚀 Engangs-langtur (overtrumfer ugeplanen)</span>
+                <span class="dep-val" style="color:#a78bfa">${v.one_time_active ? `${Math.round(v.one_time_target_soc || 100)} %` : "Ingen"}</span>
+              </div>
+              ${v.one_time_active ? `
+                <div style="display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap;margin-top:6px">
+                  <div class="small" style="color:#e9d5ff"><strong>${escapeHtml(v.active_schedule_label || v.one_time_deadline)}</strong> — nulstilles automatisk bagefter.</div>
+                  <button type="button" class="dep-chip" style="border-color:rgba(248,113,113,.5);color:#fca5a5" onclick="updateVehicleField('${v.id}', {one_time_deadline:'', one_time_target_soc:null})">✕ Annullér langtur</button>
+                </div>
+              ` : `
+                <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin-top:6px">
+                  <input type="datetime-local" id="ot-dt-${v.id}" class="dep-time-input" style="max-width:210px" value="${(() => { const d = new Date(Date.now() + 86400000); d.setHours(8, 0, 0, 0); return new Date(d.getTime() - d.getTimezoneOffset() * 60000).toISOString().slice(0, 16); })()}" />
+                  <select id="ot-soc-${v.id}" class="dep-time-input" style="max-width:95px">
+                    <option value="80">80 %</option>
+                    <option value="90">90 %</option>
+                    <option value="100" selected>100 %</option>
+                  </select>
+                  <button type="button" class="dep-chip active" onclick="(function(){ const dt=document.getElementById('ot-dt-${v.id}')?.value; const soc=Number(document.getElementById('ot-soc-${v.id}')?.value||100); if(dt) updateVehicleField('${v.id}', {one_time_deadline: dt, one_time_target_soc: soc}); })()">🚀 Sæt engangstur</button>
+                </div>
+              `}
+            </div>
+          </div>
+          ${v.charge_mode === "price_cap" ? `
+            <div class="dep-card mt-sm">
+              <div class="dep-head">
+                <span class="dep-label">💸 Makspris (Prisloft)</span>
+                <span class="dep-val" style="color:#4ade80">${Number(v.price_cap || 2.0).toFixed(2).replace(".", ",")} kr/kWh</span>
+              </div>
+              <input type="range" min="0.5" max="5.0" step="0.1" value="${v.price_cap || 2.0}" onchange="updateVehicleField('${v.id}', {price_cap: Number(this.value)})" />
+            </div>
+          ` : ""}
+        ` : ""}
+      </div>
+    `;
+  }).join("");
+
+  renderHeroCockpit();
+  renderCommuteAdvisor();
+  renderTyresOverview();
+  renderHistoryOverview();
+  renderPriceChart();
+}
+
+let _commuteMap = null;
+let _commuteMapKey = "";
+
+let _heroArmedMode = null;
+let _heroArmTimer = null;
+
+function renderHeroCockpit() {
+  const heroEl = document.getElementById("hero-cockpit");
+  const modeBarEl = document.getElementById("hero-mode-bar");
+  if (!heroEl) return;
+  const v = Object.values(state?.vehicles || {})[0];
+  const ch = Object.values(state?.chargers || {})[0];
+  const site = state?.site || {};
+  if (!v) return;
+
+  const soc = Math.round(Number(v.soc ?? 0));
+  const targetSoc = Math.round(Number(v.effective_target_soc ?? v.target_soc ?? 80));
+  const rangeKm = v.range_km != null ? Math.round(Number(v.range_km)) : null;
+  const odoKm = historySummary?.odometer_km ? Math.round(Number(historySummary.odometer_km)) : null;
+  const chPowerW = Number(ch?.power_w || 0);
+  const charging = chPowerW > 150 || !!v.charging;
+  const plugged = !!v.plugged || charging || (ch?.state && !["disconnected", "offline"].includes(String(ch.state).toLowerCase()));
+  const hasSolar = !!site.has_solar;
+  const pvW = Math.round(Number(site.pv_w || 0));
+  const gridW = Math.round(Number(site.grid_w || 0));
+  const houseW = Math.round(Number(site.house_w || 0));
+  const sunToCarW = Math.round(Number(site.sun_to_car_w || 0));
+  const priceNow = state?.price_now != null ? `${Number(state.price_now).toFixed(2).replace(".", ",")} kr/kWh` : "–";
+  const lastSync = v.last_api_sync ? new Date(v.last_api_sync).toLocaleTimeString("da-DK", { hour: "2-digit", minute: "2-digit" }) : "–";
+
+  const statusLabel = charging ? `Lader · ${(chPowerW / 1000).toFixed(1).replace(".", ",")} kW` : (plugged ? "Tilsluttet" : "Parkeret");
+  const statusCls = charging ? "charging" : (plugged ? "plugged" : "idle");
+
+  // Auto-switch car photo: reversed charging car when plugged/charging, parked car otherwise
+  const baseImg = v.image_url || "";
+  const carImg = (charging || plugged) && baseImg.endsWith(".webp") ? baseImg.replace(/\.webp$/, "_charging.webp") : baseImg;
+
+  // Ring stroke calculation (r = 54, circumference = 339.3)
+  const circ = 2 * Math.PI * 54;
+  const dash = circ * (Math.max(0, Math.min(100, soc)) / 100);
+  const ringCol = soc <= 20 ? "#f87171" : (soc <= 35 ? "#facc15" : (charging ? "#4ade80" : "#38bdf8"));
+
+  // Animated cable color & flow speed
+  const useSolarFlow = hasSolar && sunToCarW > 300;
+  const cableCol = charging ? (useSolarFlow ? "#facc15" : "#4ade80") : (plugged ? "#38bdf8" : "rgba(148,163,184,0.28)");
+  const flowDur = charging ? (chPowerW > 7000 ? "1.1s" : "1.8s") : "3.5s";
+
+  const fmtW = (w) => Math.abs(w) >= 1000 ? `${(w / 1000).toFixed(1).replace(".", ",")} kW` : `${Math.round(w)} W`;
+
+  heroEl.className = `card hero-cockpit ${statusCls}`;
+  heroEl.innerHTML = `
+    <div class="hc-top">
+      <div>
+        <div class="hc-title-row">
+          <h2 class="hc-name">${v.name}</h2>
+          <span class="hc-pill ${statusCls}"><i class="hc-dot"></i>${statusLabel}</span>
+        </div>
+        <div class="muted small">${v.model_key === "tesla_m3_rwd_lfp_60" ? "Tesla Model 3 RWD (LFP)" : (v.model_key || "Elbil")} · ${v.capacity_kwh} kWh · Sidst opdateret ${lastSync}</div>
+      </div>
+      <div class="hc-energy-pills">
+        ${hasSolar ? `<span class="hc-epill solar">☀️ Sol <strong>${fmtW(pvW)}</strong></span>` : ""}
+        <span class="hc-epill grid">🔌 Elnet <strong>${fmtW(gridW)}</strong></span>
+        <span class="hc-epill house">🏠 Hus <strong>${fmtW(houseW)}</strong></span>
+      </div>
+    </div>
+
+    <div class="hc-grid">
+      <div class="hc-ring-col">
+        <svg class="hc-ring-svg" viewBox="0 0 130 130">
+          <circle cx="65" cy="65" r="54" fill="none" stroke="rgba(148,163,184,0.16)" stroke-width="10" />
+          <circle cx="65" cy="65" r="54" fill="none" stroke="${ringCol}" stroke-width="10" stroke-linecap="round"
+            stroke-dasharray="${dash.toFixed(1)} ${circ.toFixed(1)}" transform="rotate(-90 65 65)" />
+        </svg>
+        <div class="hc-ring-text">
+          <div class="hc-soc">${soc}<span>%</span></div>
+          <div class="muted small">${rangeKm != null ? `${rangeKm} km` : ""}</div>
+          <div class="hc-target">Mål ${targetSoc} %</div>
+        </div>
+      </div>
+
+      <div class="hc-car-stage">
+        <img src="${carImg}" onerror="this.src='${baseImg}'" alt="${v.name}" class="hc-car-img ${charging ? "is-charging" : ""}" />
+        <div class="hc-flow-cable">
+          <svg viewBox="0 0 210 92" class="hc-cable-svg" aria-hidden="true">
+            <path id="hc-path-grid" d="M 8,54 C 70,54 115,32 188,32" fill="none" stroke="rgba(15,23,42,0.75)" stroke-width="7" stroke-linecap="round" />
+            <path d="M 8,54 C 70,54 115,32 188,32" fill="none" stroke="${cableCol}" stroke-width="3.5" stroke-linecap="round" stroke-dasharray="${charging ? "none" : "6 6"}" />
+            ${charging ? `
+              <circle r="4.5" fill="${useSolarFlow ? "#fde047" : "#86efac"}">
+                <animateMotion dur="${flowDur}" repeatCount="indefinite" keyPoints="1;0" keyTimes="0;1" calcMode="linear">
+                  <mpath href="#hc-path-grid" />
+                </animateMotion>
+              </circle>
+              <circle r="3.5" fill="#ffffff" opacity="0.85">
+                <animateMotion dur="${flowDur}" begin="0.55s" repeatCount="indefinite" keyPoints="1;0" keyTimes="0;1" calcMode="linear">
+                  <mpath href="#hc-path-grid" />
+                </animateMotion>
+              </circle>
+            ` : ""}
+            ${hasSolar ? `
+              <path id="hc-path-solar" d="M 8,54 C 70,54 115,76 188,76" fill="none" stroke="${useSolarFlow ? "#facc15" : "rgba(250,204,21,0.28)"}" stroke-width="3" stroke-linecap="round" stroke-dasharray="${useSolarFlow ? "none" : "5 5"}" />
+              ${useSolarFlow ? `
+                <circle r="4" fill="#fef08a">
+                  <animateMotion dur="1.3s" repeatCount="indefinite" keyPoints="1;0" keyTimes="0;1" calcMode="linear">
+                    <mpath href="#hc-path-solar" />
+                  </animateMotion>
+                </circle>
+              ` : ""}
+            ` : ""}
+          </svg>
+          <div class="hc-source-nodes">
+            <div class="hc-src-node ${charging && !useSolarFlow ? "active" : ""}">
+              <span class="hc-src-ico">🔌</span>
+              <div><strong>Elnet</strong><small>${fmtW(gridW)}</small></div>
+            </div>
+            ${hasSolar ? `
+              <div class="hc-src-node solar ${useSolarFlow ? "active" : ""}">
+                <span class="hc-src-ico">☀️</span>
+                <div><strong>Solceller</strong><small>${fmtW(pvW)}</small></div>
+              </div>
+            ` : `
+              <div class="hc-src-node house">
+                <span class="hc-src-ico">🏠</span>
+                <div><strong>Husforbrug</strong><small>${fmtW(houseW)}</small></div>
+              </div>
+            `}
+          </div>
+        </div>
+      </div>
+
+      <div class="hc-facts">
+        <div class="hc-fact"><span>Kilometerstand</span><strong>${odoKm != null ? `${odoKm.toLocaleString("da-DK")} km` : "–"}</strong></div>
+        <div class="hc-fact"><span>Ladeeffekt</span><strong>${charging ? `${(chPowerW / 1000).toFixed(1).replace(".", ",")} kW` : "0,0 kW"}</strong></div>
+        <div class="hc-fact"><span>Klar senest</span><strong>${v.ready_by || "07:00"}</strong></div>
+        <div class="hc-fact"><span>Elpris nu</span><strong>${priceNow}</strong></div>
+      </div>
+    </div>
+  `;
+
+  if (modeBarEl) {
+    const curMode = String(v.charge_mode || "smart").toLowerCase();
+    const modes = [
+      { id: "smart", ico: "⚡", lbl: "Smart (billigst)", sub: "Automatisk elpris" },
+      ...(hasSolar ? [{ id: "pv_only", ico: "☀️", lbl: "Kun sol", sub: "100 % soloverskud" }] : []),
+      { id: "now", ico: "🚀", lbl: "Lad nu", sub: "Fuld styrke straks" },
+      { id: "pause", ico: "⏸️", lbl: "Pause", sub: "Sæt på hold" },
+      { id: "off", ico: "⏹️", lbl: "Fra", sub: "Ingen opladning" },
+    ];
+    modeBarEl.innerHTML = `<div class="hc-mode-bar">${modes.map((m) => {
+      const isAct = curMode === m.id;
+      const isArm = _heroArmedMode === m.id;
+      return `<button type="button" class="hc-mode-btn ${isAct ? "active" : ""} ${isArm ? "armed" : ""}" data-hmode="${m.id}">
+        <span class="m-ico">${m.ico}</span>
+        <span class="m-lbl">${m.lbl}</span>
+        <span class="m-sub">${isArm ? "Tryk igen for at aktivere" : (isAct ? "Aktiv nu" : m.sub)}</span>
+        ${isArm ? `<span class="m-prog"></span>` : ""}
+      </button>`;
+    }).join("")}</div>`;
+
+    modeBarEl.querySelectorAll("[data-hmode]").forEach((btn) => {
+      btn.addEventListener("click", async () => {
+        const mode = btn.dataset.hmode;
+        if (mode === curMode && !_heroArmedMode) return;
+        if (_heroArmedMode === mode) {
+          clearTimeout(_heroArmTimer);
+          _heroArmedMode = null;
+          renderHeroCockpit();
+          await api(`/api/vehicles/${v.id}`, { method: "PATCH", body: JSON.stringify({ charge_mode: mode }) });
+          await refreshAll();
+          return;
+        }
+        clearTimeout(_heroArmTimer);
+        _heroArmedMode = mode;
+        renderHeroCockpit();
+        _heroArmTimer = setTimeout(() => { _heroArmedMode = null; renderHeroCockpit(); }, 5000);
+      });
+    });
+  }
+}
+
+function renderHistoryOverview() {
+  const el = document.getElementById("history-overview-card");
+  const sumEl = document.getElementById("history-fold-sum");
+  const chSum = document.getElementById("charge-fold-sum");
+  const hFold = document.getElementById("history-fold");
+  if (hFold && !hFold._initResponsive) {
+    hFold._initResponsive = true;
+    if (window.innerWidth < 900) hFold.open = false;
+  }
+  const v = Object.values(state?.vehicles || {})[0];
+  if (chSum && v) {
+    chSum.textContent = `· Mål ${Math.round(v.target_soc || 80)} % · Klar senest ${v.ready_by || "07:00"}`;
+  }
+  if (!el || !historySummary) return;
+  const h = historySummary;
+  const curMonth = new Date().toISOString().slice(0, 7);
+  const mRow = (h.months || []).find((m) => m.month === curMonth);
+  const mKm = mRow ? Math.round(mRow.distance_km || 0) : 0;
+  const lc = h.last_charge || null;
+  const lt = h.last_trip || null;
+  const costKm = h.total_km > 10 ? (h.total_cost / h.total_km).toFixed(2).replace(".", ",") : "–";
+  if (sumEl) {
+    sumEl.textContent = `· ${mKm} km denne måned${lc ? ` · seneste opladning ${Number(lc.price || 0).toFixed(2).replace(".", ",")} kr.` : ""}`;
+  }
+  el.innerHTML = `
+    <div class="cm-tier-grid">
+      <div class="cm-tier-card">
+        <div class="muted small" style="margin-bottom:6px"><strong>KØRSEL &amp; HISTORIK</strong></div>
+        <div class="hc-fact"><span>Denne måned</span><strong>${mKm.toLocaleString("da-DK")} km</strong></div>
+        <div class="hc-fact"><span>Total distance</span><strong>${Math.round(h.total_km || 0).toLocaleString("da-DK")} km</strong></div>
+        <div class="hc-fact"><span>Antal ture</span><strong>${h.trips_count || 0}</strong></div>
+        <div class="hc-fact"><span>Seneste tur</span><strong>${lt ? `${Number(lt.distance_km || 0).toFixed(1).replace(".", ",")} km` : "–"}</strong></div>
+      </div>
+      <div class="cm-tier-card">
+        <div class="muted small" style="margin-bottom:6px"><strong>ØKONOMI</strong></div>
+        <div class="hc-fact"><span>Pris pr. km</span><strong>${costKm} kr/km</strong></div>
+        <div class="hc-fact"><span>Effektivitetsscore</span><strong style="color:#4ade80">${h.battery_efficiency_score || 100} %</strong></div>
+        <div class="hc-fact"><span>Månedlig performance</span><strong style="color:#4ade80">↑ ${h.monthly_performance || 100} %</strong></div>
+        <div class="hc-fact"><span>Antal opladninger</span><strong>${h.sessions_count || 0}</strong></div>
+      </div>
+      <div class="cm-tier-card">
+        <div class="muted small" style="margin-bottom:6px"><strong>SENESTE OPLADNING</strong></div>
+        <div class="hc-fact"><span>Opladet energi</span><strong>${lc ? `${Number(lc.kwh || 0).toFixed(2).replace(".", ",")} kWh` : "–"}</strong></div>
+        <div class="hc-fact"><span>Total pris</span><strong>${lc ? `${Number(lc.price || 0).toFixed(2).replace(".", ",")} kr.` : "–"}</strong></div>
+        <div class="hc-fact"><span>Batteri</span><strong>${lc && lc.start_battery_pct != null && lc.end_battery_pct != null ? `${Math.round(lc.start_battery_pct)} → ${Math.round(lc.end_battery_pct)} %` : "–"}</strong></div>
+        <div class="hc-fact"><span>I år (${new Date().getFullYear()})</span><strong>${h.cost_chart ? `${Math.round(h.cost_chart.kwh || 0).toLocaleString("da-DK")} kWh` : "–"}</strong></div>
+      </div>
+    </div>
+  `;
+}
+
+function renderCommuteAdvisor() {
+  const el = document.getElementById("commute-advisor-card");
+  if (!el) return;
+  const v = Object.values(state?.vehicles || {})[0];
+  const adv = v?.commute_advice;
+  const stripEl = document.getElementById("commute-timeline-strip");
+  const foldSum = document.getElementById("commute-fold-sum");
+  if (!adv || !adv.enabled) {
+    _commuteMap = null;
+    _commuteMapKey = "";
+    if (stripEl) stripEl.innerHTML = "";
+    if (foldSum) foldSum.textContent = "· Opsæt daglig rute";
+    el.innerHTML = `
+      <div class="card-head">
+        <div>
+          <h2>🧭 Pendler- &amp; Lade-rådgiver</h2>
+          <p class="muted small">Indtast den adresse du kører til i hverdagen — så viser EV Ledger køreturen på kort, sammenligner forventet vs. faktisk forbrug og regner ud, hvornår strømmen er billigst.</p>
+        </div>
+        <button type="button" class="btn primary small" onclick="openWeekScheduleTab()">Opsæt pendling</button>
+      </div>
+    `;
+    return;
+  }
+  const cls = adv.action === "wait" ? "charging" : (adv.action === "charge_now" ? "warn" : "solar");
+  const safeOpt = adv.safe_option || null;
+  const cheapOpt = adv.cheapest_option || null;
+  const optionsHtml = (safeOpt && cheapOpt) ? `
+    <div class="cm-tier-grid" id="cm-adv-tiers">
+      <div class="cm-tier-card safe">
+        <div class="cm-tier-top">
+          <span class="cm-tier-badge safe">🛡️ Tryg ladning (≥ ${safeOpt.comfort_soc} % buffer)</span>
+          <strong>${safeOpt.price != null ? `${safeOpt.price.toFixed(2).replace(".", ",")} kr/kWh` : "Pris ej ude"}</strong>
+        </div>
+        <div class="cm-tier-main">${safeOpt.day_name}${safeOpt.hour ? ` kl. ${safeOpt.hour}` : ""}${safeOpt.est_cost_dkk != null ? ` · <span style="color:#7dd3fc">≈ ${Math.round(safeOpt.est_cost_dkk)} kr</span>` : ""}</div>
+        <div class="muted" style="font-size:11px">
+          Batteri efter dagens tur: ca. <strong>${Math.round(safeOpt.soc_after)} %</strong>${safeOpt.charge_kwh ? ` (mangler ~${String(safeOpt.charge_kwh).replace(".", ",")} kWh op til ${safeOpt.target_soc || 100} %)` : ""}
+          ${safeOpt.same_as_cheapest
+            ? " · Samme dag som absolut billigst!"
+            : (safeOpt.extra_cost_vs_cheapest_dkk >= 1
+                ? ` · Kun ca. ${Math.round(safeOpt.extra_cost_vs_cheapest_dkk)} kr dyrere end absolut billigst`
+                : " · Næsten samme pris som billigst")}
+        </div>
+      </div>
+      <div class="cm-tier-card cheapest">
+        <div class="cm-tier-top">
+          <span class="cm-tier-badge cheapest">⭐ Absolut billigst (≥ ${cheapOpt.min_soc} % reserve)</span>
+          <strong>${cheapOpt.price != null ? `${cheapOpt.price.toFixed(2).replace(".", ",")} kr/kWh` : "Pris ej ude"}</strong>
+        </div>
+        <div class="cm-tier-main">${cheapOpt.day_name}${cheapOpt.hour ? ` kl. ${cheapOpt.hour}` : ""}${cheapOpt.est_cost_dkk != null ? ` · <span style="color:#86efac">≈ ${Math.round(cheapOpt.est_cost_dkk)} kr</span>` : ""}</div>
+        <div class="muted" style="font-size:11px">
+          Batteri efter dagens tur: ca. <strong>${Math.round(cheapOpt.soc_after)} %</strong>${cheapOpt.charge_kwh ? ` (mangler ~${String(cheapOpt.charge_kwh).replace(".", ",")} kWh op til ${cheapOpt.target_soc || 100} %)` : ""}
+          ${cheapOpt.savings_vs_today_dkk >= 2 ? ` · Sparer ca. <strong>${Math.round(cheapOpt.savings_vs_today_dkk)} kr</strong> ift. i dag` : " · Laveste pris i dit vindue"}
+        </div>
+      </div>
+    </div>
+  ` : "";
+
+  const daysHtml = (adv.days || []).map((d) => {
+    const isBest = cheapOpt && d.date === cheapOpt.date && d.best_price != null;
+    const isSafe = safeOpt && d.date === safeOpt.date && d.best_price != null;
+    const socCol = d.below_reserve ? "#f87171" : (d.below_comfort ? "#facc15" : "#4ade80");
+    const w = d.weather;
+    const weatherLine = w
+      ? `<div class="cm-day-weather" title="${w.label} · Morgen ${w.temp_morning}°C / Eftermiddag ${w.temp_afternoon}°C · Vind ${w.wind_ms} m/s · Nedbør ${w.precip_mm} mm">${w.icon} ${Math.round(w.temp_morning)}°/${Math.round(w.temp_max)}° · ${Math.round(w.wind_ms)}m/s</div>`
+      : "";
+    const preheatPill = d.is_commute && d.preheat_kwh > 0
+      ? `<div class="cm-day-preheat">🔥 +${String(d.preheat_kwh).replace(".", ",")} kWh varme</div>`
+      : "";
+    const badgeHtml = isBest && isSafe
+      ? `<span class="cm-day-badge">⭐ Tryg &amp; billigst</span>`
+      : `${isBest ? `<span class="cm-day-badge">⭐ Billigst</span>` : ""}${isSafe ? `<span class="cm-day-badge safe">🛡️ Tryg</span>` : ""}`;
+    return `
+      <div class="cm-day-card ${isBest ? "best" : ""} ${isSafe && !isBest ? "safe-pick" : ""} ${d.below_reserve ? "low" : ""}">
+        <div class="cm-day-name">${d.day_name}</div>
+        ${weatherLine}
+        <div class="cm-day-soc" style="color:${socCol}">${Math.round(d.soc_end)} %</div>
+        <div class="muted" style="font-size:10.5px">${d.is_commute ? `−${d.km} km · ${String(d.kwh_day).replace(".", ",")} kWh` : "Ingen pendling"}</div>
+        ${preheatPill}
+        <div class="cm-day-price">${d.best_price != null ? `${d.best_price.toFixed(2).replace(".", ",")} kr · ${d.best_hour}` : "Pris ej ude"}</div>
+        ${d.est_charge_cost_dkk != null ? `<div style="font-size:11px;font-weight:700;color:#e2e8f0;margin-top:2px">≈ ${Math.round(d.est_charge_cost_dkk)} kr <span class="muted" style="font-weight:400">(${String(d.charge_kwh).replace(".", ",")} kWh)</span></div>` : ""}
+        ${badgeHtml}
+        ${d.below_reserve ? `<span class="cm-day-badge" style="background:rgba(239,68,68,0.25);color:#fca5a5">Lad før</span>` : ""}
+      </div>
+    `;
+  }).join("");
+
+  const actualRows = (adv.recent_actual_days || []).map((r) => `
+    <div class="cm-actual-row">
+      <span><strong>${r.date.slice(5)}</strong> · ${r.km} km (${r.trips}t)</span>
+      <span>${r.kwh > 0 ? `<strong style="color:#4ade80">${r.kwh.toFixed(1).replace(".", ",")} kWh</strong>` : "–"}${r.wh_per_km ? ` · ${r.wh_per_km} Wh/km` : ""}${r.avg_temp_c != null ? ` · ${r.avg_temp_c}°C` : ""}</span>
+    </div>
+  `).join("") || `<div class="muted small">Ingen nylige køreture fundet endnu.</div>`;
+
+  const hasCoords = Array.isArray(adv.route_coords) && adv.route_coords.length >= 2;
+  const mapKey = hasCoords ? `${adv.home_lat},${adv.home_lon}|${adv.dest_lat},${adv.dest_lon}|${adv.route_coords.length}` : "";
+
+  if (stripEl) {
+    stripEl.innerHTML = `<div class="commute-days-grid">${daysHtml}</div>`;
+  }
+  if (foldSum) {
+    foldSum.textContent = safeOpt?.day_name
+      ? `· Tryg: ${safeOpt.day_name.toLowerCase()} kl. ${safeOpt.hour} (${safeOpt.price?.toFixed(2).replace(".", ",")} kr) · Billigst: ${cheapOpt?.day_name?.toLowerCase() || ""}`
+      : `· ${adv.round_trip_km} km/dag`;
+  }
+
+  // Preserve Leaflet map across 10s ticks if already rendered with same route
+  if (_commuteMap && mapKey && mapKey === _commuteMapKey && document.getElementById("commute-map")) {
+    const headSub = document.getElementById("cm-adv-sub");
+    const box = document.getElementById("cm-adv-headline");
+    const tiers = document.getElementById("cm-adv-tiers");
+    if (headSub) headSub.innerHTML = `${adv.dest_label ? `Destination: ${adv.dest_label} · ` : ""}Kan vente op til <strong>${adv.can_wait_days} dage</strong> (reserve rammes: ${adv.must_charge_day})`;
+    if (box) { box.className = `explain-box ${cls}`; box.innerHTML = `<span>${adv.headline}</span>`; }
+    if (tiers && optionsHtml) tiers.outerHTML = optionsHtml;
+    return;
+  }
+
+  el.innerHTML = `
+    <div class="card-head">
+      <div>
+        <h2>🧭 Pendler- &amp; Lade-rådgiver (${adv.round_trip_km} km/dag · ~${adv.kwh_per_day} kWh${adv.duration_min ? ` · ${adv.duration_min} min hver vej` : ""})</h2>
+        <p class="muted small" id="cm-adv-sub">${adv.dest_label ? `Destination: ${adv.dest_label} · ` : ""}Kan vente op til <strong>${adv.can_wait_days} dage</strong> (reserve rammes: ${adv.must_charge_day})</p>
+      </div>
+      <button type="button" class="btn ghost small" onclick="openWeekScheduleTab()">⚙️ Redigér</button>
+    </div>
+    <div id="cm-adv-headline" class="explain-box ${cls}" style="margin-top:8px">
+      <span>${adv.headline}</span>
+    </div>
+    ${optionsHtml}
+    <div class="commute-map-grid">
+      <div id="commute-map" class="commute-map-box">
+        ${hasCoords ? "" : `<div class="muted small" style="padding:16px">Klik <strong>Redigér → 🔍 Beregn rute</strong> for at tegne din køretur på kortet.</div>`}
+      </div>
+      <div class="commute-compare-box">
+        <div class="cm-kpi-pair">
+          <div class="cm-kpi">
+            <span>Forventet forbrug ${adv.weather_active ? "(vejr-justeret)" : ""}</span>
+            <strong style="color:#38bdf8">${adv.expected_wh_per_km} Wh/km</strong>
+            <div class="muted" style="font-size:10.5px">${String(adv.kwh_per_day).replace(".", ",")} kWh/dag${adv.preheat_enabled ? " · inkl. varme" : ""}</div>
+          </div>
+          <div class="cm-kpi">
+            <span>Faktisk gns. (seneste dage)</span>
+            <strong style="color:#4ade80">${adv.actual_avg_wh_per_km ? adv.actual_avg_wh_per_km + " Wh/km" : "–"}</strong>
+            <div class="muted" style="font-size:10.5px">${adv.actual_avg_wh_per_km ? ((adv.actual_avg_wh_per_km * adv.round_trip_km) / 1000).toFixed(1).replace(".", ",") + " kWh / dag" : "Beregnes fra ture"}</div>
+          </div>
+        </div>
+        <div class="muted small" style="margin-top:2px"><strong>Faktisk kørsel &amp; forbrug de seneste dage:</strong></div>
+        ${adv.learning?.active ? `<div class="muted" style="font-size:11px;color:#7dd3fc">🧠 Selvlært fra <strong>${adv.learning.trips_used} ture</strong> (${adv.learning.route_matches} på ruten): ${adv.learning.wh_at_18c} Wh/km @18°C → ${adv.learning.wh_at_0c} Wh/km @0°C</div>` : ""}
+        <div class="cm-actual-list">${actualRows}</div>
+      </div>
+    </div>
+  `;
+
+  if (hasCoords && typeof L !== "undefined") {
+    const mapEl = document.getElementById("commute-map");
+    if (mapEl) {
+      if (_commuteMap) { try { _commuteMap.remove(); } catch {} _commuteMap = null; }
+      _commuteMap = L.map(mapEl, { zoomControl: true, attributionControl: false });
+      const satBase = L.tileLayer(
+        "https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}",
+        { maxZoom: 18 }
+      );
+      const satLabels = L.tileLayer(
+        "https://server.arcgisonline.com/ArcGIS/rest/services/Reference/World_Boundaries_and_Places/MapServer/tile/{z}/{y}/{x}",
+        { maxZoom: 18 }
+      );
+      const satGroup = L.layerGroup([satBase, satLabels]);
+      const osmLayer = L.tileLayer(
+        "https://tile.openstreetmap.org/{z}/{x}/{y}.png",
+        { maxZoom: 18 }
+      );
+      const darkLayer = L.tileLayer(
+        "https://{s}.basemaps.cartocdn.com/dark_all/{z}/{x}/{y}{r}.png",
+        { maxZoom: 18 }
+      );
+      const savedStyle = localStorage.getItem("evl_map_style") || "sat";
+      (savedStyle === "osm" ? osmLayer : savedStyle === "dark" ? darkLayer : satGroup).addTo(_commuteMap);
+      L.control.layers(
+        { "🛰️ Satellit": satGroup, "🗺️ Vejkort": osmLayer, "🌑 Mørk": darkLayer },
+        null,
+        { position: "topright", collapsed: true }
+      ).addTo(_commuteMap);
+      _commuteMap.on("baselayerchange", (e) => {
+        const k = e.name.includes("Vejkort") ? "osm" : e.name.includes("Mørk") ? "dark" : "sat";
+        localStorage.setItem("evl_map_style", k);
+      });
+
+      // Double stroke (dark halo + bright route) so route pops on both satellite and street map
+      L.polyline(adv.route_coords, { color: "#0f172a", weight: 7.5, opacity: 0.75 }).addTo(_commuteMap);
+      const poly = L.polyline(adv.route_coords, { color: "#38bdf8", weight: 4.5, opacity: 0.98 }).addTo(_commuteMap);
+      const startPt = adv.route_coords[0];
+      const endPt = adv.route_coords[adv.route_coords.length - 1];
+      L.circleMarker(startPt, { radius: 8, fillColor: "#38bdf8", color: "#fff", weight: 2.5, fillOpacity: 1 }).bindPopup(`🏠 ${adv.home_label}`).addTo(_commuteMap);
+      L.circleMarker(endPt, { radius: 8, fillColor: "#22c55e", color: "#fff", weight: 2.5, fillOpacity: 1 }).bindPopup(`🏢 ${adv.dest_label}`).addTo(_commuteMap);
+      _commuteMap.fitBounds(poly.getBounds(), { padding: [28, 28] });
+      _commuteMapKey = mapKey;
+      const foldEl = document.getElementById("commute-fold");
+      if (foldEl && !foldEl._mapResizeBound) {
+        foldEl._mapResizeBound = true;
+        foldEl.addEventListener("toggle", () => {
+          if (foldEl.open && _commuteMap) {
+            setTimeout(() => { _commuteMap.invalidateSize(); _commuteMap.fitBounds(poly.getBounds(), { padding: [28, 28] }); }, 120);
+          }
+        });
+      }
+      setTimeout(() => {
+        if (_commuteMap) {
+          _commuteMap.invalidateSize();
+          _commuteMap.fitBounds(poly.getBounds(), { padding: [28, 28] });
+        }
+      }, 200);
+    }
+  }
+}
+
+function renderTyresOverview() {
+  const el = document.getElementById("tyres-overview-card");
+  const sumEl = document.getElementById("tyres-fold-sum");
+  if (!el) return;
+  const ts = historySummary?.tyres_summary || {};
+  const sets = Array.isArray(ts.sets) ? ts.sets : [];
+  const active = sets.find((s) => s.active) || sets[0] || null;
+  if (sumEl) {
+    sumEl.textContent = active
+      ? `· ${active.kind === "winter" ? "❄️" : "☀️"} ${active.name} · ${Number(active.km_total || 0).toLocaleString("da-DK")} km${active.wh_per_km ? ` · ${active.wh_per_km} Wh/km` : ""}`
+      : "· Ingen dæksæt";
+  }
+  if (!sets.length) {
+    el.innerHTML = `<div class="muted small">Ingen dæksæt registreret endnu.</div>`;
+    return;
+  }
+  const colors = { frost: "#60a5fa", cold: "#38bdf8", cool: "#2dd4bf", mild: "#4ade80", warm: "#facc15" };
+  el.innerHTML = sets.map((s) => {
+    const ico = s.kind === "winter" ? "❄️" : (s.kind === "all_season" ? "🌦️" : "☀️");
+    const bands = Array.isArray(s.temp_bands) ? s.temp_bands : [];
+    const maxWh = Math.max(180, ...bands.map((b) => Number(b.wh_per_km) || 0));
+    const refWarm = bands[bands.length - 1]?.wh_per_km || null;
+    const bandsHtml = bands.length ? `
+      <div class="tb-box">
+        <div class="muted small" style="margin-bottom:6px"><strong>🌡️ Forbrug efter udetemperatur (Wh/km)</strong></div>
+        ${bands.map((b) => {
+          const pct = Math.min(100, Math.round((b.wh_per_km / maxWh) * 100));
+          const diff = refWarm && b.key !== bands[bands.length - 1].key ? Math.round(((b.wh_per_km - refWarm) / refWarm) * 100) : null;
+          return `<div class="tb-row">
+            <span>${b.icon} ${b.label}</span>
+            <div class="tb-track"><div class="tb-fill" style="width:${pct}%;background:${colors[b.key] || "#38bdf8"}"></div></div>
+            <span><strong>${b.wh_per_km} Wh/km</strong>${diff != null ? ` <small style="color:${diff > 0 ? "#fb923c" : "#4ade80"}">(${diff >= 0 ? "+" : ""}${diff}%)</small>` : ""} <small class="muted">· ${Math.round(b.km)} km</small></span>
+          </div>`;
+        }).join("")}
+      </div>` : "";
+    return `
+      <div class="cm-tier-card ${s.active ? "safe" : ""}" style="margin-bottom:10px">
+        <div class="cm-tier-top">
+          <strong>${ico} ${s.name}${s.rim_inch ? ` · ${s.rim_inch}"` : ""}</strong>
+          <span>${s.active ? `<span class="cm-tier-badge cheapest">Aktiv</span>` : ""}</span>
+        </div>
+        <div class="muted small" style="margin-top:4px">
+          Kørt: <strong>${Number(s.km_total || 0).toLocaleString("da-DK")} km</strong> · Forbrug: <strong style="color:#38bdf8">${s.wh_per_km ? `${s.wh_per_km} Wh/km` : "–"}</strong> · Ture: <strong>${s.trips || 0}</strong>${s.avg_temp_c != null ? ` · Gns. temp: <strong>${s.avg_temp_c} °C</strong>` : ""}
+        </div>
+        ${bandsHtml}
+        ${s.note ? `<div class="muted small" style="margin-top:6px">📝 ${s.note}</div>` : ""}
+      </div>
+    `;
+  }).join("");
+}
+
+const CAR_COLORS = [
+  ["#f1f5f9", "Pearl White"],
+  ["#94a3b8", "Quicksilver"],
+  ["#475569", "Midnight Grey"],
+  ["#1e293b", "Solid Black"],
+  ["#2563eb", "Deep Blue"],
+  ["#dc2626", "Ultra Red"],
+  ["#15803d", "Forest Green"],
+  ["#c2410c", "Copper Bronze"],
+];
+
+function applyHaMode(ha) {
+  const connected = !!(ha && ha.connected);
+  window.haConnected = connected;
+  const pill = document.getElementById("pill-ha-mode");
+  if (pill) {
+    pill.textContent = connected ? "🏠 HA forbundet" : "🟢 Selvstændig drift";
+    pill.className = "pill " + (connected ? "ha-on" : "standalone");
+    pill.title = ha?.message || "";
+  }
+  const sBadge = document.getElementById("settings-ha-badge");
+  if (sBadge) {
+    sBadge.textContent = connected ? "HA forbundet" : (ha?.configured ? "HA offline (selvstændig)" : "Selvstændig uden HA");
+    sBadge.className = "pill " + (connected ? "ha-on" : "standalone");
+  }
+  document.querySelectorAll(".ha-only").forEach((el) => {
+    el.classList.toggle("ha-hidden", !connected);
+  });
+}
+
+function renderBatteryVisual(v, soc, isCharging, isPlugged) {
+  const pct = Math.max(0, Math.min(100, Number(soc) || 0));
+  const targetPct = Math.max(0, Math.min(100, Number(v?.effective_target_soc || v?.target_soc || 80)));
+  const fillWidth = Math.round((pct / 100) * 164);
+  const targetX = 18 + Math.round((targetPct / 100) * 164);
+  const tone = isCharging
+    ? ["#10b981", "#34d399", "rgba(16,185,129,0.28)"]
+    : (pct < 20
+      ? ["#f59e0b", "#fbbf24", "rgba(245,158,11,0.22)"]
+      : ["#0284c7", "#38bdf8", "rgba(56,189,248,0.22)"]);
+  const uid = "b" + Math.random().toString(36).slice(2, 7);
+  const statusTxt = isCharging ? "Lader aktivt" : (isPlugged ? "Kabel tilsluttet" : "Ikke tilsluttet");
+
+  return `
+    <div class="batt-visual">
+      <svg class="batt-svg" viewBox="0 0 216 96" xmlns="http://www.w3.org/2000/svg" aria-label="Batteri ${pct}%">
+        <defs>
+          <linearGradient id="${uid}" x1="0%" y1="0%" x2="100%" y2="0%">
+            <stop offset="0%" stop-color="${tone[0]}" />
+            <stop offset="100%" stop-color="${tone[1]}" />
+          </linearGradient>
+        </defs>
+        <rect x="8" y="14" width="184" height="68" rx="14" fill="rgba(15,23,42,0.85)" stroke="rgba(148,163,184,0.35)" stroke-width="2" />
+        <rect x="194" y="34" width="10" height="28" rx="4" fill="rgba(148,163,184,0.45)" />
+        <rect x="18" y="24" width="164" height="48" rx="9" fill="rgba(255,255,255,0.04)" />
+        ${fillWidth > 0 ? `<rect x="18" y="24" width="${fillWidth}" height="48" rx="9" fill="url(#${uid})" class="${isCharging ? "batt-fill-pulse" : ""}" />` : ""}
+        <line x1="${targetX}" y1="20" x2="${targetX}" y2="76" stroke="rgba(248,250,252,0.75)" stroke-width="2" stroke-dasharray="3 3" />
+        ${isCharging
+          ? `<path d="M 106 31 L 94 50 L 103 50 L 99 66 L 113 46 L 104 46 Z" fill="#f8fafc" opacity="0.95" />`
+          : `<text x="100" y="54" text-anchor="middle" fill="#f8fafc" font-size="18" font-weight="700">${pct}%</text>`}
+      </svg>
+      <div class="batt-meta">
+        <div class="batt-soc-big">${pct}%</div>
+        <div class="muted small">${statusTxt}</div>
+        <div class="muted small">Mål: <strong>${Math.round(targetPct)}%</strong>${v?.range_km ? ` · ${Math.round(v.range_km)} km` : ""}</div>
+      </div>
+    </div>
+  `;
+}
+
+function fmtDuration(mins) {
+  if (mins == null || mins <= 0) return "";
+  const h = Math.floor(mins / 60);
+  const m = mins % 60;
+  return h > 0 ? `om ${h}t ${m}m` : `om ${m} min`;
+}
+
+function renderSocGuide(v) {
+  const chem = String(v.chemistry || "nmc").toLowerCase();
+  if (chem === "lfp") {
+    const calDays = Number(v.lfp_calibration_days || 0);
+    const daysSince = v.lfp_days_since_full;
+    const due = !!v.lfp_calibration_due;
+    let statusTxt = "";
+    if (calDays <= 0) {
+      statusTxt = "Auto-kalibrering er slået fra";
+    } else if (due) {
+      statusTxt = "⚠️ Kalibrering til 100 % er planlagt næste gang";
+    } else if (daysSince != null) {
+      const left = Math.max(0, calDays - daysSince);
+      statusTxt = `✅ Sidst på 100 % for ${daysSince === 0 ? "i dag" : daysSince + " dag(e) siden"} · næste om ${left} dag(e)`;
+    } else {
+      statusTxt = "⏳ Afventer første fulde 100 %-kalibrering";
+    }
+    return `
+      <div class="soc-guide ${due ? "due" : ""}">
+        <div><strong>🔋 LFP-batteri (anbefaling):</strong> Det er sundt at lade helt op til <strong>100 %</strong> jævnligt (gerne 1× ugentligt). Så kan bilens BMS kalibrere cellerne og vise præcis batteri-% og rækkevidde.</div>
+        <div class="soc-guide-row">
+          <span>${statusTxt}</span>
+          <label style="display:inline-flex;align-items:center;gap:5px;color:#94a3b8">Kalibrér:
+            <select onchange="updateVehicleField('${v.id}', {lfp_calibration_days: Number(this.value)})">
+              <option value="7" ${calDays === 7 ? "selected" : ""}>Hver 7. dag</option>
+              <option value="14" ${calDays === 14 ? "selected" : ""}>Hver 14. dag</option>
+              <option value="30" ${calDays === 30 ? "selected" : ""}>Hver 30. dag</option>
+              <option value="0" ${calDays === 0 ? "selected" : ""}>Fra</option>
+            </select>
+          </label>
+        </div>
+      </div>
+    `;
+  }
+  const highNote = Number(v.target_soc || 80) > 85
+    ? `<div class="soc-guide-row"><span>💡 Ved mål over 80 % holder <strong>NMC top-off</strong> batteriet skånsomt på ${Math.round(v.top_up_soc || 80)} % og lader først de sidste % lige før afgang.</span></div>`
+    : "";
+  return `
+    <div class="soc-guide nmc">
+      <div><strong>🔋 ${chem.toUpperCase()}-batteri (anbefaling):</strong> Brug <strong>80 %</strong> i hverdagen for længst mulig batterilevetid. Gem <strong>90–100 %</strong> til langture lige inden afgang.</div>
+      ${highNote}
+    </div>
+  `;
+}
+
+function renderBatteryBar(ch, v, soc, isCharging, isPlugged) {
+  const pct = Math.max(0, Math.min(100, Math.round(soc || 0)));
+  const tgt = Math.max(0, Math.min(100, Math.round(v.effective_target_soc || 80)));
+  const cap = Number(v.capacity_kwh || 60);
+  const storedKwh = (pct / 100) * cap;
+  const sessionKwh = Number(ch.energy_kwh || 0);
+  const remBatt = Number(ch.remaining_battery_kwh ?? Math.max(0, ((tgt - pct) / 100) * cap));
+  const remGrid = Number(ch.remaining_grid_kwh ?? remBatt / 0.9);
+  const finishTxt = ch.estimated_finish_at ? `kl. ${fmtTime(ch.estimated_finish_at)}` : (v.ready_by ? `klar ${v.ready_by}` : "–");
+  const etaSub = ch.eta_minutes ? fmtDuration(ch.eta_minutes) : (remBatt <= 0.1 ? "Mål nået" : "Afventer start");
+  const powerKw = (Number(ch.power_w || 0) / 1000).toFixed(2).replace(".", ",");
+  const solarKw = (Number(ch.solar_power_w || 0) / 1000).toFixed(1).replace(".", ",");
+  const gridKw = (Number(ch.grid_power_w || 0) / 1000).toFixed(1).replace(".", ",");
+  const effPct = ch.efficiency_pct != null ? `${ch.efficiency_pct} %` : "90 %";
+  const lossW = ch.charging_loss_w ? `${Math.round(ch.charging_loss_w)} W tab` : "standby";
+
+  return `
+    <div class="batt-bar-panel ${isCharging ? "is-charging" : ""}">
+      <div class="batt-bar-top">
+        <div>
+          <span class="batt-soc-big">${pct} %</span>
+          <span class="muted small" style="margin-left:6px">${storedKwh.toFixed(1).replace(".", ",")} / ${cap.toFixed(0)} kWh${v.range_km ? ` · ${Math.round(v.range_km)} km` : ""}</span>
+        </div>
+        <span class="muted small">${isCharging ? "⚡ Lader aktivt" : (isPlugged ? "🔌 Tilsluttet" : "Ikke tilsluttet")} · Mål <strong style="color:#facc15">${tgt} %</strong></span>
+      </div>
+      <div class="batt-bar-track">
+        <div class="batt-bar-fill ${isCharging ? "is-charging" : ""}" style="width:${pct}%"></div>
+        <div class="batt-bar-target" style="left:${tgt}%" title="Mål: ${tgt} %"></div>
+        <span class="batt-bar-target-lbl">Mål ${tgt}%</span>
+      </div>
+      <div class="charge-telemetry-grid">
+        <div class="ct-cell">
+          <span>Ladet på nu</span>
+          <strong style="color:#4ade80">${sessionKwh.toFixed(2).replace(".", ",")} kWh</strong>
+          <small>Denne session</small>
+        </div>
+        <div class="ct-cell">
+          <span>Mangler til ${tgt}%</span>
+          <strong>${remBatt.toFixed(1).replace(".", ",")} kWh</strong>
+          <small>~${remGrid.toFixed(1).replace(".", ",")} kWh inkl. tab</small>
+        </div>
+        <div class="ct-cell">
+          <span>Forventet færdig</span>
+          <strong style="color:#38bdf8">${finishTxt}</strong>
+          <small>${etaSub}</small>
+        </div>
+        <div class="ct-cell">
+          <span>Ladeeffekt nu</span>
+          <strong>${isCharging ? `${powerKw} kW` : "0,00 kW"}</strong>
+          <small>${ch.current_a} A · ${ch.active_phases || ch.phases} faser</small>
+        </div>
+        <div class="ct-cell">
+          <span>Effektivitet &amp; tab</span>
+          <strong>${effPct}</strong>
+          <small>${lossW}</small>
+        </div>
+        <div class="ct-cell">
+          <span>${isCharging ? "Kilde (Sol / Net)" : "Næste plan-start"}</span>
+          <strong>${isCharging ? `☀️ ${solarKw} / 🔌 ${gridKw} kW` : fmtTime(v.next_start)}</strong>
+          <small>${v.planned_cost != null ? `Plan pris: ${v.planned_cost.toFixed(2).replace(".", ",")} kr` : "Ingen aktiv plan"}</small>
+        </div>
+      </div>
+    </div>
+  `;
+}
+
+function renderEnergyFlow(s) {
+  const wrap = document.getElementById("energy-flow");
+  if (!wrap) return;
+  const hasSolar = s.has_solar === true || Number(s.pv_w || 0) > 5;
+  const hasBattery = s.has_battery === true || s.battery_soc != null;
+  const pv = Math.max(0, Number(s.pv_w || 0));
+  const house = Math.max(0, Number(s.house_w || 0));
+  const car = Math.max(0, Number(s.charger_total_w || 0));
+  const grid = Number(s.grid_w || 0); // + import, - export
+  const batt = Number(s.battery_w || 0); // + charging, - discharging
+  const battSocNum = s.battery_soc != null ? Math.max(0, Math.min(100, Math.round(s.battery_soc))) : null;
+  const totalLoad = house + car;
+  const gridImport = Math.max(0, grid);
+  const selfSuff = totalLoad > 50 ? Math.max(0, Math.min(100, Math.round(((totalLoad - gridImport) / totalLoad) * 100))) : (pv > 50 ? 100 : 0);
+
+  const sumEl = document.getElementById("flow-summary");
+  if (sumEl) {
+    sumEl.innerHTML = hasSolar
+      ? `Selvforsyning: <strong style="color:#4ade80">${selfSuff} %</strong> · Samlet forbrug: <strong>${fmtW(totalLoad)}</strong>`
+      : `Samlet forbrug: <strong>${fmtW(totalLoad)}</strong> · Hus: <strong>${fmtW(house)}</strong> · Elbil: <strong style="color:#4ade80">${fmtW(car)}</strong>`;
+  }
+
+  const pvOn = hasSolar && pv > 30;
+  const gridOn = Math.abs(grid) > 30;
+  const gridExport = grid < -30;
+  const carOn = car > 30;
+  const battOn = hasBattery && Math.abs(batt) > 30;
+  const battDis = batt < -30;
+  const gridCol = gridExport ? "#34d399" : "#fb923c";
+  const firstVeh = Object.values(state?.vehicles || {})[0];
+  const carSoc = firstVeh ? Math.round(firstVeh.soc || 0) : null;
+
+  const speed = (w) => {
+    const a = Math.abs(w);
+    return a > 6000 ? "1.0s" : a > 2500 ? "1.4s" : a > 800 ? "1.9s" : "2.6s";
+  };
+
+  const stream = (pathD, active, color, watts, rev = false) => {
+    const dur = speed(watts);
+    const revAttr = rev ? 'keyPoints="1;0" keyTimes="0;1" calcMode="linear"' : "";
+    return `
+      <path d="${pathD}" fill="none" stroke="rgba(148,163,184,0.14)" stroke-width="5" stroke-linecap="round" />
+      ${active ? `
+        <path d="${pathD}" fill="none" stroke="${color}" stroke-width="2.5" stroke-opacity="0.65" stroke-linecap="round" />
+        <circle r="4.5" fill="${color}" filter="url(#orbGlow)">
+          <animateMotion dur="${dur}" repeatCount="indefinite" ${revAttr} path="${pathD}" />
+        </circle>
+        <circle r="2.2" fill="#ffffff">
+          <animateMotion dur="${dur}" repeatCount="indefinite" ${revAttr} path="${pathD}" />
+        </circle>
+        <circle r="3.5" fill="${color}" opacity="0.75">
+          <animateMotion dur="${dur}" begin="-${(parseFloat(dur) / 2).toFixed(2)}s" repeatCount="indefinite" ${revAttr} path="${pathD}" />
+        </circle>
+      ` : ""}
+    `;
+  };
+
+  const ringArc = (r, pct) => {
+    const c = 2 * Math.PI * r;
+    const fill = c * (Math.max(0, Math.min(100, pct)) / 100);
+    return `stroke-dasharray="${fill.toFixed(1)} ${c.toFixed(1)}"`;
+  };
+
+  // Clean 3-node horizontal layout when user has neither solar nor home battery
+  if (!hasSolar && !hasBattery) {
+    wrap.innerHTML = `
+      <svg class="flow-hub-svg" viewBox="0 0 820 150" xmlns="http://www.w3.org/2000/svg">
+        <defs>
+          <filter id="orbGlow" x="-60%" y="-60%" width="220%" height="220%">
+            <feGaussianBlur stdDeviation="3.5" result="b" />
+            <feMerge><feMergeNode in="b" /><feMergeNode in="SourceGraphic" /></feMerge>
+          </filter>
+          <radialGradient id="centerGlow" cx="50%" cy="50%" r="50%">
+            <stop offset="0%" stop-color="rgba(56,189,248,0.22)" />
+            <stop offset="100%" stop-color="rgba(15,23,42,0.9)" />
+          </radialGradient>
+        </defs>
+
+        ${stream("M 162 75 L 352 75", gridOn, gridCol, grid, gridExport)}
+        ${stream("M 468 75 L 658 75", carOn, "#22c55e", car, false)}
+
+        <!-- LEFT: GRID -->
+        <g transform="translate(115, 75)">
+          <circle r="46" fill="rgba(15,23,42,0.92)" stroke="${gridOn ? gridCol : "rgba(148,163,184,0.22)"}" stroke-width="${gridOn ? "2.5" : "1.5"}" />
+          <text y="-16" text-anchor="middle" font-size="18">🔌</text>
+          <text y="6" text-anchor="middle" fill="${gridCol}" font-size="10.5" font-weight="700">ELNET</text>
+          <text y="25" text-anchor="middle" fill="#f8fafc" font-size="14" font-weight="800">${fmtW(Math.abs(grid))}</text>
+        </g>
+
+        <!-- CENTER: HOUSE -->
+        <g transform="translate(410, 75)">
+          <circle r="56" fill="url(#centerGlow)" stroke="rgba(56,189,248,0.45)" stroke-width="2.5" />
+          <text y="-18" text-anchor="middle" font-size="19">🏠</text>
+          <text y="3" text-anchor="middle" fill="#cbd5e1" font-size="10.5" font-weight="700">HUSFORBRUG</text>
+          <text y="23" text-anchor="middle" fill="#f8fafc" font-size="16" font-weight="800">${fmtW(house)}</text>
+          <text y="39" text-anchor="middle" fill="#94a3b8" font-size="10">${s.phase_a ? s.phase_a.join(" / ") + " A" : "Hovedmåler"}</text>
+        </g>
+
+        <!-- RIGHT: EV CHARGER -->
+        <g transform="translate(705, 75)">
+          <circle r="46" fill="rgba(15,23,42,0.92)" stroke="rgba(148,163,184,0.2)" stroke-width="4" />
+          ${carSoc != null ? `<circle r="46" fill="none" stroke="${carOn ? "#22c55e" : "#38bdf8"}" stroke-width="4" stroke-linecap="round" transform="rotate(-90)" ${ringArc(46, carSoc)} />` : ""}
+          <text y="-16" text-anchor="middle" font-size="18">🚗</text>
+          <text y="6" text-anchor="middle" fill="#4ade80" font-size="10.5" font-weight="700">ELBIL ${carSoc != null ? carSoc + "%" : ""}</text>
+          <text y="25" text-anchor="middle" fill="#f8fafc" font-size="14" font-weight="800">${fmtW(car)}</text>
+        </g>
+      </svg>
+    `;
+    return;
+  }
+
+  wrap.innerHTML = `
+    <svg class="flow-hub-svg" viewBox="0 0 820 270" xmlns="http://www.w3.org/2000/svg">
+      <defs>
+        <filter id="orbGlow" x="-60%" y="-60%" width="220%" height="220%">
+          <feGaussianBlur stdDeviation="3.5" result="b" />
+          <feMerge><feMergeNode in="b" /><feMergeNode in="SourceGraphic" /></feMerge>
+        </filter>
+        <radialGradient id="centerGlow" cx="50%" cy="50%" r="50%">
+          <stop offset="0%" stop-color="rgba(56,189,248,0.22)" />
+          <stop offset="100%" stop-color="rgba(15,23,42,0.9)" />
+        </radialGradient>
+      </defs>
+
+      <!-- Curved Energy Paths: Left(Sources) -> Center(House Hub) -> Right(Consumers) -->
+      ${hasSolar ? stream("M 145 72 C 250 72 285 126 356 132", pvOn, "#facc15", pv, false) : ""}
+      ${stream("M 145 198 C 250 198 285 144 356 138", gridOn, gridCol, grid, gridExport)}
+      ${stream("M 464 132 C 535 126 570 72 675 72", carOn, "#22c55e", car, false)}
+      ${hasBattery ? stream("M 464 138 C 535 144 570 198 675 198", battOn, "#38bdf8", batt, battDis) : ""}
+
+      <!-- TOP-LEFT: SOLAR -->
+      ${hasSolar ? `
+      <g transform="translate(95, 72)">
+        <circle r="44" fill="rgba(15,23,42,0.9)" stroke="${pvOn ? "#facc15" : "rgba(148,163,184,0.22)"}" stroke-width="${pvOn ? "2.5" : "1.5"}" />
+        <text y="-15" text-anchor="middle" font-size="18">☀️</text>
+        <text y="6" text-anchor="middle" fill="#fde047" font-size="10.5" font-weight="700">SOLCELLER</text>
+        <text y="24" text-anchor="middle" fill="#f8fafc" font-size="13.5" font-weight="800">${fmtW(pv)}</text>
+      </g>` : ""}
+
+      <!-- BOTTOM-LEFT: GRID -->
+      <g transform="translate(95, 198)">
+        <circle r="44" fill="rgba(15,23,42,0.9)" stroke="${gridOn ? gridCol : "rgba(148,163,184,0.22)"}" stroke-width="${gridOn ? "2.5" : "1.5"}" />
+        <text y="-15" text-anchor="middle" font-size="17">🔌</text>
+        <text y="6" text-anchor="middle" fill="${gridCol}" font-size="10.5" font-weight="700">${gridExport ? "EKSPORT" : "ELNET"}</text>
+        <text y="24" text-anchor="middle" fill="#f8fafc" font-size="13.5" font-weight="800">${fmtW(Math.abs(grid))}</text>
+      </g>
+
+      <!-- CENTER: HOUSE HUB WITH SELF-SUFFICIENCY RING -->
+      <g transform="translate(410, 135)">
+        <circle r="56" fill="url(#centerGlow)" stroke="rgba(148,163,184,0.18)" stroke-width="5" />
+        <circle r="56" fill="none" stroke="#34d399" stroke-width="5" stroke-linecap="round" transform="rotate(-90)" ${ringArc(56, selfSuff)} />
+        <text y="-18" text-anchor="middle" font-size="18">🏠</text>
+        <text y="2" text-anchor="middle" fill="#cbd5e1" font-size="10.5" font-weight="700">HUSFORBRUG</text>
+        <text y="21" text-anchor="middle" fill="#f8fafc" font-size="16" font-weight="800">${fmtW(house)}</text>
+        <text y="37" text-anchor="middle" fill="#4ade80" font-size="10">${selfSuff}% selvforsynet</text>
+      </g>
+
+      <!-- TOP-RIGHT: EV CHARGER -->
+      <g transform="translate(725, 72)">
+        <circle r="44" fill="rgba(15,23,42,0.9)" stroke="rgba(148,163,184,0.2)" stroke-width="4" />
+        ${carSoc != null ? `<circle r="44" fill="none" stroke="${carOn ? "#22c55e" : "#38bdf8"}" stroke-width="4" stroke-linecap="round" transform="rotate(-90)" ${ringArc(44, carSoc)} />` : ""}
+        <text y="-15" text-anchor="middle" font-size="17">🚗</text>
+        <text y="6" text-anchor="middle" fill="#4ade80" font-size="10.5" font-weight="700">ELBIL ${carSoc != null ? carSoc + "%" : ""}</text>
+        <text y="24" text-anchor="middle" fill="#f8fafc" font-size="13.5" font-weight="800">${fmtW(car)}</text>
+      </g>
+
+      <!-- BOTTOM-RIGHT: HOME BATTERY -->
+      ${hasBattery ? `
+      <g transform="translate(725, 198)">
+        <circle r="44" fill="rgba(15,23,42,0.9)" stroke="rgba(148,163,184,0.2)" stroke-width="4" />
+        ${battSocNum != null ? `<circle r="44" fill="none" stroke="#38bdf8" stroke-width="4" stroke-linecap="round" transform="rotate(-90)" ${ringArc(44, battSocNum)} />` : ""}
+        <text y="-15" text-anchor="middle" font-size="17">${s.battery_grid_locked ? "🔒" : "🔋"}</text>
+        <text y="6" text-anchor="middle" fill="#7dd3fc" font-size="10.5" font-weight="700">BATTERI ${battSocNum != null ? battSocNum + "%" : ""}</text>
+        <text y="24" text-anchor="middle" fill="#f8fafc" font-size="13.5" font-weight="800">${fmtW(Math.abs(batt))}</text>
+      </g>` : ""}
+    </svg>
+  `;
+}
+
+let chartRangeHours = 24;
+let chartResolution = "15m";
+document.querySelectorAll("#chart-range-pills button").forEach((btn) => {
+  btn.onclick = () => {
+    chartRangeHours = Number(btn.dataset.hours || 24);
+    document.querySelectorAll("#chart-range-pills button").forEach((b) => b.classList.toggle("active", b === btn));
+    renderPriceChart();
+  };
+});
+document.querySelectorAll("#chart-res-pills button").forEach((btn) => {
+  btn.onclick = () => {
+    chartResolution = btn.dataset.res || "15m";
+    document.querySelectorAll("#chart-res-pills button").forEach((b) => b.classList.toggle("active", b === btn));
+    renderPriceChart();
+  };
+});
+
+function renderPriceChart() {
+  const el = document.getElementById("price-chart");
+  const statsEl = document.getElementById("price-stats");
+  const blocksEl = document.getElementById("plan-blocks");
+  const headEl = document.getElementById("plan-headline");
+  if (!pricesData || !pricesData.slots || !pricesData.slots.length) {
+    el.innerHTML = `<div class="muted small">Ingen elpriser hentet endnu.</div>`;
+    if (statsEl) statsEl.innerHTML = "";
+    return;
+  }
+  document.getElementById("price-source-label").textContent = pricesData.source;
+  const now = Date.now();
+  const upcoming = pricesData.slots.filter((s) => new Date(s.end).getTime() > now).slice(0, chartRangeHours * 4);
+  if (!upcoming.length) return;
+
+  const is15m = chartResolution === "15m" && chartRangeHours < 168;
+  const barsData = [];
+  if (is15m) {
+    upcoming.forEach((s) => {
+      barsData.push({ start: s.start, end: s.end, price: s.price, hoursPerBar: 0.25 });
+    });
+  } else {
+    for (let i = 0; i < upcoming.length; i += 4) {
+      const chunk = upcoming.slice(i, i + 4);
+      const avg = chunk.reduce((a, b) => a + b.price, 0) / chunk.length;
+      barsData.push({
+        start: chunk[0].start,
+        end: chunk[chunk.length - 1].end,
+        price: avg,
+        hoursPerBar: chunk.length * 0.25,
+      });
+    }
+  }
+
+  const firstVehicle = Object.values(state?.vehicles || {})[0];
+  const blocks = firstVehicle?.blocks || [];
+  const advC = firstVehicle?.commute_advice || {};
+  const parseWin = (opt) => {
+    if (!opt?.date || !opt?.hour) return null;
+    const sMs = Date.parse(`${opt.date}T${opt.hour}:00`);
+    return Number.isFinite(sMs) ? { s: sMs, e: sMs + 3 * 3600000 } : null;
+  };
+  const safeWin = parseWin(advC.safe_option);
+  const cheapWin = parseWin(advC.cheapest_option);
+  const capKwh = Number(firstVehicle?.capacity_kwh || 60);
+  let simSoc = Number(firstVehicle?.soc || 50);
+  const targetSoc = Number(firstVehicle?.effective_target_soc || 80);
+  const priceCap = firstVehicle?.charge_mode === "price_cap" ? Number(firstVehicle.price_cap || 2.0) : null;
+
+  const prices = barsData.map((h) => h.price);
+  const maxP = Math.max(...prices, priceCap || 0, 1.0) * 1.15;
+  const minP = Math.min(...prices, 0);
+  const span = Math.max(maxP - minP, 0.5);
+  const avgP = prices.reduce((a, b) => a + b, 0) / prices.length;
+
+  let minSlot = barsData[0], maxSlot = barsData[0];
+  barsData.forEach((h) => {
+    if (h.price < minSlot.price) minSlot = h;
+    if (h.price > maxSlot.price) maxSlot = h;
+  });
+  const fmtHm = (iso) => {
+    const d = new Date(iso);
+    return `${String(d.getHours()).padStart(2, "0")}:${String(d.getMinutes()).padStart(2, "0")}`;
+  };
+  const fmtKr = (v) => `${Number(v).toFixed(2).replace(".", ",")} kr`;
+
+  if (statsEl) {
+    const nowSlot = barsData[0];
+    statsEl.innerHTML = `
+      <div class="pstat"><span>Lige nu (${fmtHm(nowSlot.start)})</span><strong>${fmtKr(nowSlot.price)}/kWh</strong></div>
+      <div class="pstat good"><span>Billigst (${fmtHm(minSlot.start)})</span><strong>${fmtKr(minSlot.price)}/kWh</strong></div>
+      <div class="pstat warn"><span>Dyrest (${fmtHm(maxSlot.start)})</span><strong>${fmtKr(maxSlot.price)}/kWh</strong></div>
+      <div class="pstat"><span>Gennemsnit (${chartRangeHours}t · ${is15m ? "15 min" : "1 time"})</span><strong>${fmtKr(avgP)}/kWh</strong></div>
+    `;
+  }
+
+  const todayDay = new Date(now).getDate();
+  const points = barsData.map((h) => {
+    const t0 = new Date(h.start).getTime();
+    const t1 = new Date(h.end).getTime();
+    const isPlanned = blocks.some((b) => new Date(b.start).getTime() < t1 && new Date(b.end).getTime() > t0);
+    const isSafe = !!(safeWin && t0 < safeWin.e && t1 > safeWin.s);
+    const isCheapest = !!(cheapWin && t0 < cheapWin.e && t1 > cheapWin.s);
+    if (isPlanned) {
+      simSoc = Math.min(targetSoc, simSoc + (11.0 * h.hoursPerBar * 0.9 / Math.max(capKwh, 1)) * 100);
+    }
+    const d0 = new Date(h.start);
+    return {
+      start: fmtHm(h.start),
+      end: fmtHm(h.end),
+      dayKey: d0.toISOString().slice(0, 10),
+      dayShort: d0.toLocaleDateString("da-DK", { weekday: "short" }),
+      hourNum: d0.getHours(),
+      minNum: d0.getMinutes(),
+      tomorrow: d0.getDate() !== todayDay,
+      price: h.price,
+      isPlanned,
+      isSafe,
+      isCheapest,
+      soc: Math.round(simSoc),
+    };
+  });
+
+  el.innerHTML = `
+    <div class="chart-shell" id="chart-shell">
+      <canvas id="plan-canvas" class="chart-canvas-svg"></canvas>
+      <div id="chart-tooltip" class="chart-tooltip hidden"></div>
+    </div>
+    <div class="plan-legend">
+      <span><i class="leg-dot" style="background:#22c55e"></i>Planlagt ladning (⚡)</span>
+      <span><i class="leg-dot" style="background:#7dd3fc"></i>🛡️ Tryg ladning</span>
+      <span><i class="leg-dot" style="background:#86efac"></i>⭐ Absolut billigst</span>
+      <span><i class="leg-dot" style="background:#38bdf8"></i>Billig strøm</span>
+      <span><i class="leg-dot" style="background:#64748b"></i>Normal pris</span>
+      <span><i class="leg-dot" style="background:#f97316"></i>Dyr strøm</span>
+      <span><i class="leg-dot" style="background:#a5b4fc"></i>Forventet batteri (SoC %)</span>
+    </div>
+  `;
+
+  const shell = document.getElementById("chart-shell");
+  const canvas = document.getElementById("plan-canvas");
+  const tip = document.getElementById("chart-tooltip");
+  if (!canvas || !shell) return;
+
+  const cssW = Math.max(320, shell.clientWidth || 760);
+  const cssH = 260;
+  const dpr = Math.min(window.devicePixelRatio || 1, 2);
+  canvas.width = Math.round(cssW * dpr);
+  canvas.height = Math.round(cssH * dpr);
+  canvas.style.width = `${cssW}px`;
+  canvas.style.height = `${cssH}px`;
+
+  const padL = 52, padR = 44, padT = 24, padB = 32;
+  const plotW = cssW - padL - padR;
+  const plotH = cssH - padT - padB;
+  const stepX = plotW / points.length;
+  const yPrice = (p) => padT + plotH - ((p - minP) / span) * plotH;
+  const ySoc = (soc) => padT + plotH - (Math.max(0, Math.min(100, soc)) / 100) * plotH;
+
+  const draw = (hoverIdx = -1) => {
+    const ctx = canvas.getContext("2d");
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    ctx.clearRect(0, 0, cssW, cssH);
+
+    ctx.font = "11px system-ui, -apple-system, sans-serif";
+    [0, 0.5, 1].forEach((f) => {
+      const y = padT + plotH * (1 - f);
+      const pv = minP + span * f;
+      ctx.strokeStyle = f === 0 ? "rgba(255,255,255,0.16)" : "rgba(255,255,255,0.06)";
+      ctx.lineWidth = 1;
+      ctx.beginPath();
+      ctx.moveTo(padL, y);
+      ctx.lineTo(cssW - padR, y);
+      ctx.stroke();
+
+      ctx.fillStyle = "#94a3b8";
+      ctx.textAlign = "right";
+      ctx.fillText(`${pv.toFixed(1)} kr`, padL - 8, y + 4);
+
+      ctx.fillStyle = "#a5b4fc";
+      ctx.textAlign = "left";
+      ctx.fillText(`${Math.round(f * 100)}%`, cssW - padR + 8, y + 4);
+    });
+
+    const ay = yPrice(avgP);
+    ctx.save();
+    ctx.setLineDash([4, 4]);
+    ctx.strokeStyle = "rgba(148,163,184,0.35)";
+    ctx.beginPath();
+    ctx.moveTo(padL, ay);
+    ctx.lineTo(cssW - padR, ay);
+    ctx.stroke();
+    ctx.restore();
+
+    const yZero = yPrice(0);
+    let safeX = null, cheapX = null, prevDk = "";
+    points.forEach((pt, i) => {
+      const x0 = padL + i * stepX;
+      if (prevDk && pt.dayKey !== prevDk) {
+        ctx.strokeStyle = "rgba(148,163,184,0.22)";
+        ctx.lineWidth = 1;
+        ctx.beginPath();
+        ctx.moveTo(x0, padT);
+        ctx.lineTo(x0, padT + plotH);
+        ctx.stroke();
+      }
+      prevDk = pt.dayKey;
+
+      const gap = is15m ? Math.max(1, stepX * 0.16) : Math.max(1, Math.min(8, stepX * 0.22));
+      const bw = Math.max(2, stepX - gap);
+      const bx = x0 + gap / 2;
+      const by = yPrice(Math.max(pt.price, 0));
+      const bh = Math.max(4, Math.abs(yZero - by));
+      const topY = Math.min(by, yZero);
+
+      if (pt.isSafe) {
+        if (safeX == null) safeX = x0;
+        ctx.fillStyle = "rgba(56, 189, 248, 0.24)";
+        ctx.fillRect(x0, padT, stepX, plotH);
+      }
+      if (pt.isCheapest) {
+        if (cheapX == null) cheapX = x0;
+        ctx.fillStyle = "rgba(74, 222, 128, 0.26)";
+        ctx.fillRect(x0, padT, stepX, plotH);
+      }
+      if (pt.isPlanned) {
+        ctx.fillStyle = "rgba(34, 197, 94, 0.11)";
+        ctx.fillRect(x0, padT, stepX, plotH);
+      }
+
+      const isHov = i === hoverIdx;
+      const baseCol = pt.isPlanned
+        ? "#22c55e"
+        : (pt.price <= avgP * 0.85 ? "#38bdf8" : (pt.price >= avgP * 1.18 ? "#f97316" : "#64748b"));
+
+      ctx.fillStyle = baseCol;
+      ctx.globalAlpha = isHov ? 1.0 : (pt.isPlanned ? 0.9 : 0.62);
+      ctx.beginPath();
+      if (ctx.roundRect) {
+        ctx.roundRect(bx, topY, bw, bh, [5, 5, 2, 2]);
+      } else {
+        ctx.rect(bx, topY, bw, bh);
+      }
+      ctx.fill();
+      ctx.globalAlpha = 1.0;
+
+      if (isHov) {
+        ctx.strokeStyle = "#ffffff";
+        ctx.lineWidth = 1.5;
+        ctx.stroke();
+      }
+
+      if (pt.isPlanned && (!is15m || i === 0 || !points[i - 1]?.isPlanned)) {
+        ctx.fillStyle = "#86efac";
+        ctx.font = "11px system-ui, sans-serif";
+        ctx.textAlign = "center";
+        ctx.fillText("⚡", x0 + stepX / 2, Math.max(padT + 11, topY - 5));
+      }
+
+      const showLbl = chartRangeHours >= 168
+        ? (i === 0 || (pt.hourNum === 0 && pt.minNum === 0))
+        : (is15m
+            ? (i === 0 || (pt.minNum === 0 && pt.hourNum % (chartRangeHours >= 36 ? 4 : (chartRangeHours >= 24 ? 3 : 2)) === 0))
+            : (i === 0 || i % (points.length > 26 ? 3 : 2) === 0));
+      if (showLbl) {
+        ctx.fillStyle = i === 0 ? "#38bdf8" : "#94a3b8";
+        ctx.font = "11px system-ui, sans-serif";
+        ctx.textAlign = "center";
+        const lbl = i === 0 ? "Nu" : (chartRangeHours >= 168 ? pt.dayShort : `${String(pt.hourNum).padStart(2, "0")}:00`);
+        ctx.fillText(lbl, x0 + stepX / 2, cssH - 10);
+      }
+    });
+
+    ctx.font = "bold 10.5px system-ui, sans-serif";
+    ctx.textAlign = "left";
+    if (safeX != null) {
+      ctx.fillStyle = "#7dd3fc";
+      ctx.fillText("🛡️ Tryg", Math.min(cssW - padR - 52, Math.max(padL + 2, safeX)), padT + 12);
+    }
+    if (cheapX != null) {
+      const ly = (safeX != null && Math.abs(cheapX - safeX) < 60) ? padT + 25 : padT + 12;
+      ctx.fillStyle = "#86efac";
+      ctx.fillText("⭐ Billigst", Math.min(cssW - padR - 64, Math.max(padL + 2, cheapX)), ly);
+    }
+
+    if (priceCap != null) {
+      const cy = yPrice(priceCap);
+      ctx.save();
+      ctx.setLineDash([6, 4]);
+      ctx.strokeStyle = "#facc15";
+      ctx.lineWidth = 1.6;
+      ctx.beginPath();
+      ctx.moveTo(padL, cy);
+      ctx.lineTo(cssW - padR, cy);
+      ctx.stroke();
+      ctx.restore();
+    }
+
+    ctx.strokeStyle = "#a5b4fc";
+    ctx.lineWidth = 2.4;
+    ctx.beginPath();
+    points.forEach((pt, i) => {
+      const cx = padL + i * stepX + stepX / 2;
+      const cy = ySoc(pt.soc);
+      if (i === 0) ctx.moveTo(cx, cy);
+      else ctx.lineTo(cx, cy);
+    });
+    ctx.stroke();
+
+    if (hoverIdx >= 0 && points[hoverIdx]) {
+      const pt = points[hoverIdx];
+      const cx = padL + hoverIdx * stepX + stepX / 2;
+      const cy = ySoc(pt.soc);
+      ctx.save();
+      ctx.setLineDash([3, 3]);
+      ctx.strokeStyle = "rgba(248, 250, 252, 0.55)";
+      ctx.lineWidth = 1.2;
+      ctx.beginPath();
+      ctx.moveTo(cx, padT);
+      ctx.lineTo(cx, padT + plotH);
+      ctx.stroke();
+      ctx.restore();
+
+      ctx.fillStyle = "#a5b4fc";
+      ctx.strokeStyle = "#0b1120";
+      ctx.lineWidth = 2;
+      ctx.beginPath();
+      ctx.arc(cx, cy, 4.5, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.stroke();
+    }
+  };
+
+  draw(-1);
+
+  canvas.onmousemove = (ev) => {
+    const rect = canvas.getBoundingClientRect();
+    const mx = ev.clientX - rect.left;
+    if (mx < padL || mx > cssW - padR) {
+      tip.classList.add("hidden");
+      draw(-1);
+      return;
+    }
+    const idx = Math.max(0, Math.min(points.length - 1, Math.floor((mx - padL) / stepX)));
+    const pt = points[idx];
+    draw(idx);
+
+    const diffPct = avgP > 0 ? Math.round(((pt.price - avgP) / avgP) * 100) : 0;
+    const diffTxt = diffPct === 0 ? "gennemsnit" : (diffPct < 0 ? `${Math.abs(diffPct)}% under gns.` : `${diffPct}% over gns.`);
+    tip.innerHTML = `
+      <div class="chart-tt-time">${pt.tomorrow ? "I morgen" : "I dag"} kl. ${pt.start} – ${pt.end}</div>
+      <div class="chart-tt-row"><span>Elpris</span><strong>${fmtKr(pt.price)}/kWh</strong></div>
+      <div class="chart-tt-row"><span>Niveau</span><span class="muted">${diffTxt}</span></div>
+      <div class="chart-tt-row"><span>Forventet batteri</span><strong style="color:#a5b4fc">${pt.soc} %</strong></div>
+      <div class="chart-tt-badge ${pt.isPlanned ? "plan" : "idle"}">${pt.isPlanned ? "⚡ Planlagt ladning i denne time" : "Pause — venter på billigere strøm"}</div>
+    `;
+    tip.classList.remove("hidden");
+    const cx = padL + idx * stepX + stepX / 2;
+    const tipW = 225;
+    const leftPx = cx + tipW + 18 > cssW ? Math.max(8, cx - tipW - 14) : cx + 14;
+    tip.style.left = `${leftPx}px`;
+    tip.style.top = `12px`;
+  };
+
+  canvas.onmouseleave = () => {
+    tip.classList.add("hidden");
+    draw(-1);
+  };
+
+  if (headEl && firstVehicle) {
+    headEl.textContent = blocks.length
+      ? `${firstVehicle.name}: ${blocks.length} planlagt(e) ladeblok(ke) · ${firstVehicle.planned_kwh || 0} kWh · forventet pris ${firstVehicle.planned_cost != null ? firstVehicle.planned_cost.toFixed(2) + " kr" : "–"} · klar kl. ${firstVehicle.ready_by}`
+      : `${firstVehicle.name}: Ingen net-ladeblokke planlagt lige nu (mål ${Math.round(targetSoc)} % · tilstand: ${firstVehicle.charge_mode})`;
+  }
+  if (blocksEl) {
+    blocksEl.innerHTML = blocks.map((b) =>
+      `<span class="plan-block-chip">⚡ ${fmtTime(b.start)}–${fmtTime(b.end)} · ${b.kwh} kWh · ${b.cost} kr</span>`
+    ).join("");
+  }
+}
+
+let pendingModeConfirm = null; // { vid, mode, timer }
+
+function getVisibleModes(hasSolar) {
+  const all = [
+    ["smart", "🧠", "Smart"],
+    ["solar_cheapest", "🌤️", "Sol + billigst"],
+    ["solar", "☀️", "Kun sol"],
+    ["price_cap", "💸", "Prisloft"],
+    ["now", "⚡", "Lad nu"],
+    ["off", "⏸️", "Fra"],
+    ["manual", "🔧", "Manuel"],
+  ];
+  return hasSolar ? all : all.filter(([k]) => k !== "solar" && k !== "solar_cheapest");
+}
+
+window.armOrSetMode = async (vid, mode, isAlreadyActive) => {
+  if (isAlreadyActive) return;
+  if (pendingModeConfirm && pendingModeConfirm.vid === vid && pendingModeConfirm.mode === mode) {
+    clearTimeout(pendingModeConfirm.timer);
+    pendingModeConfirm = null;
+    await api(`/api/vehicles/${vid}`, { method: "PATCH", body: JSON.stringify({ charge_mode: mode }) });
+    await refreshAll();
+    return;
+  }
+  if (pendingModeConfirm) clearTimeout(pendingModeConfirm.timer);
+  const timer = setTimeout(() => {
+    pendingModeConfirm = null;
+    renderDashboard();
+  }, 5000);
+  pendingModeConfirm = { vid, mode, timer };
+  renderDashboard();
+};
+
+window.setMode = async (vid, mode) => {
+  await api(`/api/vehicles/${vid}`, { method: "PATCH", body: JSON.stringify({ charge_mode: mode }) });
+  await refreshAll();
+};
+
+window.updateVehicleField = async (vid, patch) => {
+  await api(`/api/vehicles/${vid}`, { method: "PATCH", body: JSON.stringify(patch) });
+  await refreshAll();
+};
+
+window.uploadCarPhoto = async (vid, inputEl) => {
+  const file = inputEl.files && inputEl.files[0];
+  if (!file) return;
+  const fd = new FormData();
+  fd.append("file", file);
+  const res = await fetch(`${BASE_PATH}/api/vehicles/${vid}/image`, { method: "POST", body: fd, credentials: "same-origin" });
+  if (!res.ok) {
+    alert("Kunne ikke uploade billede.");
+    return;
+  }
+  await refreshAll();
+};
+
+function renderDevices() {
+  if (!state) return;
+  const vList = document.getElementById("vehicles-list");
+  vList.innerHTML = Object.values(state.vehicles || {}).map((v) => `
+    <div class="list-item" style="flex-wrap:wrap;gap:8px">
+      <div><strong>${v.name}</strong> <span class="pill">${v.chemistry.toUpperCase()}</span> ${v.api_driver && v.api_driver !== "manual" ? `<span class="badge-native">${v.api_driver}</span>` : ""}<div class="muted small">${v.capacity_kwh} kWh · SoC ${Math.round(v.soc || 0)}% ${v.range_km ? "· " + Math.round(v.range_km) + " km" : ""} ${v.rfid_tag ? "· RFID " + v.rfid_tag : ""}</div></div>
+      <div style="display:flex;gap:6px;flex-wrap:wrap">
+        ${currentUser.role === "admin" ? `<button class="btn ghost small" onclick="openEditVehicle('${v.id}')">✏️ Redigér model</button>` : ""}
+        ${v.api_driver && v.api_driver !== "manual" ? `<button class="btn ghost small" onclick="syncVehicle('${v.id}', false)">🔄 Sync</button>` : ""}
+        ${currentUser.role === "admin" ? `<button class="btn danger small" onclick="delVehicle('${v.id}')">Slet</button>` : ""}
+      </div>
+      <div id="edit-veh-${v.id}" class="wizard-box hidden" style="width:100%;margin-top:6px"></div>
+    </div>
+  `).join("");
+
+  const cList = document.getElementById("chargers-list");
+  cList.innerHTML = Object.values(state.chargers || {}).map((c) => `
+    <div class="list-item">
+      <div><strong>${c.name}</strong> <span class="pill">${c.driver}</span><div class="muted small">Maks ${c.max_current} A · ${c.phases} faser · Sikring ${c.main_fuse_a} A · ${c.state}</div></div>
+      ${currentUser.role === "admin" ? `<button class="btn danger small" onclick="delCharger('${c.id}')">Slet</button>` : ""}
+    </div>
+  `).join("");
+}
+
+window.delVehicle = async (id) => { await api(`/api/vehicles/${id}`, { method: "DELETE" }); await refreshAll(); };
+
+window.openEditVehicle = async (vid) => {
+  const box = document.getElementById(`edit-veh-${vid}`);
+  const v = state?.vehicles?.[vid];
+  if (!box || !v) return;
+  if (!box.classList.contains("hidden")) { box.classList.add("hidden"); return; }
+  const models = await api("/api/catalog/ev-models");
+  box.innerHTML = `
+    <div class="card-head">
+      <strong>✏️ Redigér bilmodel &amp; batterikemi for ${v.name}</strong>
+      <button type="button" class="btn ghost small" onclick="document.getElementById('edit-veh-${vid}').classList.add('hidden')">Luk</button>
+    </div>
+    <div class="wizard-grid mt-sm">
+      <label>Bilnavn<input id="ev-name-${vid}" value="${v.name}" /></label>
+      <label>Vælg nøjagtig model fra kartotek (120 modeller)
+        <select id="ev-model-${vid}" onchange="applyEditModelPreset('${vid}', this.value)">
+          <option value="">-- Behold / brugerdefineret --</option>
+          ${models.map((m) => `<option value="${m.id}" data-kwh="${m.battery_kwh}" data-chem="${m.chemistry.toLowerCase()}" ${v.model_key === m.id ? "selected" : ""}>${m.brand} ${m.model} (${m.battery_kwh} kWh · ${m.chemistry})</option>`).join("")}
+        </select>
+      </label>
+      <label>Batterikapacitet (kWh)<input id="ev-kwh-${vid}" type="number" step="0.5" value="${v.capacity_kwh}" /></label>
+      <label>Batterikemi
+        <select id="ev-chem-${vid}">
+          <option value="nmc" ${v.chemistry === "nmc" ? "selected" : ""}>NMC / NCM (80% hverdag + top-off)</option>
+          <option value="lfp" ${v.chemistry === "lfp" ? "selected" : ""}>LFP (100% + ugentlig kalibrering)</option>
+          <option value="nca" ${v.chemistry === "nca" ? "selected" : ""}>NCA (80% hverdag + top-off)</option>
+        </select>
+      </label>
+    </div>
+    <div class="form-row mt-sm">
+      <button type="button" class="btn primary small" onclick="saveEditVehicle('${vid}')">💾 Gem ændringer</button>
+    </div>
+  `;
+  box.classList.remove("hidden");
+};
+
+window.applyEditModelPreset = (vid, modelId) => {
+  const sel = document.getElementById(`ev-model-${vid}`);
+  const opt = sel?.selectedOptions?.[0];
+  if (!opt || !opt.dataset.kwh) return;
+  document.getElementById(`ev-kwh-${vid}`).value = opt.dataset.kwh;
+  document.getElementById(`ev-chem-${vid}`).value = opt.dataset.chem || "nmc";
+};
+
+window.saveEditVehicle = async (vid) => {
+  const chem = document.getElementById(`ev-chem-${vid}`).value;
+  const modelKey = document.getElementById(`ev-model-${vid}`).value;
+  const patch = {
+    name: document.getElementById(`ev-name-${vid}`).value.trim(),
+    capacity_kwh: Number(document.getElementById(`ev-kwh-${vid}`).value || 60),
+    chemistry: chem,
+    nmc_top_up: chem !== "lfp",
+    lfp_calibration_days: chem === "lfp" ? 7 : 0,
+  };
+  if (modelKey) patch.model_key = modelKey;
+  await api(`/api/vehicles/${vid}`, { method: "PATCH", body: JSON.stringify(patch) });
+  await refreshAll();
+};
+window.delCharger = async (id) => { await api(`/api/chargers/${id}`, { method: "DELETE" }); await refreshAll(); };
+
+let cachedSessions = [];
+let cachedTrips = [];
+let cachedHistSummary = null;
+let histChartMode = "kwh";
+
+document.querySelectorAll("#history-subnav .subtab").forEach((btn) => {
+  btn.onclick = () => {
+    const sub = btn.dataset.hsub;
+    document.querySelectorAll("#history-subnav .subtab").forEach((b) => b.classList.toggle("active", b === btn));
+    document.getElementById("history-pane-charges").classList.toggle("hidden", sub !== "charges");
+    document.getElementById("history-pane-trips").classList.toggle("hidden", sub !== "trips");
+  };
+});
+
+document.querySelectorAll("#hist-chart-mode button").forEach((btn) => {
+  btn.onclick = () => {
+    histChartMode = btn.dataset.hmode || "kwh";
+    document.querySelectorAll("#hist-chart-mode button").forEach((b) => b.classList.toggle("active", b === btn));
+    renderHistoryView();
+  };
+});
+
+["hist-year", "hist-month", "hist-kind"].forEach((id) => {
+  const el = document.getElementById(id);
+  if (el) el.onchange = () => renderHistoryView();
+});
+
+async function loadSessions() {
+  const [rows, trips, sum] = await Promise.all([
+    api("/api/sessions?limit=2000"),
+    api("/api/trips?limit=2000"),
+    api("/api/history/summary"),
+  ]);
+  cachedSessions = rows || [];
+  cachedTrips = trips || [];
+  cachedHistSummary = sum;
+
+  // Populate years dynamically from sessions + trips
+  const years = new Set();
+  cachedSessions.forEach((r) => { if (r.started_at) years.add(String(r.started_at).slice(0, 4)); });
+  cachedTrips.forEach((t) => { if (t.started_at) years.add(String(t.started_at).slice(0, 4)); });
+  const sortedYears = [...years].filter((y) => /^\d{4}$/.test(y)).sort().reverse();
+  const ySel = document.getElementById("hist-year");
+  if (ySel) {
+    const prev = ySel.value;
+    ySel.innerHTML = `<option value="all">Alle år</option>` + sortedYears.map((y) => `<option value="${y}">${y}</option>`).join("");
+    if (prev && (prev === "all" || sortedYears.includes(prev))) {
+      ySel.value = prev;
+    } else if (sortedYears.length) {
+      ySel.value = sortedYears[0]; // default to newest year for clean monthly breakdown
+    }
+  }
+  renderHistoryView();
+}
+
+function renderHistoryView() {
+  const yr = document.getElementById("hist-year")?.value || "all";
+  const mo = document.getElementById("hist-month")?.value || "all";
+  const kind = document.getElementById("hist-kind")?.value || "all";
+  const MONTHS_DA = ["Jan", "Feb", "Mar", "Apr", "Maj", "Jun", "Jul", "Aug", "Sep", "Okt", "Nov", "Dec"];
+
+  const matchDate = (iso) => {
+    const s = String(iso || "");
+    if (yr !== "all" && !s.startsWith(yr)) return false;
+    if (mo !== "all" && s.slice(5, 7) !== mo) return false;
+    return true;
+  };
+
+  const fSessions = cachedSessions.filter((r) => matchDate(r.started_at) && (kind === "all" || r.kind === kind));
+  const fTrips = cachedTrips.filter((t) => matchDate(t.started_at));
+
+  const totKwh = fSessions.reduce((a, r) => a + Number(r.kwh || 0), 0);
+  const totCost = fSessions.reduce((a, r) => a + Number(r.cost || 0), 0);
+  const avgKr = totKwh > 0 ? totCost / totKwh : 0;
+  const totKm = fTrips.reduce((a, t) => a + Number(t.distance_km || 0), 0);
+  const odo = fTrips.length ? Math.max(...fTrips.map((t) => Number(t.end_odometer_km || 0))) : (cachedHistSummary?.odometer_km || 0);
+  const krPerKm = totKm > 10 && totCost > 0 ? `${(totCost / totKm).toFixed(2).replace(".", ",")} kr/km` : "–";
+
+  const lbl = document.getElementById("hist-period-label");
+  if (lbl) {
+    const pTxt = yr === "all" ? "Alle år" : (mo === "all" ? `Hele ${yr}` : `${MONTHS_DA[Number(mo) - 1]} ${yr}`);
+    lbl.textContent = `${pTxt} · ${fSessions.length} ladninger · ${fTrips.length} ture`;
+  }
+
+  document.getElementById("hist-kwh").textContent = `${totKwh.toLocaleString("da-DK", { maximumFractionDigits: 1 })} kWh`;
+  document.getElementById("hist-sessions").textContent = `${fSessions.length} ladesessioner`;
+  document.getElementById("hist-cost").textContent = `${totCost.toLocaleString("da-DK", { maximumFractionDigits: 0 })} kr`;
+  document.getElementById("hist-avg").textContent = `Gns.: ${avgKr.toFixed(2).replace(".", ",")} kr/kWh`;
+  document.getElementById("hist-km").textContent = `${totKm.toLocaleString("da-DK", { maximumFractionDigits: 0 })} km`;
+  document.getElementById("hist-trips").textContent = `${fTrips.length} køreture`;
+  document.getElementById("hist-odo").textContent = odo ? `${Math.round(odo).toLocaleString("da-DK")} km` : "–";
+  const whEl = document.getElementById("hist-whkm");
+  if (whEl) whEl.textContent = totKm > 10 ? `Energiudgift: ${krPerKm}` : "Km-tæller";
+
+  renderHistoryChart(fSessions, fTrips, yr, mo, MONTHS_DA);
+
+  document.getElementById("sessions-body").innerHTML = fSessions.length ? fSessions.map((r) => {
+    const socTxt = (r.start_soc != null && r.end_soc != null) ? `${Math.round(r.start_soc)}% → ${Math.round(r.end_soc)}%` : "–";
+    const krPerKwh = r.kwh > 0.05 ? `${(r.cost / r.kwh).toFixed(2).replace(".", ",")} kr` : "–";
+    const place = r.location_name || r.operator || r.charger_name || "–";
+    return `
+      <tr>
+        <td>${new Date(r.started_at).toLocaleString("da-DK")}</td>
+        <td>${r.vehicle_name}</td>
+        <td>${place}</td>
+        <td><span class="pill">${r.kind}</span></td>
+        <td>${socTxt}</td>
+        <td>${Number(r.kwh).toFixed(2).replace(".", ",")} kWh</td>
+        <td>${Number(r.cost).toFixed(2).replace(".", ",")} ${r.currency}</td>
+        <td>${krPerKwh}</td>
+      </tr>
+    `;
+  }).join("") : `<tr><td colspan="8" class="muted">Ingen ladesessioner i denne periode.</td></tr>`;
+
+  document.getElementById("trips-body").innerHTML = fTrips.length ? fTrips.map((t) => {
+    const socTxt = (t.start_soc != null && t.end_soc != null) ? `${Math.round(t.start_soc)}% → ${Math.round(t.end_soc)}%` : "–";
+    const odoTxt = t.end_odometer_km != null ? `${Math.round(t.end_odometer_km).toLocaleString("da-DK")} km` : "–";
+    const tempTxt = t.outside_temp_c != null ? `${Number(t.outside_temp_c).toFixed(1).replace(".", ",")} °C` : "–";
+    return `
+      <tr>
+        <td>${new Date(t.started_at).toLocaleString("da-DK")}</td>
+        <td>${t.vehicle_name || "Elbil"}</td>
+        <td><strong>${Number(t.distance_km).toFixed(1).replace(".", ",")} km</strong></td>
+        <td>${odoTxt}</td>
+        <td>${socTxt}</td>
+        <td>${tempTxt}</td>
+      </tr>
+    `;
+  }).join("") : `<tr><td colspan="6" class="muted">Ingen køreture i denne periode.</td></tr>`;
+}
+
+function renderHistoryChart(fSessions, fTrips, yr, mo, MONTHS_DA) {
+  const wrap = document.getElementById("hist-chart");
+  const titleEl = document.getElementById("hist-chart-title");
+  if (!wrap) return;
+
+  const isDaily = mo !== "all" && yr !== "all";
+  const buckets = [];
+  if (isDaily) {
+    const daysInMo = new Date(Number(yr), Number(mo), 0).getDate();
+    for (let d = 1; d <= daysInMo; d++) {
+      const key = `${yr}-${mo}-${String(d).padStart(2, "0")}`;
+      buckets.push({ key, label: `${d}.`, title: `${d}. ${MONTHS_DA[Number(mo) - 1]} ${yr}`, kwh: 0, cost: 0, km: 0, nCharges: 0, nTrips: 0 });
+    }
+    const byK = Object.fromEntries(buckets.map((b) => [b.key, b]));
+    fSessions.forEach((r) => { const b = byK[String(r.started_at || "").slice(0, 10)]; if (b) { b.kwh += Number(r.kwh || 0); b.cost += Number(r.cost || 0); b.nCharges++; } });
+    fTrips.forEach((t) => { const b = byK[String(t.started_at || "").slice(0, 10)]; if (b) { b.km += Number(t.distance_km || 0); b.nTrips++; } });
+  } else if (yr !== "all") {
+    for (let m = 1; m <= 12; m++) {
+      const key = `${yr}-${String(m).padStart(2, "0")}`;
+      buckets.push({ key, label: MONTHS_DA[m - 1], title: `${MONTHS_DA[m - 1]} ${yr}`, kwh: 0, cost: 0, km: 0, nCharges: 0, nTrips: 0 });
+    }
+    const byK = Object.fromEntries(buckets.map((b) => [b.key, b]));
+    fSessions.forEach((r) => { const b = byK[String(r.started_at || "").slice(0, 7)]; if (b) { b.kwh += Number(r.kwh || 0); b.cost += Number(r.cost || 0); b.nCharges++; } });
+    fTrips.forEach((t) => { const b = byK[String(t.started_at || "").slice(0, 7)]; if (b) { b.km += Number(t.distance_km || 0); b.nTrips++; } });
+  } else {
+    const map = {};
+    const ensure = (ym) => {
+      if (!map[ym]) {
+        const [y, m] = ym.split("-");
+        map[ym] = { key: ym, label: `${MONTHS_DA[Number(m) - 1]} ${y.slice(2)}`, title: `${MONTHS_DA[Number(m) - 1]} ${y}`, kwh: 0, cost: 0, km: 0, nCharges: 0, nTrips: 0 };
+      }
+      return map[ym];
+    };
+    fSessions.forEach((r) => { const ym = String(r.started_at || "").slice(0, 7); if (/^\d{4}-\d{2}$/.test(ym)) { const b = ensure(ym); b.kwh += Number(r.kwh || 0); b.cost += Number(r.cost || 0); b.nCharges++; } });
+    fTrips.forEach((t) => { const ym = String(t.started_at || "").slice(0, 7); if (/^\d{4}-\d{2}$/.test(ym)) { const b = ensure(ym); b.km += Number(t.distance_km || 0); b.nTrips++; } });
+    Object.keys(map).sort().forEach((k) => buckets.push(map[k]));
+  }
+
+  if (titleEl) {
+    const unitName = histChartMode === "kwh" ? "Ladet energi (kWh)" : (histChartMode === "cost" ? "Ladeudgift (kr)" : "Kørte kilometer (km)");
+    titleEl.textContent = `📈 ${isDaily ? "Daglig" : "Månedlig"} ${unitName}`;
+  }
+
+  if (!buckets.length) {
+    wrap.innerHTML = `<div class="muted small">Ingen data til graf i denne periode.</div>`;
+    return;
+  }
+
+  wrap.innerHTML = `
+    <div class="chart-shell" id="hist-chart-shell">
+      <canvas id="hist-canvas" class="chart-canvas-svg"></canvas>
+      <div id="hist-tooltip" class="chart-tooltip hidden"></div>
+    </div>
+  `;
+
+  const shell = document.getElementById("hist-chart-shell");
+  const canvas = document.getElementById("hist-canvas");
+  const tip = document.getElementById("hist-tooltip");
+  if (!canvas || !shell) return;
+
+  const cssW = Math.max(320, shell.clientWidth || 760);
+  const cssH = 240;
+  const dpr = Math.min(window.devicePixelRatio || 1, 2);
+  canvas.width = Math.round(cssW * dpr);
+  canvas.height = Math.round(cssH * dpr);
+  canvas.style.width = `${cssW}px`;
+  canvas.style.height = `${cssH}px`;
+
+  const vals = buckets.map((b) => b[histChartMode]);
+  const maxV = Math.max(...vals, 1) * 1.15;
+  const padL = 56, padR = 18, padT = 20, padB = 30;
+  const plotW = cssW - padL - padR, plotH = cssH - padT - padB;
+  const stepX = plotW / buckets.length;
+  const barCol = histChartMode === "kwh" ? "#22c55e" : (histChartMode === "cost" ? "#38bdf8" : "#a78bfa");
+  const unitLbl = histChartMode === "kwh" ? "kWh" : (histChartMode === "cost" ? "kr" : "km");
+
+  const draw = (hov = -1) => {
+    const ctx = canvas.getContext("2d");
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    ctx.clearRect(0, 0, cssW, cssH);
+    ctx.font = "11px system-ui, -apple-system, sans-serif";
+
+    [0, 0.5, 1].forEach((f) => {
+      const y = padT + plotH * (1 - f);
+      ctx.strokeStyle = f === 0 ? "rgba(255,255,255,0.16)" : "rgba(255,255,255,0.06)";
+      ctx.beginPath(); ctx.moveTo(padL, y); ctx.lineTo(cssW - padR, y); ctx.stroke();
+      ctx.fillStyle = "#94a3b8";
+      ctx.textAlign = "right";
+      ctx.fillText(`${Math.round(maxV * f)} ${unitLbl}`, padL - 8, y + 4);
+    });
+
+    buckets.forEach((b, i) => {
+      const v = b[histChartMode];
+      const x0 = padL + i * stepX;
+      const gap = Math.max(2, Math.min(12, stepX * 0.24));
+      const bw = Math.max(3, stepX - gap);
+      const bx = x0 + gap / 2;
+      const bh = v > 0 ? Math.max(4, (v / maxV) * plotH) : 0;
+      const by = padT + plotH - bh;
+      const isHov = i === hov;
+
+      if (bh > 0) {
+        ctx.fillStyle = barCol;
+        ctx.globalAlpha = isHov ? 1.0 : 0.78;
+        ctx.beginPath();
+        if (ctx.roundRect) ctx.roundRect(bx, by, bw, bh, [5, 5, 2, 2]);
+        else ctx.rect(bx, by, bw, bh);
+        ctx.fill();
+        ctx.globalAlpha = 1.0;
+        if (isHov) {
+          ctx.strokeStyle = "#ffffff";
+          ctx.lineWidth = 1.5;
+          ctx.stroke();
+        }
+      }
+
+      const lblStep = buckets.length > 20 ? 3 : (buckets.length > 14 ? 2 : 1);
+      if (i % lblStep === 0 || i === buckets.length - 1) {
+        ctx.fillStyle = isHov ? "#f8fafc" : "#94a3b8";
+        ctx.textAlign = "center";
+        ctx.fillText(b.label, x0 + stepX / 2, cssH - 10);
+      }
+    });
+  };
+
+  draw(-1);
+  canvas.onmousemove = (ev) => {
+    const rect = canvas.getBoundingClientRect();
+    const mx = ev.clientX - rect.left;
+    if (mx < padL || mx > cssW - padR) { tip.classList.add("hidden"); draw(-1); return; }
+    const idx = Math.max(0, Math.min(buckets.length - 1, Math.floor((mx - padL) / stepX)));
+    const b = buckets[idx];
+    draw(idx);
+    const avg = b.kwh > 0 ? (b.cost / b.kwh).toFixed(2).replace(".", ",") + " kr/kWh" : "–";
+    tip.innerHTML = `
+      <div class="chart-tt-time">${b.title}</div>
+      <div class="chart-tt-row"><span>Ladet</span><strong style="color:#4ade80">${b.kwh.toFixed(1).replace(".", ",")} kWh (${b.nCharges})</strong></div>
+      <div class="chart-tt-row"><span>Pris</span><strong style="color:#38bdf8">${b.cost.toFixed(0)} kr (${avg})</strong></div>
+      <div class="chart-tt-row"><span>Kørt</span><strong style="color:#a78bfa">${b.km.toFixed(0)} km (${b.nTrips} ture)</strong></div>
+    `;
+    tip.classList.remove("hidden");
+    const cx = padL + idx * stepX + stepX / 2;
+    tip.style.left = `${cx + 230 > cssW ? Math.max(8, cx - 228) : cx + 14}px`;
+    tip.style.top = `12px`;
+  };
+  canvas.onmouseleave = () => { tip.classList.add("hidden"); draw(-1); };
+}
+
+async function loadSettings() {
+  if (currentUser.role !== "admin") return;
+  const [s, keys, users, circuits] = await Promise.all([
+    api("/api/settings"),
+    api("/api/api-keys"),
+    api("/api/users"),
+    api("/api/circuits"),
+  ]);
+  document.getElementById("s-price-source").value = s.price_source || "energidataservice";
+  document.getElementById("sl-postal").value = s.stromligning_postal || "";
+  document.getElementById("sl-forecasts").checked = (s.stromligning_forecasts || "1") === "1";
+  window._slMeta = {
+    lat: s.stromligning_lat || "",
+    lon: s.stromligning_lon || "",
+    supplier: s.stromligning_supplier || "",
+    company_id: s.stromligning_company_id || "",
+    company_name: s.stromligning_company_name || "",
+  };
+  document.getElementById("sl-supplier-info").textContent = s.stromligning_supplier
+    ? `Aktivt netselskab: ${s.stromligning_supplier} · Udbyder: ${s.stromligning_company_name || s.stromligning_company_id || "ikke valgt"}`
+    : "Indtast dit postnummer og klik 'Find netselskab & udbydere'.";
+  document.getElementById("s-area").value = s.price_area || "DK1";
+  document.getElementById("s-vat").value = s.vat_rate || "0.25";
+  document.getElementById("s-tariff").value = s.tariff_dkk || "0.90";
+  document.getElementById("s-ha-url").value = s.ha_url || "";
+  document.getElementById("s-ha-token").value = "";
+  document.getElementById("s-phase-switch").checked = (s.phase_switch_enabled || "1") === "1";
+  document.getElementById("s-phase-delay").value = s.phase_switch_delay_s || "180";
+  document.getElementById("s-batt-lock").checked = (s.battery_grid_lock || "1") === "1";
+  document.getElementById("s-cloud-buf").value = s.solar_cloud_buffer_s || "180";
+
+  document.getElementById("circuits-list").innerHTML = (circuits || []).map((c) => `
+    <div class="list-item">
+      <div><strong>${c.name}</strong> <span class="pill">${c.max_current_a} A</span></div>
+      <button class="btn danger small" onclick="delCircuit('${c.id}')">Slet</button>
+    </div>
+  `).join("") || `<div class="muted small">Ingen sikringsgrupper oprettet endnu.</div>`;
+
+  document.getElementById("apikeys-list").innerHTML = keys.map((k) => `
+    <div class="list-item">
+      <div><strong>${k.name}</strong> <span class="muted small">(${k.prefix}…)</span></div>
+      <button class="btn danger small" onclick="delKey('${k.id}')">Fjern</button>
+    </div>
+  `).join("") || `<div class="muted small">Ingen API-nøgler oprettet endnu.</div>`;
+
+  document.getElementById("users-list").innerHTML = users.map((u) => `
+    <div class="list-item">
+      <div><strong>${u.display_name || u.username}</strong> <span class="pill">${u.role}</span> ${u.rfid_tag ? `<span class="muted small">RFID: ${u.rfid_tag}</span>` : ""}</div>
+      ${u.id !== currentUser.id ? `<button class="btn danger small" onclick="delUser('${u.id}')">Slet</button>` : `<span class="muted small">Dig</span>`}
+    </div>
+  `).join("");
+}
+
+window.delKey = async (id) => { await api(`/api/api-keys/${id}`, { method: "DELETE" }); loadSettings(); };
+window.delUser = async (id) => { await api(`/api/users/${id}`, { method: "DELETE" }); loadSettings(); };
+window.delCircuit = async (id) => { await api(`/api/circuits/${id}`, { method: "DELETE" }); loadSettings(); };
+window.syncVehicle = async (id, wake = false) => {
+  const res = await api(`/api/vehicles/${id}/sync?wake=${wake ? "true" : "false"}`, { method: "POST" });
+  alert(res.ok ? `Synkroniseret! SoC: ${res.soc ?? "–"} %, Rækkevidde: ${res.range_km ?? "–"} km` : `Sync fejlede: ${res.error || "ukendt fejl"}`);
+  await refreshAll();
+};
+
+function setupForms() {
+  // Simulator sliders (only bound if present)
+  if (document.getElementById("sim-pv")) {
+    const sendSim = async () => {
+      const pv = Number(document.getElementById("sim-pv").value);
+      const house = Number(document.getElementById("sim-house").value);
+      const batt = Number(document.getElementById("sim-batt").value);
+      document.getElementById("sim-pv-val").textContent = `${pv} W`;
+      document.getElementById("sim-house-val").textContent = `${house} W`;
+      document.getElementById("sim-batt-val").textContent = `${batt} W`;
+      await api("/api/simulator", { method: "POST", body: JSON.stringify({ pv_w: pv, house_w: house, battery_w: batt }) });
+    };
+    ["sim-pv", "sim-house", "sim-batt"].forEach((id) => {
+      const el = document.getElementById(id);
+      if (el) el.oninput = sendSim;
+    });
+    let simPlugged = true;
+    const sp = document.getElementById("sim-plug-toggle");
+    if (sp) sp.onclick = async () => {
+      simPlugged = !simPlugged;
+      await api("/api/simulator", { method: "POST", body: JSON.stringify({ plugged: simPlugged }) });
+    };
+    const sg = document.getElementById("sim-guest-rfid");
+    if (sg) sg.onclick = async () => {
+      await api("/api/simulator", { method: "POST", body: JSON.stringify({ rfid_tag: "GUEST-001" }) });
+    };
+  }
+
+  document.getElementById("add-vehicle-form").onsubmit = async (e) => {
+    e.preventDefault();
+    await api("/api/vehicles", {
+      method: "POST",
+      body: JSON.stringify({
+        name: document.getElementById("v-name").value,
+        model_key: document.getElementById("v-model").value,
+        rfid_tag: document.getElementById("v-rfid").value || null,
+      }),
+    });
+    e.target.reset();
+    await refreshAll();
+  };
+
+  document.getElementById("add-charger-form").onsubmit = async (e) => {
+    e.preventDefault();
+    const driver = document.getElementById("c-driver").value;
+    const extra = document.getElementById("c-extra").value.trim();
+    const config = driver === "ocpp" ? { cp_id: extra || "charger1" }
+      : driver === "goe" ? { host: extra }
+      : driver === "ha_bridge" ? { switch_entity: extra } : {};
+    await api("/api/chargers", {
+      method: "POST",
+      body: JSON.stringify({
+        name: document.getElementById("c-name").value,
+        driver,
+        max_current: Number(document.getElementById("c-max-a").value || 16),
+        main_fuse_a: Number(document.getElementById("c-fuse-a").value || 25),
+        config,
+      }),
+    });
+    e.target.reset();
+    await refreshAll();
+  };
+
+  let slAllCompanies = [];
+  const escHtml = (v) => String(v ?? "").replace(/[&<>"']/g, (ch) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", "\"": "&quot;", "'": "&#39;" }[ch]));
+  const fmtOre = (kr) => kr == null ? "–" : `${(Number(kr) * 100).toFixed(2).replace(".", ",")} øre/kWh`;
+  const fmtKrMd = (kr) => kr == null ? "–" : `${Number(kr).toFixed(2).replace(".", ",")} kr/md`;
+
+  const renderSlPreview = (c) => {
+    const box = document.getElementById("sl-preview");
+    if (!box) return;
+    if (!c) {
+      box.innerHTML = `<div class="muted small">Hold musen over en strømudbyder til venstre for at se aftalens priser, abonnement og vilkår.</div>`;
+      return;
+    }
+    const typeLabel = c.product_type === "fixed" ? "Fastpris" : (c.product_type === "variable" ? "Variabel (Spot)" : (c.product_type || "El-aftale"));
+    const resLabel = c.resolution === "15m" ? "15 min" : (c.resolution === "1h" ? "1 time" : (c.resolution || ""));
+    const pricesHtml = (c.prices && c.prices.length)
+      ? c.prices.map((p) => `<li><span>${escHtml(p.name)}</span><strong>${p.variable ? "Spotpris (variabel)" : fmtOre(p.amount)}</strong></li>`).join("")
+      : (c.surcharge != null ? `<li><span>Tillæg til spotpris</span><strong>${fmtOre(c.surcharge)}</strong></li>` : "");
+    const feesHtml = (c.fees && c.fees.length)
+      ? c.fees.map((f) => `<li><span>${escHtml(f.name)}</span><strong>${fmtKrMd(f.amount)}</strong></li>`).join("")
+      : (c.subscription_monthly != null ? `<li><span>Abonnement</span><strong>${fmtKrMd(c.subscription_monthly)}</strong></li>` : "");
+    const terms = [
+      c.payment_conditions ? `Betaling: ${escHtml(c.payment_conditions)}` : "",
+      c.binding_period ? `Binding: ${escHtml(c.binding_period)}` : "Ingen binding oplyst",
+    ].filter(Boolean).join(" · ");
+
+    box.innerHTML = `
+      <div class="sl-preview-head">
+        <strong>${escHtml(c.name)}</strong>
+        <div class="sl-badges">
+          <span class="pill blue">${escHtml(typeLabel)}</span>
+          ${resLabel ? `<span class="pill">${escHtml(resLabel)}</span>` : ""}
+        </div>
+      </div>
+      <div class="sl-preview-kpis">
+        <div><span class="muted small">Tillæg / Fastpris</span><strong>${c.product_type === "fixed" && c.fixed_price ? fmtOre(c.fixed_price) : fmtOre(c.surcharge)}</strong></div>
+        <div><span class="muted small">Abonnement</span><strong>${fmtKrMd(c.subscription_monthly)}</strong></div>
+        <div><span class="muted small">Øvrige gebyrer</span><strong>${fmtKrMd(c.fees_monthly)}</strong></div>
+      </div>
+      ${pricesHtml ? `<div class="sl-preview-sec"><div class="muted small">Priskomponenter i aftalen (ekskl. moms):</div><ul>${pricesHtml}</ul></div>` : ""}
+      ${feesHtml ? `<div class="sl-preview-sec"><div class="muted small">Abonnement &amp; betalingsgebyrer:</div><ul>${feesHtml}</ul></div>` : ""}
+      <div class="muted small sl-preview-foot">
+        <span>${terms}</span>
+        ${c.link ? `<a href="${escHtml(c.link)}" target="_blank" rel="noopener">Åbn aftale ↗</a>` : ""}
+      </div>
+    `;
+  };
+
+  const updateSlSelectedBar = () => {
+    const bar = document.getElementById("sl-selected-bar");
+    if (!bar) return;
+    const name = window._slMeta?.company_name || window._slMeta?.company_id;
+    bar.innerHTML = name
+      ? `Valgt udbyder: <strong>${escHtml(name)}</strong> <span class="muted small">(klik &ldquo;Gem strømudbyder&rdquo; for at aktivere)</span>`
+      : `<span class="muted small">Ingen strømudbyder valgt endnu — klik på en aftale nedenfor.</span>`;
+  };
+
+  const renderSlCompanies = () => {
+    const f = (document.getElementById("sl-filter").value || "").trim().toLowerCase();
+    const listEl = document.getElementById("sl-company-list");
+    const list = slAllCompanies.filter((c) => !f || c.name.toLowerCase().includes(f));
+    if (!list.length) {
+      listEl.innerHTML = `<div class="muted small" style="padding:10px">Ingen aftaler matcher filteret.</div>`;
+      return;
+    }
+    listEl.innerHTML = list.map((c) => {
+      const active = window._slMeta?.company_id === c.id;
+      const tag = c.product_type === "fixed" ? "Fast" : "Spot";
+      const sur = c.surcharge != null ? fmtOre(c.surcharge) : "";
+      return `
+        <button type="button" class="sl-item ${active ? "active" : ""}" data-id="${escHtml(c.id)}">
+          <span class="sl-item-name">${escHtml(c.name)}</span>
+          <span class="sl-item-meta">${tag}${sur ? ` · ${sur}` : ""}</span>
+        </button>
+      `;
+    }).join("");
+
+    listEl.querySelectorAll(".sl-item").forEach((btn) => {
+      const comp = slAllCompanies.find((x) => x.id === btn.dataset.id);
+      btn.onmouseenter = () => renderSlPreview(comp);
+      btn.onfocus = () => renderSlPreview(comp);
+      btn.onclick = () => {
+        if (!comp) return;
+        window._slMeta = { ...(window._slMeta || {}), company_id: comp.id, company_name: comp.name };
+        renderSlCompanies();
+        renderSlPreview(comp);
+        updateSlSelectedBar();
+      };
+    });
+
+    const selectedComp = slAllCompanies.find((x) => x.id === window._slMeta?.company_id) || list[0];
+    if (selectedComp) renderSlPreview(selectedComp);
+    updateSlSelectedBar();
+  };
+
+  document.getElementById("sl-filter").oninput = renderSlCompanies;
+  document.getElementById("btn-sl-discover").onclick = async () => {
+    const postal = document.getElementById("sl-postal").value.trim();
+    const info = document.getElementById("sl-supplier-info");
+    info.textContent = "Slår postnummer op hos Strømligning...";
+    try {
+      const res = await api("/api/prices/stromligning/discover", {
+        method: "POST",
+        body: JSON.stringify({ postal_code: postal }),
+      });
+      slAllCompanies = res.companies || [];
+      const existing = slAllCompanies.find((x) => x.id === window._slMeta?.company_id) || slAllCompanies[0];
+      window._slMeta = {
+        lat: String(res.lat),
+        lon: String(res.lon),
+        supplier: res.supplier?.name || "",
+        company_id: existing?.id || "",
+        company_name: existing?.name || "",
+      };
+      document.getElementById("s-price-source").value = "stromligning";
+      if (res.supplier?.price_area) document.getElementById("s-area").value = res.supplier.price_area;
+      info.textContent = `✅ Fundet: ${res.city} (${res.postal}) · Netselskab: ${res.supplier?.name} (${res.supplier?.price_area}) · ${slAllCompanies.length} danske elprodukter klar!`;
+      document.getElementById("sl-company-wrap").classList.remove("hidden");
+      renderSlCompanies();
+    } catch (err) {
+      info.textContent = `❌ ${err.message}`;
+    }
+  };
+
+  document.getElementById("btn-sl-save").onclick = async () => {
+    const btn = document.getElementById("btn-sl-save");
+    const info = document.getElementById("sl-supplier-info");
+    if (!window._slMeta?.company_id) {
+      info.textContent = "⚠️ Vælg først en strømudbyder fra listen.";
+      return;
+    }
+    btn.disabled = true;
+    const origText = btn.textContent;
+    btn.textContent = "Gemmer...";
+    try {
+      await api("/api/settings", {
+        method: "PUT",
+        body: JSON.stringify({
+          price_source: "stromligning",
+          stromligning_postal: document.getElementById("sl-postal").value.trim(),
+          stromligning_lat: window._slMeta?.lat || "",
+          stromligning_lon: window._slMeta?.lon || "",
+          stromligning_supplier: window._slMeta?.supplier || "",
+          stromligning_company_id: window._slMeta.company_id,
+          stromligning_company_name: window._slMeta.company_name || "",
+          stromligning_forecasts: document.getElementById("sl-forecasts").checked ? "1" : "0",
+          price_area: document.getElementById("s-area").value,
+        }),
+      });
+      await refreshAll();
+      loadSettings();
+      info.textContent = `✅ Gemt! Aktiv udbyder: ${window._slMeta.company_name || window._slMeta.company_id} (${window._slMeta.supplier})`;
+    } catch (err) {
+      info.textContent = `❌ Kunne ikke gemme: ${err.message}`;
+    } finally {
+      btn.disabled = false;
+      btn.textContent = origText;
+    }
+  };
+
+  document.getElementById("settings-form").onsubmit = async (e) => {
+    e.preventDefault();
+    const chosenId = window._slMeta?.company_id || "";
+    const chosenName = window._slMeta?.company_name || "";
+    await api("/api/settings", {
+      method: "PUT",
+      body: JSON.stringify({
+        price_source: document.getElementById("s-price-source").value,
+        stromligning_postal: document.getElementById("sl-postal").value.trim(),
+        stromligning_lat: window._slMeta?.lat || "",
+        stromligning_lon: window._slMeta?.lon || "",
+        stromligning_supplier: window._slMeta?.supplier || "",
+        stromligning_company_id: chosenId,
+        stromligning_company_name: chosenName,
+        stromligning_forecasts: document.getElementById("sl-forecasts").checked ? "1" : "0",
+        price_area: document.getElementById("s-area").value,
+        vat_rate: document.getElementById("s-vat").value,
+        tariff_dkk: document.getElementById("s-tariff").value,
+        ha_url: document.getElementById("s-ha-url").value,
+        ha_token: document.getElementById("s-ha-token").value,
+        phase_switch_enabled: document.getElementById("s-phase-switch").checked ? "1" : "0",
+        phase_switch_delay_s: document.getElementById("s-phase-delay").value || "180",
+        battery_grid_lock: document.getElementById("s-batt-lock").checked ? "1" : "0",
+        solar_cloud_buffer_s: document.getElementById("s-cloud-buf").value || "180",
+      }),
+    });
+    await refreshAll();
+    loadSettings();
+  };
+
+  document.getElementById("btn-test-ha").onclick = async () => {
+    const res = await api("/api/ha/test", { method: "POST" });
+    alert(res.connected ? `✅ ${res.message} (${res.url})` : `ℹ️ ${res.message}`);
+    await refreshAll();
+    loadSettings();
+  };
+
+  document.getElementById("btn-disconnect-ha").onclick = async () => {
+    await api("/api/settings", { method: "PUT", body: JSON.stringify({ ha_url: "", ha_token: " " }) });
+    await api("/api/ha/test", { method: "POST" });
+    await refreshAll();
+    loadSettings();
+  };
+
+  document.getElementById("add-circuit-form").onsubmit = async (e) => {
+    e.preventDefault();
+    await api("/api/circuits", {
+      method: "POST",
+      body: JSON.stringify({
+        name: document.getElementById("cir-name").value,
+        max_current_a: Number(document.getElementById("cir-amps").value || 25),
+      }),
+    });
+    e.target.reset();
+    loadSettings();
+  };
+
+  document.getElementById("apikey-form").onsubmit = async (e) => {
+    e.preventDefault();
+    const res = await api("/api/api-keys", {
+      method: "POST",
+      body: JSON.stringify({ name: document.getElementById("k-name").value, role: "admin" }),
+    });
+    const box = document.getElementById("new-key-box");
+    box.textContent = `Ny API-nøgle (vises kun én gang): ${res.api_key}`;
+    box.classList.remove("hidden");
+    e.target.reset();
+    loadSettings();
+  };
+
+  document.getElementById("add-user-form").onsubmit = async (e) => {
+    e.preventDefault();
+    await api("/api/users", {
+      method: "POST",
+      body: JSON.stringify({
+        username: document.getElementById("u-user").value,
+        password: document.getElementById("u-pass").value,
+        role: document.getElementById("u-role").value,
+        rfid_tag: document.getElementById("u-rfid").value || null,
+      }),
+    });
+    e.target.reset();
+    loadSettings();
+  };
+
+  setupCatalogUI();
+}
+
+/* --- v0.2.0 Catalog & Public API Login Wizard --- */
+let activeCatTab = "ev";
+let cachedVehicleApis = [];
+
+function setupCatalogUI() {
+  const tabs = document.getElementById("cat-subtabs");
+  if (!tabs) return;
+  tabs.querySelectorAll("button").forEach((btn) => {
+    btn.onclick = () => {
+      activeCatTab = btn.dataset.cat;
+      tabs.querySelectorAll("button").forEach((b) => {
+        b.classList.toggle("primary", b === btn);
+        b.classList.toggle("ghost", b !== btn);
+      });
+      document.getElementById("cat-wizard").classList.add("hidden");
+      loadCatalogResults();
+    };
+  });
+  let searchTimer = null;
+  document.getElementById("cat-search").oninput = () => {
+    clearTimeout(searchTimer);
+    searchTimer = setTimeout(loadCatalogResults, 180);
+  };
+  document.getElementById("cat-native-only").onchange = loadCatalogResults;
+
+  // Hook into top tab switch to lazy-load catalog stats
+  document.querySelectorAll("#nav-tabs .tab").forEach((t) => {
+    t.addEventListener("click", () => {
+      if (t.dataset.tab === "catalog") loadCatalogTab();
+    });
+  });
+}
+
+async function loadCatalogTab() {
+  try {
+    const sum = await api("/api/catalog/summary");
+    document.getElementById("cat-stats").textContent =
+      `${sum.ev_models_count} elbilmodeller · ${sum.vehicle_api_templates_count} bil-API'er · ${sum.charger_products_count} ladebokse (${sum.charger_templates_count} templates) · ${sum.meter_products_count} solceller/målere (${sum.meter_templates_count} templates)`;
+    if (!cachedVehicleApis.length) {
+      cachedVehicleApis = await api("/api/catalog/vehicle-apis");
+    }
+    await loadCatalogResults();
+  } catch (err) {
+    console.error("Catalog load failed", err);
+  }
+}
+
+async function loadCatalogResults() {
+  const q = encodeURIComponent(document.getElementById("cat-search").value.trim());
+  const nativeOnly = document.getElementById("cat-native-only").checked;
+  const grid = document.getElementById("cat-results");
+  grid.innerHTML = `<div class="muted small">Søger...</div>`;
+
+  if (activeCatTab === "ev") {
+    const items = await api(`/api/catalog/ev-models?q=${q}`);
+    grid.innerHTML = items.slice(0, 80).map((m) => `
+      <div class="cat-item">
+        <div>
+          <div class="cat-title">${m.brand} ${m.model}</div>
+          <div class="cat-meta mt-sm">
+            <span class="${m.chemistry === "LFP" ? "badge-lfp" : "badge-nmc"}">${m.chemistry}</span>
+            <span>${m.battery_kwh} kWh</span>
+            <span>${m.wltp_km} km WLTP</span>
+            <span>${m.ac_kw} kW (${m.ac_phases}P)</span>
+          </div>
+        </div>
+        <button class="btn small primary" onclick='openEvWizard(${JSON.stringify(m).replace(/'/g, "&#39;")})'>Tilføj & API-login</button>
+      </div>
+    `).join("") || `<div class="muted">Ingen elbiler matchede søgningen.</div>`;
+  } else if (activeCatTab === "charger") {
+    const items = await api(`/api/catalog/chargers?q=${q}&native_only=${nativeOnly}`);
+    grid.innerHTML = items.slice(0, 80).map((c) => {
+      const badge = c.support_tier === "native" ? `<span class="badge-native">Indbygget (${c.driver})</span>`
+        : c.support_tier === "modbus" ? `<span class="badge-modbus">Modbus TCP</span>`
+        : `<span class="badge-tpl">evcc-template</span>`;
+      const models = (c.products || []).slice(0, 3).map((p) => `${p.brand} ${p.model}`.trim()).join(", ");
+      const caps = (c.capabilities || []).join(" · ");
+      return `
+        <div class="cat-item">
+          <div>
+            <div class="cat-title">${(c.brands || [c.template]).slice(0, 2).join(" / ")} <span class="muted small">(${c.template})</span></div>
+            <div class="cat-meta mt-sm">${badge} ${caps ? `<span>${caps}</span>` : ""}</div>
+            <div class="muted small mt-sm">${models}</div>
+          </div>
+          <button class="btn small primary" onclick='openDeviceWizard("charger", ${JSON.stringify(c).replace(/'/g, "&#39;")})'>Tilslut lader</button>
+        </div>`;
+    }).join("") || `<div class="muted">Ingen ladebokse matchede søgningen.</div>`;
+  } else {
+    const items = await api(`/api/catalog/meters?q=${q}&native_only=${nativeOnly}`);
+    grid.innerHTML = items.slice(0, 80).map((m) => {
+      const badge = m.support_tier === "native" ? `<span class="badge-native">Indbygget (${m.driver})</span>`
+        : m.support_tier === "modbus" ? `<span class="badge-modbus">Modbus TCP</span>`
+        : `<span class="badge-tpl">evcc-template</span>`;
+      const models = (m.products || []).slice(0, 3).map((p) => `${p.brand} ${p.model}`.trim()).join(", ");
+      const usages = (m.usages || []).join(" · ");
+      return `
+        <div class="cat-item">
+          <div>
+            <div class="cat-title">${(m.brands || [m.template]).slice(0, 2).join(" / ")} <span class="muted small">(${m.template})</span></div>
+            <div class="cat-meta mt-sm">${badge} ${usages ? `<span>${usages}</span>` : ""}</div>
+            <div class="muted small mt-sm">${models}</div>
+          </div>
+          <button class="btn small primary" onclick='openDeviceWizard("meter", ${JSON.stringify(m).replace(/'/g, "&#39;")})'>Tilslut solcelle / måler</button>
+        </div>`;
+    }).join("") || `<div class="muted">Ingen invertere/elmålere matchede søgningen.</div>`;
+  }
+}
+
+window.openEvWizard = (model) => {
+  const box = document.getElementById("cat-wizard");
+  const apiTpl = cachedVehicleApis.find((a) => a.template === model.api_template) || { driver: "manual", params: [], notes: "" };
+  const fieldsHtml = (apiTpl.params || []).slice(0, 8).map((p) => `
+    <label>${p.label}${p.required ? " *" : ""}
+      <input data-param="${p.name}" type="${p.secret ? "password" : "text"}" value="${p.default ?? ""}" placeholder="${p.example || ""}" />
+    </label>
+  `).join("");
+  const isTesla = apiTpl.driver === "tesla_fleet";
+  box.innerHTML = `
+    <div class="card-head">
+      <h3>🚗 Tilføj ${model.brand} ${model.model} (${model.battery_kwh} kWh · ${model.chemistry})</h3>
+      <button class="btn ghost small" onclick="document.getElementById('cat-wizard').classList.add('hidden')">Luk</button>
+    </div>
+    ${apiTpl.notes ? `<div class="wizard-note">${apiTpl.notes}</div>` : ""}
+    <form id="wiz-ev-form">
+      <div class="wizard-grid">
+        <label>Bilnavn<input id="wiz-name" value="${model.brand} ${model.model}" required /></label>
+        <label>API-forbindelse
+          <select id="wiz-driver">
+            ${isTesla ? `
+              <option value="tesla_owner" selected>Tesla Gratis (som Tesla Custom Integration — kun data, ingen Fleet API)</option>
+              <option value="tesla_fleet">Tesla Fleet API — Kun status (developer.tesla.com)</option>
+            ` : `
+              <option value="${apiTpl.driver}" selected>${apiTpl.driver} (${model.api_template || "standard"})</option>
+            `}
+            ${window.haConnected ? `<option value="ha_bridge">Home Assistant Bridge (brug HA-sensorer)</option>` : ""}
+            <option value="manual">Manuel (uden bil-API)</option>
+          </select>
+        </label>
+        <label>Stelnummer (VIN)<input id="wiz-vin" placeholder="Valgfri / påkrævet til bil-API" /></label>
+        <label>RFID-brik<input id="wiz-rfid" placeholder="Valgfri" /></label>
+        ${fieldsHtml}
+      </div>
+      <div class="form-row mt-sm">
+        ${isTesla ? `<button type="button" class="btn ghost" id="btn-tesla-discover">🔍 Find mine Tesla-biler (VIN)</button>` : ""}
+        <button type="submit" class="btn primary">🔒 Gem bil & krypter login</button>
+      </div>
+      <div id="wiz-discover-out" class="discover-list"></div>
+    </form>
+  `;
+  box.classList.remove("hidden");
+  box.scrollIntoView({ behavior: "smooth", block: "nearest" });
+
+  if (isTesla) {
+    document.getElementById("btn-tesla-discover").onclick = async () => {
+      const cfg = { driver: document.getElementById("wiz-driver").value };
+      box.querySelectorAll("[data-param]").forEach((el) => { if (el.value) cfg[el.dataset.param] = el.value; });
+      try {
+        const res = await api("/api/discover/tesla", { method: "POST", body: JSON.stringify(cfg) });
+        document.getElementById("wiz-discover-out").innerHTML = (res.vehicles || []).map((v) =>
+          `<button type="button" class="btn small" onclick="document.getElementById('wiz-vin').value='${v.vin}';document.getElementById('wiz-name').value='${v.name}'">${v.name} (${v.vin})</button>`
+        ).join("") || `<span class="muted small">Ingen biler fundet på kontoen.</span>`;
+      } catch (err) {
+        alert(err.message);
+      }
+    };
+  }
+
+  document.getElementById("wiz-ev-form").onsubmit = async (e) => {
+    e.preventDefault();
+    const apiConfig = {};
+    box.querySelectorAll("[data-param]").forEach((el) => { if (el.value) apiConfig[el.dataset.param] = el.value; });
+    await api("/api/vehicles", {
+      method: "POST",
+      body: JSON.stringify({
+        name: document.getElementById("wiz-name").value,
+        model_key: model.id,
+        capacity_kwh: model.battery_kwh,
+        chemistry: model.chemistry.toLowerCase(),
+        api_driver: document.getElementById("wiz-driver").value,
+        api_template: model.api_template || "",
+        api_config: apiConfig,
+        vin: document.getElementById("wiz-vin").value.trim(),
+        rfid_tag: document.getElementById("wiz-rfid").value.trim() || null,
+      }),
+    });
+    box.classList.add("hidden");
+    await refreshAll();
+    alert("Bil tilføjet! Loginoplysninger er gemt krypteret.");
+  };
+};
+
+window.openDeviceWizard = (kind, tpl) => {
+  const box = document.getElementById("cat-wizard");
+  const title = (tpl.brands || [tpl.template]).slice(0, 2).join(" / ");
+  const fieldsHtml = (tpl.params || []).slice(0, 10).map((p) => `
+    <label>${p.label}${p.required ? " *" : ""}
+      <input data-param="${p.name}" type="${p.secret ? "password" : (p.type === "number" ? "number" : "text")}" value="${p.default ?? ""}" placeholder="${p.example || ""}" />
+    </label>
+  `).join("");
+  const canDiscover = kind === "charger" && (tpl.driver === "zaptec" || tpl.driver === "easee");
+  const supports1p3p = (tpl.capabilities || []).includes("1p3p");
+  box.innerHTML = `
+    <div class="card-head">
+      <h3>${kind === "charger" ? "⚡" : "☀️"} Konfigurér ${title} (${tpl.template})</h3>
+      <button class="btn ghost small" onclick="document.getElementById('cat-wizard').classList.add('hidden')">Luk</button>
+    </div>
+    ${tpl.notes ? `<div class="wizard-note">${tpl.notes}</div>` : ""}
+    <form id="wiz-dev-form">
+      <div class="wizard-grid">
+        <label>Navn<input id="wiz-dname" value="${title}" required /></label>
+        ${kind === "charger" ? `
+          <label>Maks strøm (A)<input id="wiz-maxa" type="number" value="16" min="6" max="32" /></label>
+          <label>Hovedsikring (A)<input id="wiz-fusea" type="number" value="25" min="10" max="63" /></label>
+          <label class="inline-check"><input type="checkbox" id="wiz-1p3p" ${supports1p3p ? "checked" : ""} /> Understøtter 1P↔3P faseskift</label>
+        ` : `
+          <label class="inline-check"><input type="checkbox" id="wiz-battlock" checked /> Lås husbatteri ved netladning</label>
+          <label>Skybuffer (s)<input id="wiz-cloud" type="number" value="180" min="0" max="600" /></label>
+        `}
+        ${fieldsHtml}
+      </div>
+      <div class="form-row mt-sm">
+        ${canDiscover ? `<button type="button" class="btn ghost" id="btn-dev-discover">🔍 Log ind & find mine ladere</button>` : ""}
+        <button type="button" class="btn ghost" id="btn-dev-test">🔌 Test forbindelse</button>
+        <button type="submit" class="btn primary">🔒 Gem & krypter login</button>
+      </div>
+      <div id="wiz-discover-out" class="discover-list"></div>
+    </form>
+  `;
+  box.classList.remove("hidden");
+  box.scrollIntoView({ behavior: "smooth", block: "nearest" });
+
+  document.getElementById("btn-dev-test").onclick = async () => {
+    const cfg = {};
+    box.querySelectorAll("[data-param]").forEach((el) => { if (el.value) cfg[el.dataset.param] = el.value; });
+    try {
+      const res = await api("/api/test/device", { method: "POST", body: JSON.stringify({ driver: tpl.driver, config: cfg }) });
+      alert(`✅ ${res.summary}`);
+    } catch (err) {
+      alert(`❌ ${err.message}`);
+    }
+  };
+
+  if (canDiscover) {
+    document.getElementById("btn-dev-discover").onclick = async () => {
+      const cfg = { driver: tpl.driver };
+      box.querySelectorAll("[data-param]").forEach((el) => { if (el.value) cfg[el.dataset.param] = el.value; });
+      try {
+        const res = await api("/api/discover/chargers", { method: "POST", body: JSON.stringify(cfg) });
+        document.getElementById("wiz-discover-out").innerHTML = (res.chargers || []).map((c) =>
+          `<button type="button" class="btn small" onclick="const el=document.querySelector('[data-param=id],[data-param=charger]');if(el)el.value='${c.id}';document.getElementById('wiz-dname').value='${c.name}'">${c.name} (${c.serial || c.id})</button>`
+        ).join("") || `<span class="muted small">Ingen ladere fundet på kontoen.</span>`;
+      } catch (err) {
+        alert(err.message);
+      }
+    };
+  }
+
+  document.getElementById("wiz-dev-form").onsubmit = async (e) => {
+    e.preventDefault();
+    const cfg = {};
+    box.querySelectorAll("[data-param]").forEach((el) => { if (el.value) cfg[el.dataset.param] = el.value; });
+    if (kind === "charger") {
+      await api("/api/chargers", {
+        method: "POST",
+        body: JSON.stringify({
+          name: document.getElementById("wiz-dname").value,
+          driver: tpl.driver,
+          template_id: tpl.template,
+          max_current: Number(document.getElementById("wiz-maxa").value || 16),
+          main_fuse_a: Number(document.getElementById("wiz-fusea").value || 25),
+          supports_phase_switch: document.getElementById("wiz-1p3p").checked,
+          config: cfg,
+        }),
+      });
+    } else {
+      await api("/api/solar", {
+        method: "POST",
+        body: JSON.stringify({
+          name: document.getElementById("wiz-dname").value,
+          driver: tpl.driver,
+          template_id: tpl.template,
+          battery_grid_lock: document.getElementById("wiz-battlock").checked,
+          cloud_buffer_s: Number(document.getElementById("wiz-cloud").value || 180),
+          config: cfg,
+        }),
+      });
+    }
+    box.classList.add("hidden");
+    await refreshAll();
+    alert("Enhed gemt og tilsluttet! Loginoplysninger er gemt krypteret.");
+  };
+};
+
+// Settings sub-tabs switcher (full-width clean sections)
+const WP_DAYS = ["Mandag", "Tirsdag", "Onsdag", "Torsdag", "Fredag", "Lørdag", "Søndag"];
+
+window.openWeekScheduleTab = () => {
+  document.querySelector('#nav-tabs .tab[data-tab="settings"]')?.click();
+  document.querySelector('#settings-subnav .subtab[data-sub="schedule"]')?.click();
+};
+
+function loadWeekPlanEditor() {
+  const sel = document.getElementById("wp-vehicle");
+  const grid = document.getElementById("wp-days-grid");
+  if (!sel || !grid || !state) return;
+  const vehs = Object.values(state.vehicles || {});
+  if (!vehs.length) {
+    grid.innerHTML = `<div class="muted small">Tilføj en bil først.</div>`;
+    return;
+  }
+  const curId = sel.value && state.vehicles[sel.value] ? sel.value : vehs[0].id;
+  sel.innerHTML = vehs.map((v) => `<option value="${v.id}" ${v.id === curId ? "selected" : ""}>${v.name}</option>`).join("");
+  const v = state.vehicles[curId];
+  document.getElementById("wp-enabled").checked = !!v.week_plan_enabled;
+  const wp = (v.week_plan && typeof v.week_plan === "object") ? v.week_plan : {};
+  grid.innerHTML = WP_DAYS.map((dayName, idx) => {
+    const d = wp[String(idx)] || { enabled: idx < 5, ready_by: idx < 5 ? "07:00" : "09:00", target_soc: 80 };
+    const on = !!d.enabled;
+    return `
+      <div class="week-card ${on ? "is-on" : "is-off"}" data-day="${idx}">
+        <div class="week-card-head">
+          <span>${dayName}</span>
+          <label class="inline-check"><input type="checkbox" class="wp-day-on" ${on ? "checked" : ""} onchange="this.closest('.week-card').className='week-card '+(this.checked?'is-on':'is-off')" /> Aktiv</label>
+        </div>
+        <label class="small muted">Klar senest
+          <input type="time" class="wp-day-time" value="${d.ready_by || "07:00"}" />
+        </label>
+        <label class="small muted">Mål-SoC (%)
+          <input type="number" class="wp-day-soc" min="30" max="100" step="5" value="${Math.round(Number(d.target_soc || 80))}" />
+        </label>
+      </div>
+    `;
+  }).join("");
+  const st = document.getElementById("wp-status");
+  if (st) st.textContent = v.active_schedule_label ? `Næste planlagte afgang fra ugeskemaet: ${v.active_schedule_label}` : "Ugeskema er inaktivt (bruger standard Klar senest).";
+
+  // Also populate Commute Advisor fields for the selected vehicle
+  const cm = (v.commute_config && typeof v.commute_config === "object") ? v.commute_config : {};
+  const cmEn = document.getElementById("cm-enabled");
+  if (cmEn) cmEn.checked = !!cm.enabled;
+  if (document.getElementById("cm-home")) document.getElementById("cm-home").value = cm.home_address || "";
+  if (document.getElementById("cm-dest")) document.getElementById("cm-dest").value = cm.dest_address || "";
+  if (document.getElementById("cm-km")) document.getElementById("cm-km").value = cm.round_trip_km || "";
+  if (document.getElementById("cm-whkm")) document.getElementById("cm-whkm").value = cm.wh_per_km || 175;
+  if (document.getElementById("cm-comfort")) document.getElementById("cm-comfort").value = cm.comfort_soc || 35;
+  if (document.getElementById("cm-preheat")) document.getElementById("cm-preheat").checked = cm.preheat_enabled !== false;
+  const activeDays = new Set((cm.days || [0, 1, 2, 3, 4]).map(Number));
+  document.querySelectorAll("#cm-days-pills button").forEach((b) => {
+    b.classList.toggle("active", activeDays.has(Number(b.dataset.day)));
+  });
+  const ri = document.getElementById("cm-route-info");
+  if (ri) ri.textContent = cm.dest_label ? `Gemt rute: ${cm.dest_label} (${cm.round_trip_km} km tur/retur)` : "";
+}
+
+document.querySelectorAll("#cm-days-pills button").forEach((b) => {
+  b.onclick = () => b.classList.toggle("active");
+});
+
+function bindPlaceAutocomplete(inputId, boxId, autoRoute = false) {
+  const inp = document.getElementById(inputId);
+  const box = document.getElementById(boxId);
+  if (!inp || !box) return;
+  let tmr = null;
+  inp.addEventListener("input", () => {
+    clearTimeout(tmr);
+    const q = inp.value.trim();
+    if (q.length < 3) { box.classList.add("hidden"); return; }
+    tmr = setTimeout(async () => {
+      try {
+        const items = await api(`/api/commute/suggest?q=${encodeURIComponent(q)}`);
+        if (!items || !items.length) { box.classList.add("hidden"); return; }
+        box.innerHTML = items.map((it) => `
+          <div class="place-opt" data-label="${it.label.replace(/"/g, "&quot;")}">
+            <strong>📍 ${it.name}</strong>
+            <span>${it.subtitle || it.label}</span>
+          </div>
+        `).join("");
+        box.classList.remove("hidden");
+        box.querySelectorAll(".place-opt").forEach((opt) => {
+          opt.onclick = () => {
+            inp.value = opt.dataset.label;
+            box.classList.add("hidden");
+            if (autoRoute) document.getElementById("btn-cm-route")?.click();
+          };
+        });
+      } catch {
+        box.classList.add("hidden");
+      }
+    }, 280);
+  });
+  document.addEventListener("click", (ev) => {
+    if (!inp.contains(ev.target) && !box.contains(ev.target)) box.classList.add("hidden");
+  });
+}
+bindPlaceAutocomplete("cm-home", "cm-home-suggest", false);
+bindPlaceAutocomplete("cm-dest", "cm-dest-suggest", true);
+
+document.getElementById("btn-cm-route")?.addEventListener("click", async () => {
+  const info = document.getElementById("cm-route-info");
+  const home = document.getElementById("cm-home").value.trim();
+  const dest = document.getElementById("cm-dest").value.trim();
+  if (!dest) { alert("Indtast en destinationsadresse (fx arbejde eller by)."); return; }
+  info.textContent = "Beregner kørerute via OpenStreetMap / OSRM...";
+  try {
+    const res = await api("/api/commute/route", {
+      method: "POST",
+      body: JSON.stringify({ home_address: home, dest_address: dest }),
+    });
+    document.getElementById("cm-km").value = res.round_trip_km;
+    document.getElementById("cm-enabled").checked = true;
+    window._lastRouteRes = res;
+    info.textContent = `✅ Rute fundet: ${res.one_way_km} km hver vej (${res.round_trip_km} km tur/retur${res.duration_min ? ` · ~${res.duration_min} min` : ""}) → ${res.dest_label}`;
+  } catch (err) {
+    info.textContent = `❌ ${err.message}`;
+  }
+});
+
+document.getElementById("btn-cm-save")?.addEventListener("click", async () => {
+  const vid = document.getElementById("wp-vehicle")?.value;
+  if (!vid) return;
+  const days = [];
+  document.querySelectorAll("#cm-days-pills button.active").forEach((b) => days.push(Number(b.dataset.day)));
+  const km = Number(document.getElementById("cm-km").value || 0);
+  const existingCm = state?.vehicles?.[vid]?.commute_config || {};
+  const r = window._lastRouteRes || {};
+  const cmCfg = {
+    ...existingCm,
+    enabled: document.getElementById("cm-enabled").checked,
+    home_address: document.getElementById("cm-home").value.trim(),
+    dest_address: document.getElementById("cm-dest").value.trim(),
+    home_label: r.home_label || existingCm.home_label || "Hjem",
+    dest_label: r.dest_label || existingCm.dest_label || document.getElementById("cm-dest").value.trim(),
+    home_lat: r.home_lat ?? existingCm.home_lat ?? null,
+    home_lon: r.home_lon ?? existingCm.home_lon ?? null,
+    dest_lat: r.dest_lat ?? existingCm.dest_lat ?? null,
+    dest_lon: r.dest_lon ?? existingCm.dest_lon ?? null,
+    route_coords: r.route_coords || existingCm.route_coords || [],
+    duration_min: r.duration_min ?? existingCm.duration_min ?? null,
+    round_trip_km: km,
+    wh_per_km: Number(document.getElementById("cm-whkm").value || 175),
+    comfort_soc: Number(document.getElementById("cm-comfort")?.value || 35),
+    preheat_enabled: document.getElementById("cm-preheat") ? document.getElementById("cm-preheat").checked : true,
+    days,
+  };
+  _commuteMapKey = ""; // force map re-fit on next render
+  await api(`/api/vehicles/${vid}`, {
+    method: "PATCH",
+    body: JSON.stringify({ commute_config: cmCfg }),
+  });
+  await refreshAll();
+  const st = document.getElementById("cm-status");
+  if (st) st.textContent = "✅ Pendling gemt! Se din 7-dages lade-rådgiver på Overblik.";
+});
+
+document.getElementById("wp-vehicle")?.addEventListener("change", loadWeekPlanEditor);
+document.getElementById("btn-wp-copy-weekdays")?.addEventListener("click", () => {
+  const mon = document.querySelector('#wp-days-grid .week-card[data-day="0"]');
+  if (!mon) return;
+  const on = mon.querySelector(".wp-day-on").checked;
+  const tm = mon.querySelector(".wp-day-time").value;
+  const soc = mon.querySelector(".wp-day-soc").value;
+  for (let i = 1; i <= 4; i++) {
+    const card = document.querySelector(`#wp-days-grid .week-card[data-day="${i}"]`);
+    if (!card) continue;
+    card.querySelector(".wp-day-on").checked = on;
+    card.querySelector(".wp-day-time").value = tm;
+    card.querySelector(".wp-day-soc").value = soc;
+    card.className = "week-card " + (on ? "is-on" : "is-off");
+  }
+});
+document.getElementById("btn-wp-save")?.addEventListener("click", async () => {
+  const vid = document.getElementById("wp-vehicle")?.value;
+  if (!vid) return;
+  const enabled = document.getElementById("wp-enabled").checked;
+  const plan = {};
+  document.querySelectorAll("#wp-days-grid .week-card").forEach((card) => {
+    plan[card.dataset.day] = {
+      enabled: card.querySelector(".wp-day-on").checked,
+      ready_by: card.querySelector(".wp-day-time").value || "07:00",
+      target_soc: Number(card.querySelector(".wp-day-soc").value || 80),
+    };
+  });
+  await api(`/api/vehicles/${vid}`, {
+    method: "PATCH",
+    body: JSON.stringify({ week_plan_enabled: enabled, week_plan: plan }),
+  });
+  await refreshAll();
+  loadWeekPlanEditor();
+  const st = document.getElementById("wp-status");
+  if (st) st.textContent = "✅ Ugeskema gemt og aktivt i ladeplanen!";
+});
+
+document.querySelectorAll("#settings-subnav .subtab").forEach((btn) => {
+  btn.onclick = () => {
+    const sub = btn.dataset.sub;
+    document.querySelectorAll("#settings-subnav .subtab").forEach((b) => b.classList.toggle("active", b === btn));
+    document.querySelectorAll("#tab-settings .settings-pane").forEach((p) => p.classList.toggle("hidden", p.dataset.pane !== sub));
+    if (sub === "schedule") loadWeekPlanEditor();
+  };
+});
+
+window.addEventListener("resize", () => {
+  if (pricesData) renderPriceChart();
+});
+
+init();

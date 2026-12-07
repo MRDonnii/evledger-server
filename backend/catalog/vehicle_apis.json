@@ -1,0 +1,3308 @@
+[
+ {
+  "template": "aiways",
+  "brands": [
+   "Aiways"
+  ],
+  "products": [
+   {
+    "brand": "Aiways",
+    "model": ""
+   }
+  ],
+  "driver": "generic_oauth",
+  "support_tier": "template",
+  "capabilities": [],
+  "usages": [],
+  "auth_type": "local",
+  "params": [
+   {
+    "name": "vin",
+    "label": "Stelnummer (VIN)",
+    "type": "string",
+    "required": false,
+    "secret": false
+   }
+  ],
+  "notes": "",
+  "source": "evcc-mit"
+ },
+ {
+  "template": "myalpine",
+  "brands": [
+   "Alpine"
+  ],
+  "products": [
+   {
+    "brand": "Alpine",
+    "model": ""
+   }
+  ],
+  "driver": "generic_oauth",
+  "support_tier": "template",
+  "capabilities": [],
+  "usages": [],
+  "auth_type": "local",
+  "params": [
+   {
+    "name": "vin",
+    "label": "Stelnummer (VIN)",
+    "type": "string",
+    "required": false,
+    "secret": false
+   }
+  ],
+  "notes": "",
+  "source": "evcc-mit"
+ },
+ {
+  "template": "audi",
+  "brands": [
+   "Audi"
+  ],
+  "products": [
+   {
+    "brand": "Audi",
+    "model": "EU Data Act"
+   }
+  ],
+  "driver": "vw_group",
+  "support_tier": "native",
+  "capabilities": [],
+  "usages": [],
+  "auth_type": "local",
+  "params": [
+   {
+    "name": "vin",
+    "label": "Stelnummer (VIN)",
+    "type": "string",
+    "required": false,
+    "secret": false
+   },
+   {
+    "name": "coarsecurrent",
+    "label": "coarsecurrent",
+    "type": "string",
+    "required": false,
+    "secret": false
+   },
+   {
+    "name": "welcomecharge",
+    "label": "welcomecharge",
+    "type": "string",
+    "required": false,
+    "secret": false
+   },
+   {
+    "name": "streaming",
+    "label": "streaming",
+    "type": "string",
+    "required": false,
+    "secret": false
+   }
+  ],
+  "notes": "Uses the vehicle data provided under the EU Data Act through the [VW group\nportal](https://eu-data-act.vwgroup-datahub.com). Log in with the credentials\nof the myAudi app.\n\nPrerequisite (one-time, in a browser): log in to the portal, confirm the\nconsent screen, link the vehicle and enable a continuous data request\n(every 15 minutes). Without this activation the portal returns no data.\nData is prov",
+  "source": "evcc-mit"
+ },
+ {
+  "template": "bmw",
+  "brands": [
+   "BMW"
+  ],
+  "products": [
+   {
+    "brand": "BMW",
+    "model": ""
+   }
+  ],
+  "driver": "bmw_mini",
+  "support_tier": "native",
+  "capabilities": [],
+  "usages": [],
+  "auth_type": "local",
+  "params": [
+   {
+    "name": "vin",
+    "label": "Stelnummer (VIN)",
+    "type": "string",
+    "required": false,
+    "secret": false
+   },
+   {
+    "name": "region",
+    "label": "Region",
+    "type": "choice",
+    "required": true,
+    "secret": false,
+    "default": "EU",
+    "choices": [
+     "EU",
+     "NA"
+    ]
+   },
+   {
+    "name": "hcaptcha",
+    "label": "Captcha Token",
+    "type": "string",
+    "required": true,
+    "secret": false
+   }
+  ],
+  "notes": "Requires `hcaptcha` token. This must be generated once at [bimmer-connected.readthedocs.io](https://bimmer-connected.readthedocs.io/en/latest/captcha/rest_of_world.html). The token is only valid for a short time. Please copy it into the configuration and start evcc as soon as possible after generation.",
+  "source": "evcc-mit"
+ },
+ {
+  "template": "cardata",
+  "brands": [
+   "BMW",
+   "Mini"
+  ],
+  "products": [
+   {
+    "brand": "BMW",
+    "model": "CarData"
+   },
+   {
+    "brand": "Mini",
+    "model": "CarData"
+   }
+  ],
+  "driver": "generic_oauth",
+  "support_tier": "template",
+  "capabilities": [],
+  "usages": [],
+  "auth_type": "oauth2",
+  "params": [
+   {
+    "name": "vin",
+    "label": "vin",
+    "type": "string",
+    "required": true,
+    "secret": false,
+    "example": "WBMW..."
+   },
+   {
+    "name": "clientid",
+    "label": "clientid",
+    "type": "string",
+    "required": false,
+    "secret": false
+   },
+   {
+    "name": "streaming",
+    "label": "streaming",
+    "type": "string",
+    "required": false,
+    "secret": false,
+    "help": "Enable if vehicle sends streaming updates during charging."
+   },
+   {
+    "name": "broker",
+    "label": "MQTT broker",
+    "type": "string",
+    "required": false,
+    "secret": false,
+    "example": "192.168.1.10:1883",
+    "help": "Read the streaming data from this local MQTT broker instead of BMW. Leave empty to connect to BMW directly."
+   },
+   {
+    "name": "user",
+    "label": "user",
+    "type": "string",
+    "required": false,
+    "secret": false,
+    "help": "MQTT broker username"
+   },
+   {
+    "name": "password",
+    "label": "password",
+    "type": "string",
+    "required": false,
+    "secret": true,
+    "help": "MQTT broker password"
+   },
+   {
+    "name": "topic",
+    "label": "Topic",
+    "type": "string",
+    "required": false,
+    "secret": false,
+    "default": "bmw/raw/+",
+    "help": "Topic on the MQTT broker carrying the unmodified CarData messages"
+   }
+  ],
+  "notes": "Requires CarData activation in BMW/Mini portal. The following data points need to be configured for streaming access (the availability of data points may vary depending on the vehicle model):\n\n```\nvehicle.body.chargingPort.status\nvehicle.cabin.infotainment.navigation.currentLocation.latitude\nvehicle.cabin.infotainment.navigation.currentLocation.longitude\nvehicle.cabin.hvac.preconditioning.status.c",
+  "source": "evcc-mit"
+ },
+ {
+  "template": "carwings",
+  "brands": [
+   "Nissan"
+  ],
+  "products": [
+   {
+    "brand": "Nissan",
+    "model": "Leaf (pre 2019)"
+   }
+  ],
+  "driver": "generic_oauth",
+  "support_tier": "template",
+  "capabilities": [],
+  "usages": [],
+  "auth_type": "local",
+  "params": [
+   {
+    "name": "vin",
+    "label": "Stelnummer (VIN)",
+    "type": "string",
+    "required": false,
+    "secret": false
+   }
+  ],
+  "notes": "",
+  "source": "evcc-mit"
+ },
+ {
+  "template": "citroen",
+  "brands": [
+   "Citroën"
+  ],
+  "products": [
+   {
+    "brand": "Citroën",
+    "model": ""
+   }
+  ],
+  "driver": "generic_oauth",
+  "support_tier": "template",
+  "capabilities": [],
+  "usages": [],
+  "auth_type": "oauth2",
+  "params": [
+   {
+    "name": "user",
+    "label": "user",
+    "type": "string",
+    "required": true,
+    "secret": false
+   },
+   {
+    "name": "password",
+    "label": "password",
+    "type": "string",
+    "required": false,
+    "secret": true
+   },
+   {
+    "name": "accessToken",
+    "label": "accessToken",
+    "type": "string",
+    "required": true,
+    "secret": true
+   },
+   {
+    "name": "refreshToken",
+    "label": "refreshToken",
+    "type": "string",
+    "required": true,
+    "secret": true
+   },
+   {
+    "name": "vin",
+    "label": "vin",
+    "type": "string",
+    "required": false,
+    "secret": false,
+    "example": "V..."
+   }
+  ],
+  "notes": "Requires `access` and `refresh` tokens. These can be generated with command `evcc token [name]`.",
+  "source": "evcc-mit"
+ },
+ {
+  "template": "connected-cars",
+  "brands": [],
+  "products": [
+   {
+    "brand": "",
+    "model": "Connected Cars (Volkswagen Australia)"
+   }
+  ],
+  "driver": "generic_oauth",
+  "support_tier": "template",
+  "capabilities": [],
+  "usages": [],
+  "auth_type": "local",
+  "params": [
+   {
+    "name": "deviceToken",
+    "label": "Device Token",
+    "type": "string",
+    "required": true,
+    "secret": true,
+    "help": "Obtained via Connected Cars device registration.  See https://github.com/brettch/evcc-connected-cars for scripts to perform device registration."
+   },
+   {
+    "name": "domain",
+    "label": "API Domain",
+    "type": "string",
+    "required": false,
+    "secret": false,
+    "default": "au1.connectedcars.io",
+    "help": "The API domain to use for Connected Cars. Each country typically has a unique domain. It can be found by logging into the Connected Cars GraphiQL tool (https://api.connectedcars.io/graphql/graphiql/), logging into the relevant country, and "
+   },
+   {
+    "name": "namespace",
+    "label": "Organization Namespace",
+    "type": "string",
+    "required": false,
+    "secret": false,
+    "default": "vwaustralia:app",
+    "help": "The namespace is used to identify the organization within Connected Cars. It can be found by logging into the Connected Cars GraphiQL tool (https://api.connectedcars.io/graphql/graphiql/), logging into the relevant country, and viewing the "
+   },
+   {
+    "name": "vin",
+    "label": "vin",
+    "type": "string",
+    "required": false,
+    "secret": false
+   }
+  ],
+  "notes": "",
+  "source": "evcc-mit"
+ },
+ {
+  "template": "dacia",
+  "brands": [
+   "Dacia"
+  ],
+  "products": [
+   {
+    "brand": "Dacia",
+    "model": ""
+   }
+  ],
+  "driver": "generic_oauth",
+  "support_tier": "template",
+  "capabilities": [],
+  "usages": [],
+  "auth_type": "local",
+  "params": [
+   {
+    "name": "vin",
+    "label": "Stelnummer (VIN)",
+    "type": "string",
+    "required": false,
+    "secret": false
+   }
+  ],
+  "notes": "",
+  "source": "evcc-mit"
+ },
+ {
+  "template": "ds",
+  "brands": [
+   "DS"
+  ],
+  "products": [
+   {
+    "brand": "DS",
+    "model": ""
+   }
+  ],
+  "driver": "generic_oauth",
+  "support_tier": "template",
+  "capabilities": [],
+  "usages": [],
+  "auth_type": "oauth2",
+  "params": [
+   {
+    "name": "user",
+    "label": "user",
+    "type": "string",
+    "required": true,
+    "secret": false
+   },
+   {
+    "name": "password",
+    "label": "password",
+    "type": "string",
+    "required": false,
+    "secret": true
+   },
+   {
+    "name": "accessToken",
+    "label": "accessToken",
+    "type": "string",
+    "required": true,
+    "secret": true
+   },
+   {
+    "name": "refreshToken",
+    "label": "refreshToken",
+    "type": "string",
+    "required": true,
+    "secret": true
+   },
+   {
+    "name": "vin",
+    "label": "vin",
+    "type": "string",
+    "required": false,
+    "secret": false,
+    "example": "V..."
+   }
+  ],
+  "notes": "Requires `access` and `refresh` tokens. These can be generated with command `evcc token [name]`.",
+  "source": "evcc-mit"
+ },
+ {
+  "template": "evnotify",
+  "brands": [],
+  "products": [
+   {
+    "brand": "",
+    "model": "evNotify"
+   }
+  ],
+  "driver": "generic_oauth",
+  "support_tier": "template",
+  "capabilities": [],
+  "usages": [],
+  "auth_type": "local",
+  "params": [
+   {
+    "name": "akey",
+    "label": "API Key",
+    "type": "string",
+    "required": true,
+    "secret": true
+   },
+   {
+    "name": "token",
+    "label": "token",
+    "type": "string",
+    "required": true,
+    "secret": true
+   },
+   {
+    "name": "apiversion",
+    "label": "API version",
+    "type": "choice",
+    "required": false,
+    "secret": false,
+    "default": "2",
+    "choices": [
+     "2",
+     "3"
+    ]
+   }
+  ],
+  "notes": "",
+  "source": "evcc-mit"
+ },
+ {
+  "template": "fiat",
+  "brands": [
+   "Fiat",
+   "Jeep"
+  ],
+  "products": [
+   {
+    "brand": "Fiat",
+    "model": ""
+   },
+   {
+    "brand": "Jeep",
+    "model": ""
+   }
+  ],
+  "driver": "generic_oauth",
+  "support_tier": "template",
+  "capabilities": [],
+  "usages": [],
+  "auth_type": "local",
+  "params": [
+   {
+    "name": "vin",
+    "label": "Stelnummer (VIN)",
+    "type": "string",
+    "required": false,
+    "secret": false
+   },
+   {
+    "name": "pin",
+    "label": "pin",
+    "type": "string",
+    "required": false,
+    "secret": true,
+    "help": "Required for evcc to wake up the vehicle for charging and to refresh the SoC while charging. When connected to TWC3, used to start/stop charging."
+   }
+  ],
+  "notes": "",
+  "source": "evcc-mit"
+ },
+ {
+  "template": "flobz",
+  "brands": [],
+  "products": [
+   {
+    "brand": "",
+    "model": "PSA Car Controller"
+   }
+  ],
+  "driver": "generic_oauth",
+  "support_tier": "template",
+  "capabilities": [],
+  "usages": [],
+  "auth_type": "local",
+  "params": [
+   {
+    "name": "url",
+    "label": "url",
+    "type": "string",
+    "required": true,
+    "secret": false,
+    "example": "http://192.0.2.2"
+   },
+   {
+    "name": "vin",
+    "label": "vin",
+    "type": "string",
+    "required": true,
+    "secret": false
+   },
+   {
+    "name": "host",
+    "label": "host",
+    "type": "string",
+    "required": false,
+    "secret": false
+   },
+   {
+    "name": "port",
+    "label": "port",
+    "type": "string",
+    "required": false,
+    "secret": false
+   },
+   {
+    "name": "wakeup_alt",
+    "label": "Alternative wakeup code",
+    "type": "bool",
+    "required": false,
+    "secret": false,
+    "default": false,
+    "help": "Can lead to increased discharge of the 12V battery."
+   }
+  ],
+  "notes": "Remote Control of PSA car [github.com/flobz/psa_car_controller](https://github.com/flobz/psa_car_controller)",
+  "source": "evcc-mit"
+ },
+ {
+  "template": "ford-connect-query",
+  "brands": [
+   "Ford"
+  ],
+  "products": [
+   {
+    "brand": "Ford",
+    "model": "FordConnect Query"
+   }
+  ],
+  "driver": "generic_oauth",
+  "support_tier": "template",
+  "capabilities": [],
+  "usages": [],
+  "auth_type": "oauth2",
+  "params": [
+   {
+    "name": "clientid",
+    "label": "FordConnect Query Client ID",
+    "type": "string",
+    "required": false,
+    "secret": false,
+    "help": "Setup at [developer.ford.com](https://developer.ford.com/developer-eu)"
+   },
+   {
+    "name": "clientsecret",
+    "label": "FordConnect Query Client Secret",
+    "type": "string",
+    "required": false,
+    "secret": true,
+    "help": "Setup at [developer.ford.com](https://developer.ford.com/developer-eu)"
+   },
+   {
+    "name": "redirecturi",
+    "label": "FordConnect Query Redirect URL",
+    "type": "string",
+    "required": false,
+    "secret": false,
+    "help": "Setup at [developer.ford.com](https://developer.ford.com/developer-eu)"
+   },
+   {
+    "name": "vin",
+    "label": "vin",
+    "type": "string",
+    "required": false,
+    "secret": false,
+    "example": "WF0FXX..."
+   }
+  ],
+  "notes": "",
+  "source": "evcc-mit"
+ },
+ {
+  "template": "ford-connect",
+  "brands": [
+   "Ford"
+  ],
+  "products": [
+   {
+    "brand": "Ford",
+    "model": "FordConnect (Legacy)"
+   }
+  ],
+  "driver": "generic_oauth",
+  "support_tier": "template",
+  "capabilities": [],
+  "usages": [],
+  "auth_type": "oauth2",
+  "params": [
+   {
+    "name": "clientid",
+    "label": "FordConnect API Client ID",
+    "type": "string",
+    "required": false,
+    "secret": false,
+    "help": "Setup at [developer.ford.com](https://developer.ford.com)"
+   },
+   {
+    "name": "clientsecret",
+    "label": "FordConnect API Client Secret",
+    "type": "string",
+    "required": false,
+    "secret": true,
+    "help": "Setup at [developer.ford.com](https://developer.ford.com)"
+   },
+   {
+    "name": "accessToken",
+    "label": "accessToken",
+    "type": "string",
+    "required": true,
+    "secret": true
+   },
+   {
+    "name": "refreshToken",
+    "label": "refreshToken",
+    "type": "string",
+    "required": true,
+    "secret": true
+   },
+   {
+    "name": "vin",
+    "label": "vin",
+    "type": "string",
+    "required": false,
+    "secret": false,
+    "example": "WF0FXX..."
+   }
+  ],
+  "notes": "",
+  "source": "evcc-mit"
+ },
+ {
+  "template": "genesis",
+  "brands": [
+   "Genesis"
+  ],
+  "products": [
+   {
+    "brand": "Genesis",
+    "model": "Bluelink"
+   }
+  ],
+  "driver": "generic_oauth",
+  "support_tier": "template",
+  "capabilities": [],
+  "usages": [],
+  "auth_type": "local",
+  "params": [
+   {
+    "name": "vin",
+    "label": "Stelnummer (VIN)",
+    "type": "string",
+    "required": false,
+    "secret": false
+   },
+   {
+    "name": "pin",
+    "label": "pin",
+    "type": "string",
+    "required": false,
+    "secret": true,
+    "help": "Bluelink PIN. Required to start and stop charging."
+   }
+  ],
+  "notes": "The password field accepts either your account's password or a `refresh_token` ([instructions](https://github.com/evcc-io/evcc/wiki/Hyundai-Kia:-Refresh-Token)).\n\nNote: since Kia/Hyundai/Genesis blocked the legacy login flow in August 2026, external tools can no longer generate a *new* `refresh_token` — only one obtained before that change still works. If you don't already have one, use your accou",
+  "source": "evcc-mit"
+ },
+ {
+  "template": "homeassistant",
+  "brands": [
+   "Home Assistant"
+  ],
+  "products": [
+   {
+    "brand": "Home Assistant",
+    "model": ""
+   }
+  ],
+  "driver": "ha_bridge",
+  "support_tier": "native",
+  "capabilities": [],
+  "usages": [],
+  "auth_type": "local",
+  "params": [
+   {
+    "name": "uri",
+    "label": "Home Assistant URI",
+    "type": "string",
+    "required": true,
+    "secret": false,
+    "example": "http://homeassistant.local:8123"
+   },
+   {
+    "name": "token",
+    "label": "token",
+    "type": "string",
+    "required": false,
+    "secret": true
+   },
+   {
+    "name": "home",
+    "label": "home",
+    "type": "string",
+    "required": false,
+    "secret": false
+   },
+   {
+    "name": "insecure",
+    "label": "insecure",
+    "type": "string",
+    "required": false,
+    "secret": false
+   },
+   {
+    "name": "soc",
+    "label": "State of charge [%]",
+    "type": "string",
+    "required": true,
+    "secret": false,
+    "example": "sensor.vehicle_soc",
+    "help": "Entity ID for the vehicle's battery state of charge in percent"
+   },
+   {
+    "name": "range",
+    "label": "Remaining range [km]",
+    "type": "string",
+    "required": false,
+    "secret": false,
+    "example": "sensor.vehicle_range",
+    "help": "Entity ID for the vehicle's remaining range in kilometers"
+   },
+   {
+    "name": "status",
+    "label": "Charging status",
+    "type": "string",
+    "required": false,
+    "secret": false,
+    "example": "sensor.vehicle_charging",
+    "help": "Entity ID for charging status (A=disconnected, B=connected, C=charging)"
+   },
+   {
+    "name": "statusA",
+    "label": "States for status A",
+    "type": "string",
+    "required": false,
+    "secret": false,
+    "example": "not_plugged, disconnected",
+    "help": "Comma-separated list of additional states meaning disconnected, see [docs.evcc.io](https://docs.evcc.io/en/smarthome/home-assistant#charge-status)"
+   },
+   {
+    "name": "statusB",
+    "label": "States for status B",
+    "type": "string",
+    "required": false,
+    "secret": false,
+    "example": "charging_stopped, charging_completed",
+    "help": "Comma-separated list of additional states meaning connected, see [docs.evcc.io](https://docs.evcc.io/en/smarthome/home-assistant#charge-status)"
+   },
+   {
+    "name": "statusC",
+    "label": "States for status C",
+    "type": "string",
+    "required": false,
+    "secret": false,
+    "example": "instant_charging, fast_charging",
+    "help": "Comma-separated list of additional states meaning charging, see [docs.evcc.io](https://docs.evcc.io/en/smarthome/home-assistant#charge-status)"
+   },
+   {
+    "name": "limitSoc",
+    "label": "Target state of charge [%]",
+    "type": "string",
+    "required": false,
+    "secret": false,
+    "example": "number.vehicle_target_state_of_charge",
+    "help": "Entity ID for the vehicle's target state of charge in percent (`number` or `input_number` entity)"
+   },
+   {
+    "name": "odometer",
+    "label": "Odometer [km]",
+    "type": "string",
+    "required": false,
+    "secret": false,
+    "example": "sensor.vehicle_odometer",
+    "help": "Entity ID for the vehicle's odometer reading in kilometers"
+   },
+   {
+    "name": "climater",
+    "label": "Climatisation active",
+    "type": "string",
+    "required": false,
+    "secret": false,
+    "example": "binary_sensor.vehicle_climater",
+    "help": "Entity ID for the vehicle's climatisation state (`binary_sensor` with `on`/`off` state)"
+   },
+   {
+    "name": "finishTime",
+    "label": "finishTime",
+    "type": "string",
+    "required": false,
+    "secret": false
+   },
+   {
+    "name": "start_charging",
+    "label": "Service to start charging",
+    "type": "string",
+    "required": false,
+    "secret": false,
+    "example": "script.vehicle_start_charge; switch.vehicle_charger",
+    "help": "Entity ID for a script or a switch that starts charging the vehicle. Only useful with the [Vehicle API-only charger](https://docs.evcc.io/en/chargers/vehicle-api-only-charger). If a switch is provided, Service to stop charging must be left "
+   },
+   {
+    "name": "stop_charging",
+    "label": "Service to stop charging",
+    "type": "string",
+    "required": false,
+    "secret": false,
+    "example": "script.vehicle_stop_charge",
+    "help": "Entity ID for a script that stops charging the vehicle. Only useful with the [Vehicle API-only charger](https://docs.evcc.io/en/chargers/vehicle-api-only-charger)."
+   },
+   {
+    "name": "wakeup",
+    "label": "Service to wake up vehicle",
+    "type": "string",
+    "required": false,
+    "secret": false,
+    "example": "script.vehicle_wakeup; button.wakeup_vehicle",
+    "help": "Entity ID for a script or a button that wakes up the vehicle"
+   },
+   {
+    "name": "setMaxCurrent",
+    "label": "Set charging current [A]",
+    "type": "string",
+    "required": false,
+    "secret": false,
+    "example": "number.vehicle_charging_current",
+    "help": "Entity ID for setting the maximum charging current in amperes (`number` or `input_number` entity)"
+   },
+   {
+    "name": "streaming",
+    "label": "streaming",
+    "type": "bool",
+    "required": false,
+    "secret": false,
+    "default": true
+   }
+  ],
+  "notes": "Home Assistant instances in your network will be auto-discovered and suitable vehicle entities and services (e.g. `sensor.*`) will be suggested.",
+  "source": "evcc-mit"
+ },
+ {
+  "template": "hyundai-us",
+  "brands": [
+   "Hyundai"
+  ],
+  "products": [
+   {
+    "brand": "Hyundai",
+    "model": "Bluelink (US)"
+   }
+  ],
+  "driver": "generic_oauth",
+  "support_tier": "template",
+  "capabilities": [],
+  "usages": [],
+  "auth_type": "local",
+  "params": [
+   {
+    "name": "vin",
+    "label": "Stelnummer (VIN)",
+    "type": "string",
+    "required": false,
+    "secret": false
+   },
+   {
+    "name": "pin",
+    "label": "pin",
+    "type": "string",
+    "required": true,
+    "secret": true,
+    "help": "Required by Bluelink (US) to authorize remote commands."
+   }
+  ],
+  "notes": "",
+  "source": "evcc-mit"
+ },
+ {
+  "template": "hyundai",
+  "brands": [
+   "Hyundai"
+  ],
+  "products": [
+   {
+    "brand": "Hyundai",
+    "model": "Bluelink"
+   }
+  ],
+  "driver": "hyundai_kia",
+  "support_tier": "native",
+  "capabilities": [],
+  "usages": [],
+  "auth_type": "local",
+  "params": [
+   {
+    "name": "vin",
+    "label": "Stelnummer (VIN)",
+    "type": "string",
+    "required": false,
+    "secret": false
+   },
+   {
+    "name": "region",
+    "label": "Region your Bluelink account is registered in",
+    "type": "string",
+    "required": false,
+    "secret": false,
+    "default": "Europe",
+    "choices": [
+     "Europe",
+     "Australia",
+     "New Zealand"
+    ]
+   },
+   {
+    "name": "pin",
+    "label": "pin",
+    "type": "string",
+    "required": false,
+    "secret": true,
+    "help": "Bluelink PIN. Required to start and stop charging."
+   }
+  ],
+  "notes": "The password field accepts either a `refresh_token` ([instructions](https://github.com/evcc-io/evcc/wiki/Hyundai-Kia:-Refresh-Token)) or, for the Europe region, your account's password.\n\nNote: since Kia/Hyundai blocked the legacy login flow in August 2026, external tools can no longer generate a *new* `refresh_token` — only one obtained before that change still works. If you don't already have one",
+  "source": "evcc-mit"
+ },
+ {
+  "template": "ioBroker.bmw",
+  "brands": [],
+  "products": [
+   {
+    "brand": "",
+    "model": "ioBroker.bmw"
+   }
+  ],
+  "driver": "generic_oauth",
+  "support_tier": "template",
+  "capabilities": [],
+  "usages": [],
+  "auth_type": "local",
+  "params": [
+   {
+    "name": "vin",
+    "label": "vin",
+    "type": "string",
+    "required": true,
+    "secret": false,
+    "example": "WBA8E9G50GM091234",
+    "help": "BMW VehicleIdentificationNumber"
+   },
+   {
+    "name": "uri",
+    "label": "ioBroker URL",
+    "type": "string",
+    "required": true,
+    "secret": false,
+    "help": "including ioBroker.simple-api Port"
+   },
+   {
+    "name": "id",
+    "label": "Instance ID",
+    "type": "int",
+    "required": false,
+    "secret": false,
+    "default": 0
+   },
+   {
+    "name": "streaming",
+    "label": "streaming",
+    "type": "bool",
+    "required": false,
+    "secret": false,
+    "default": true
+   }
+  ],
+  "notes": "ioBroker BMW Adapter. Requires ioBroker.bmw and ioBroker.simple-api",
+  "source": "evcc-mit"
+ },
+ {
+  "template": "iso15118",
+  "brands": [],
+  "products": [
+   {
+    "brand": "",
+    "model": "ISO15118"
+   }
+  ],
+  "driver": "generic_oauth",
+  "support_tier": "template",
+  "capabilities": [
+   "iso151182"
+  ],
+  "usages": [],
+  "auth_type": "local",
+  "params": [
+   {
+    "name": "climaterdisabled",
+    "label": "climaterdisabled",
+    "type": "string",
+    "required": false,
+    "secret": false
+   },
+   {
+    "name": "autodetectdisabled",
+    "label": "autodetectdisabled",
+    "type": "string",
+    "required": false,
+    "secret": false
+   }
+  ],
+  "notes": "Only supported if the vehicle can provide the state of charge (Soc) to the connected charger.\nUsing ISO15118 with some VW group vehicles, e.g. Porsche Taycan, requires additional configuration in the vehicle.\nThis requires an active location-based charging profile with the lowest minimum charge (25%) and direct charging disabled.\nOtherwise the vehicle cannot be put into sleep mode.",
+  "source": "evcc-mit"
+ },
+ {
+  "template": "jaguar-landrover",
+  "brands": [
+   "Jaguar",
+   "Land Rover"
+  ],
+  "products": [
+   {
+    "brand": "Jaguar",
+    "model": ""
+   },
+   {
+    "brand": "Land Rover",
+    "model": ""
+   }
+  ],
+  "driver": "generic_oauth",
+  "support_tier": "template",
+  "capabilities": [],
+  "usages": [],
+  "auth_type": "local",
+  "params": [
+   {
+    "name": "vin",
+    "label": "Stelnummer (VIN)",
+    "type": "string",
+    "required": false,
+    "secret": false
+   }
+  ],
+  "notes": "",
+  "source": "evcc-mit"
+ },
+ {
+  "template": "kia",
+  "brands": [
+   "Kia"
+  ],
+  "products": [
+   {
+    "brand": "Kia",
+    "model": "Bluelink"
+   }
+  ],
+  "driver": "hyundai_kia",
+  "support_tier": "native",
+  "capabilities": [],
+  "usages": [],
+  "auth_type": "local",
+  "params": [
+   {
+    "name": "vin",
+    "label": "Stelnummer (VIN)",
+    "type": "string",
+    "required": false,
+    "secret": false
+   },
+   {
+    "name": "pin",
+    "label": "pin",
+    "type": "string",
+    "required": false,
+    "secret": true,
+    "help": "Bluelink PIN. Required to start and stop charging."
+   }
+  ],
+  "notes": "The password field accepts either your account's password or a `refresh_token` ([instructions](https://github.com/evcc-io/evcc/wiki/Hyundai-Kia:-Refresh-Token)).\n\nNote: since Kia/Hyundai blocked the legacy login flow in August 2026, external tools can no longer generate a *new* `refresh_token` — only one obtained before that change still works. If you don't already have one, use your account's pas",
+  "source": "evcc-mit"
+ },
+ {
+  "template": "lexus",
+  "brands": [
+   "Lexus"
+  ],
+  "products": [
+   {
+    "brand": "Lexus",
+    "model": ""
+   }
+  ],
+  "driver": "generic_oauth",
+  "support_tier": "template",
+  "capabilities": [],
+  "usages": [],
+  "auth_type": "login",
+  "params": [
+   {
+    "name": "user",
+    "label": "user",
+    "type": "string",
+    "required": true,
+    "secret": false
+   },
+   {
+    "name": "password",
+    "label": "password",
+    "type": "string",
+    "required": true,
+    "secret": true
+   },
+   {
+    "name": "vin",
+    "label": "vin",
+    "type": "string",
+    "required": false,
+    "secret": false,
+    "example": "JT..."
+   }
+  ],
+  "notes": "Requires Lexus Link+ Connected Services Account.",
+  "source": "evcc-mit"
+ },
+ {
+  "template": "livewire",
+  "brands": [
+   "LiveWire"
+  ],
+  "products": [
+   {
+    "brand": "LiveWire",
+    "model": "S2"
+   }
+  ],
+  "driver": "generic_oauth",
+  "support_tier": "template",
+  "capabilities": [],
+  "usages": [],
+  "auth_type": "local",
+  "params": [
+   {
+    "name": "vin",
+    "label": "Stelnummer (VIN)",
+    "type": "string",
+    "required": false,
+    "secret": false
+   },
+   {
+    "name": "autodetectdisabled",
+    "label": "autodetectdisabled",
+    "type": "bool",
+    "required": false,
+    "secret": false,
+    "default": true
+   },
+   {
+    "name": "deviceuuid",
+    "label": "Device UUID",
+    "type": "string",
+    "required": true,
+    "secret": true,
+    "example": "6ba7b810-9dad-11d1-80b4-00c04fd430c8",
+    "help": "Printed by the pairing script from [github.com/j4velin/livewire-pairing](https://github.com/j4velin/livewire-pairing). A different UUID needs pairing at the motorcycle again."
+   }
+  ],
+  "notes": "evcc reads the charging state through the cloud API of the LiveWire app. It only answers devices that have been paired with the motorcycle once.\nThe [livewire-pair.py](https://github.com/j4velin/livewire-pairing) script (Python 3, no extra packages) performs the pairing. It asks for your credentials and the code the motorcycle shows on its display, then prints the device UUID to enter here.\nYou ne",
+  "source": "evcc-mit"
+ },
+ {
+  "template": "mazda",
+  "brands": [
+   "Mazda"
+  ],
+  "products": [
+   {
+    "brand": "Mazda",
+    "model": "6e / CX-6e"
+   }
+  ],
+  "driver": "generic_oauth",
+  "support_tier": "template",
+  "capabilities": [],
+  "usages": [],
+  "auth_type": "local",
+  "params": [
+   {
+    "name": "vin",
+    "label": "Stelnummer (VIN)",
+    "type": "string",
+    "required": false,
+    "secret": false
+   }
+  ],
+  "notes": "Sign in with the account of the Mazda app of the vehicle. When the device is not known yet, Mazda sends a verification code by email which evcc asks for when connecting.\n\n**NOTE:** Use a separate Mazda account for evcc if possible. Signing in may sign out other apps using the same account.",
+  "source": "evcc-mit"
+ },
+ {
+  "template": "mazda2mqtt",
+  "brands": [],
+  "products": [
+   {
+    "brand": "",
+    "model": "mazda2mqtt"
+   }
+  ],
+  "driver": "generic_oauth",
+  "support_tier": "template",
+  "capabilities": [],
+  "usages": [],
+  "auth_type": "local",
+  "params": [
+   {
+    "name": "vin",
+    "label": "vin",
+    "type": "string",
+    "required": true,
+    "secret": false
+   },
+   {
+    "name": "timeout",
+    "label": "timeout",
+    "type": "string",
+    "required": false,
+    "secret": false,
+    "default": "720h"
+   }
+  ],
+  "notes": "Required MQTT broker configuration and a mazda2mqtt installation [github.com/C64Axel/mazda2mqtt](https://github.com/C64Axel/mazda2mqtt).",
+  "source": "evcc-mit"
+ },
+ {
+  "template": "mercedes",
+  "brands": [
+   "Mercedes-Benz"
+  ],
+  "products": [
+   {
+    "brand": "Mercedes-Benz",
+    "model": ""
+   }
+  ],
+  "driver": "mercedes_me",
+  "support_tier": "native",
+  "capabilities": [],
+  "usages": [],
+  "auth_type": "oauth2",
+  "params": [
+   {
+    "name": "user",
+    "label": "user",
+    "type": "string",
+    "required": true,
+    "secret": false
+   },
+   {
+    "name": "region",
+    "label": "region",
+    "type": "choice",
+    "required": true,
+    "secret": false,
+    "default": "EMEA",
+    "choices": [
+     "EMEA",
+     "APAC",
+     "NORAM"
+    ]
+   },
+   {
+    "name": "accessToken",
+    "label": "accessToken",
+    "type": "string",
+    "required": true,
+    "secret": true
+   },
+   {
+    "name": "refreshToken",
+    "label": "refreshToken",
+    "type": "string",
+    "required": true,
+    "secret": true
+   },
+   {
+    "name": "vin",
+    "label": "vin",
+    "type": "string",
+    "required": false,
+    "secret": false,
+    "example": "V..."
+   }
+  ],
+  "notes": "Requires `access` and `refresh` tokens. Documentation here: https://tinyurl.com/mbapi2020helptoken.",
+  "source": "evcc-mit"
+ },
+ {
+  "template": "mg",
+  "brands": [
+   "MG"
+  ],
+  "products": [
+   {
+    "brand": "MG",
+    "model": ""
+   }
+  ],
+  "driver": "generic_oauth",
+  "support_tier": "template",
+  "capabilities": [],
+  "usages": [],
+  "auth_type": "local",
+  "params": [
+   {
+    "name": "vin",
+    "label": "Stelnummer (VIN)",
+    "type": "string",
+    "required": false,
+    "secret": false
+   },
+   {
+    "name": "region",
+    "label": "Region",
+    "type": "choice",
+    "required": true,
+    "secret": false,
+    "default": "EU",
+    "choices": [
+     "EU",
+     "AU"
+    ]
+   }
+  ],
+  "notes": "",
+  "source": "evcc-mit"
+ },
+ {
+  "template": "mg2mqtt",
+  "brands": [],
+  "products": [
+   {
+    "brand": "",
+    "model": "mg2mqtt"
+   }
+  ],
+  "driver": "generic_oauth",
+  "support_tier": "template",
+  "capabilities": [],
+  "usages": [],
+  "auth_type": "login",
+  "params": [
+   {
+    "name": "user",
+    "label": "user",
+    "type": "string",
+    "required": true,
+    "secret": false
+   },
+   {
+    "name": "vin",
+    "label": "vin",
+    "type": "string",
+    "required": true,
+    "secret": false
+   },
+   {
+    "name": "timeout",
+    "label": "timeout",
+    "type": "string",
+    "required": false,
+    "secret": false,
+    "default": "1h"
+   }
+  ],
+  "notes": "Required MQTT broker configuration and a SAIC/MQTT Gateway ([github.com/SAIC-iSmart-API/saic-python-mqtt-gateway](https://github.com/SAIC-iSmart-API/saic-python-mqtt-gateway) or [github.com/SAIC-iSmart-API/saic-java-client](https://github.com/SAIC-iSmart-API/saic-java-client))",
+  "source": "evcc-mit"
+ },
+ {
+  "template": "mini",
+  "brands": [
+   "Mini"
+  ],
+  "products": [
+   {
+    "brand": "Mini",
+    "model": ""
+   }
+  ],
+  "driver": "bmw_mini",
+  "support_tier": "native",
+  "capabilities": [],
+  "usages": [],
+  "auth_type": "local",
+  "params": [
+   {
+    "name": "vin",
+    "label": "Stelnummer (VIN)",
+    "type": "string",
+    "required": false,
+    "secret": false
+   },
+   {
+    "name": "region",
+    "label": "Region",
+    "type": "choice",
+    "required": true,
+    "secret": false,
+    "default": "EU",
+    "choices": [
+     "EU",
+     "NA"
+    ]
+   },
+   {
+    "name": "hcaptcha",
+    "label": "Captcha Token",
+    "type": "string",
+    "required": true,
+    "secret": false
+   }
+  ],
+  "notes": "Requires `hcaptcha` token. This must be generated once at [bimmer-connected.readthedocs.io](https://bimmer-connected.readthedocs.io/en/latest/captcha/rest_of_world.html). The token is only valid for a short time. Please copy it into the configuration and start evcc as soon as possible after generation.",
+  "source": "evcc-mit"
+ },
+ {
+  "template": "myskoda",
+  "brands": [
+   "Škoda"
+  ],
+  "products": [
+   {
+    "brand": "Škoda",
+    "model": "MyŠkoda (Public API)"
+   }
+  ],
+  "driver": "generic_oauth",
+  "support_tier": "template",
+  "capabilities": [],
+  "usages": [],
+  "auth_type": "local",
+  "params": [
+   {
+    "name": "welcomecharge",
+    "label": "welcomecharge",
+    "type": "string",
+    "required": false,
+    "secret": false
+   },
+   {
+    "name": "apikey",
+    "label": "apikey",
+    "type": "string",
+    "required": true,
+    "secret": true,
+    "help": "Request an API key at [go.skoda.eu/api-keys](https://go.skoda.eu/api-keys)."
+   },
+   {
+    "name": "vin",
+    "label": "vin",
+    "type": "string",
+    "required": true,
+    "secret": false
+   },
+   {
+    "name": "sandbox",
+    "label": "Sandbox environment",
+    "type": "bool",
+    "required": false,
+    "secret": false
+   },
+   {
+    "name": "timeout",
+    "label": "timeout",
+    "type": "string",
+    "required": false,
+    "secret": false
+   }
+  ],
+  "notes": "Request an API key at [go.skoda.eu/api-keys](https://go.skoda.eu/api-keys).",
+  "source": "evcc-mit"
+ },
+ {
+  "template": "mz2mqtt",
+  "brands": [],
+  "products": [
+   {
+    "brand": "",
+    "model": "mz2mqtt"
+   }
+  ],
+  "driver": "generic_oauth",
+  "support_tier": "template",
+  "capabilities": [],
+  "usages": [],
+  "auth_type": "local",
+  "params": [
+   {
+    "name": "vin",
+    "label": "vin",
+    "type": "string",
+    "required": true,
+    "secret": false
+   },
+   {
+    "name": "timeout",
+    "label": "timeout",
+    "type": "string",
+    "required": false,
+    "secret": false,
+    "default": "720h"
+   }
+  ],
+  "notes": "myMazda to MQTT. Required MQTT broker configuration and a mz2mqtt installation [github.com/C64Axel/mz2mqtt](https://github.com/C64Axel/mz2mqtt).",
+  "source": "evcc-mit"
+ },
+ {
+  "template": "nissan-ariya",
+  "brands": [
+   "Nissan"
+  ],
+  "products": [
+   {
+    "brand": "Nissan",
+    "model": "Ariya"
+   },
+   {
+    "brand": "Nissan",
+    "model": "Micra"
+   }
+  ],
+  "driver": "generic_oauth",
+  "support_tier": "template",
+  "capabilities": [],
+  "usages": [],
+  "auth_type": "local",
+  "params": [
+   {
+    "name": "vin",
+    "label": "Stelnummer (VIN)",
+    "type": "string",
+    "required": false,
+    "secret": false
+   },
+   {
+    "name": "expiry",
+    "label": "Expiry",
+    "type": "duration",
+    "required": false,
+    "secret": false,
+    "example": "5m",
+    "help": "Maximum data age before refresh"
+   }
+  ],
+  "notes": "",
+  "source": "evcc-mit"
+ },
+ {
+  "template": "nissan",
+  "brands": [
+   "Nissan"
+  ],
+  "products": [
+   {
+    "brand": "Nissan",
+    "model": "Leaf"
+   }
+  ],
+  "driver": "generic_oauth",
+  "support_tier": "template",
+  "capabilities": [],
+  "usages": [],
+  "auth_type": "local",
+  "params": [
+   {
+    "name": "vin",
+    "label": "Stelnummer (VIN)",
+    "type": "string",
+    "required": false,
+    "secret": false
+   }
+  ],
+  "notes": "",
+  "source": "evcc-mit"
+ },
+ {
+  "template": "niu-e-scooter",
+  "brands": [
+   "NIU"
+  ],
+  "products": [
+   {
+    "brand": "NIU",
+    "model": "E-Scooter"
+   }
+  ],
+  "driver": "generic_oauth",
+  "support_tier": "template",
+  "capabilities": [],
+  "usages": [],
+  "auth_type": "login",
+  "params": [
+   {
+    "name": "user",
+    "label": "user",
+    "type": "string",
+    "required": true,
+    "secret": false
+   },
+   {
+    "name": "password",
+    "label": "password",
+    "type": "string",
+    "required": true,
+    "secret": true
+   },
+   {
+    "name": "serial",
+    "label": "Scooter serial number like shown in NIU app",
+    "type": "string",
+    "required": true,
+    "secret": false
+   }
+  ],
+  "notes": "",
+  "source": "evcc-mit"
+ },
+ {
+  "template": "octopus-de",
+  "brands": [
+   "Octopus Energy"
+  ],
+  "products": [
+   {
+    "brand": "Octopus Energy",
+    "model": "Germany"
+   }
+  ],
+  "driver": "generic_oauth",
+  "support_tier": "template",
+  "capabilities": [],
+  "usages": [],
+  "auth_type": "login",
+  "params": [
+   {
+    "name": "welcomecharge",
+    "label": "welcomecharge",
+    "type": "string",
+    "required": false,
+    "secret": false
+   },
+   {
+    "name": "email",
+    "label": "email",
+    "type": "string",
+    "required": true,
+    "secret": false
+   },
+   {
+    "name": "password",
+    "label": "password",
+    "type": "string",
+    "required": true,
+    "secret": true
+   },
+   {
+    "name": "accountnumber",
+    "label": "Account Number",
+    "type": "string",
+    "required": false,
+    "secret": false,
+    "example": "A-12345678",
+    "help": "Account when several are linked (e.g. A-12345678)."
+   },
+   {
+    "name": "device",
+    "label": "Vehicle",
+    "type": "string",
+    "required": false,
+    "secret": false,
+    "help": "Vehicle when the account has more than one."
+   }
+  ],
+  "notes": "Reads vehicle data (state of charge, target soc) via the Octopus Energy Germany Kraken API.\nThe vehicle or charge point must be connected in the Octopus account (Intelligent Octopus).",
+  "source": "evcc-mit"
+ },
+ {
+  "template": "octopus-it",
+  "brands": [
+   "Octopus Energy"
+  ],
+  "products": [
+   {
+    "brand": "Octopus Energy",
+    "model": "Italy"
+   }
+  ],
+  "driver": "generic_oauth",
+  "support_tier": "template",
+  "capabilities": [],
+  "usages": [],
+  "auth_type": "login",
+  "params": [
+   {
+    "name": "welcomecharge",
+    "label": "welcomecharge",
+    "type": "string",
+    "required": false,
+    "secret": false
+   },
+   {
+    "name": "email",
+    "label": "email",
+    "type": "string",
+    "required": true,
+    "secret": false
+   },
+   {
+    "name": "password",
+    "label": "password",
+    "type": "string",
+    "required": true,
+    "secret": true
+   },
+   {
+    "name": "accountnumber",
+    "label": "Account Number",
+    "type": "string",
+    "required": false,
+    "secret": false,
+    "example": "A-12345678",
+    "help": "Account when several are linked (e.g. A-12345678)."
+   },
+   {
+    "name": "device",
+    "label": "Vehicle",
+    "type": "string",
+    "required": false,
+    "secret": false,
+    "help": "Vehicle when the account has more than one."
+   }
+  ],
+  "notes": "Reads vehicle data (state of charge, target soc) via the Octopus Energy Italy Kraken API.\nThe vehicle or charge point must be connected in the Octopus account (Intelligent Octopus).",
+  "source": "evcc-mit"
+ },
+ {
+  "template": "offline",
+  "brands": [],
+  "products": [
+   {
+    "brand": "",
+    "model": "Generic vehicle (without API)"
+   }
+  ],
+  "driver": "generic_oauth",
+  "support_tier": "template",
+  "capabilities": [],
+  "usages": [],
+  "auth_type": "local",
+  "params": [
+   {
+    "name": "coarsecurrent",
+    "label": "coarsecurrent",
+    "type": "string",
+    "required": false,
+    "secret": false
+   },
+   {
+    "name": "welcomecharge",
+    "label": "welcomecharge",
+    "type": "string",
+    "required": false,
+    "secret": false
+   },
+   {
+    "name": "climaterdisabled",
+    "label": "climaterdisabled",
+    "type": "string",
+    "required": false,
+    "secret": false
+   },
+   {
+    "name": "autodetectdisabled",
+    "label": "autodetectdisabled",
+    "type": "string",
+    "required": false,
+    "secret": false
+   }
+  ],
+  "notes": "None",
+  "source": "evcc-mit"
+ },
+ {
+  "template": "opel",
+  "brands": [
+   "Opel"
+  ],
+  "products": [
+   {
+    "brand": "Opel",
+    "model": ""
+   }
+  ],
+  "driver": "generic_oauth",
+  "support_tier": "template",
+  "capabilities": [],
+  "usages": [],
+  "auth_type": "oauth2",
+  "params": [
+   {
+    "name": "user",
+    "label": "user",
+    "type": "string",
+    "required": true,
+    "secret": false
+   },
+   {
+    "name": "password",
+    "label": "password",
+    "type": "string",
+    "required": false,
+    "secret": true
+   },
+   {
+    "name": "accessToken",
+    "label": "accessToken",
+    "type": "string",
+    "required": true,
+    "secret": true
+   },
+   {
+    "name": "refreshToken",
+    "label": "refreshToken",
+    "type": "string",
+    "required": true,
+    "secret": true
+   },
+   {
+    "name": "vin",
+    "label": "vin",
+    "type": "string",
+    "required": false,
+    "secret": false,
+    "example": "V..."
+   }
+  ],
+  "notes": "Requires `access` and `refresh` tokens. These can be generated with command `evcc token [name]`.",
+  "source": "evcc-mit"
+ },
+ {
+  "template": "outlanderphev",
+  "brands": [],
+  "products": [
+   {
+    "brand": "",
+    "model": "phev2mqtt"
+   }
+  ],
+  "driver": "generic_oauth",
+  "support_tier": "template",
+  "capabilities": [],
+  "usages": [],
+  "auth_type": "local",
+  "params": [
+   {
+    "name": "timeout",
+    "label": "timeout",
+    "type": "string",
+    "required": false,
+    "secret": false,
+    "default": "600s"
+   }
+  ],
+  "notes": "Support for Mitsubishi Outlander PHEV via [github.com/buxtronix/phev2mqtt](https://github.com/buxtronix/phev2mqtt). MQTT broker required.",
+  "source": "evcc-mit"
+ },
+ {
+  "template": "ovms",
+  "brands": [],
+  "products": [
+   {
+    "brand": "",
+    "model": "Open Vehicle Monitoring System"
+   }
+  ],
+  "driver": "ha_bridge",
+  "support_tier": "native",
+  "capabilities": [],
+  "usages": [],
+  "auth_type": "login",
+  "params": [
+   {
+    "name": "user",
+    "label": "user",
+    "type": "string",
+    "required": true,
+    "secret": false
+   },
+   {
+    "name": "password",
+    "label": "password",
+    "type": "string",
+    "required": true,
+    "secret": true
+   },
+   {
+    "name": "vehicleid",
+    "label": "Vehicle ID",
+    "type": "string",
+    "required": true,
+    "secret": false
+   },
+   {
+    "name": "server",
+    "label": "Server URL",
+    "type": "string",
+    "required": true,
+    "secret": false,
+    "default": "dexters-web.de"
+   }
+  ],
+  "notes": "Support for all vehicles via ODB2 adapter in the vehicle. More info at [api.openvehicles.com](http://api.openvehicles.com/).",
+  "source": "evcc-mit"
+ },
+ {
+  "template": "peugeot",
+  "brands": [
+   "Peugeot"
+  ],
+  "products": [
+   {
+    "brand": "Peugeot",
+    "model": ""
+   }
+  ],
+  "driver": "generic_oauth",
+  "support_tier": "template",
+  "capabilities": [],
+  "usages": [],
+  "auth_type": "oauth2",
+  "params": [
+   {
+    "name": "user",
+    "label": "user",
+    "type": "string",
+    "required": true,
+    "secret": false
+   },
+   {
+    "name": "password",
+    "label": "password",
+    "type": "string",
+    "required": false,
+    "secret": true
+   },
+   {
+    "name": "accessToken",
+    "label": "accessToken",
+    "type": "string",
+    "required": true,
+    "secret": true
+   },
+   {
+    "name": "refreshToken",
+    "label": "refreshToken",
+    "type": "string",
+    "required": true,
+    "secret": true
+   },
+   {
+    "name": "vin",
+    "label": "vin",
+    "type": "string",
+    "required": false,
+    "secret": false,
+    "example": "V..."
+   }
+  ],
+  "notes": "Requires `access` and `refresh` tokens. These can be generated with command `evcc token [name]`.",
+  "source": "evcc-mit"
+ },
+ {
+  "template": "pleos",
+  "brands": [
+   "Hyundai",
+   "Kia",
+   "Genesis"
+  ],
+  "products": [
+   {
+    "brand": "Hyundai",
+    "model": "EU Data Act"
+   },
+   {
+    "brand": "Kia",
+    "model": "EU Data Act"
+   },
+   {
+    "brand": "Genesis",
+    "model": "EU Data Act"
+   }
+  ],
+  "driver": "generic_oauth",
+  "support_tier": "template",
+  "capabilities": [],
+  "usages": [],
+  "auth_type": "oauth2",
+  "params": [
+   {
+    "name": "welcomecharge",
+    "label": "welcomecharge",
+    "type": "string",
+    "required": false,
+    "secret": false
+   },
+   {
+    "name": "clientid",
+    "label": "clientid",
+    "type": "string",
+    "required": true,
+    "secret": false
+   },
+   {
+    "name": "clientsecret",
+    "label": "clientsecret",
+    "type": "string",
+    "required": true,
+    "secret": true
+   },
+   {
+    "name": "vin",
+    "label": "vin",
+    "type": "string",
+    "required": false,
+    "secret": false,
+    "example": "KMHK..."
+   },
+   {
+    "name": "brand",
+    "label": "Brand",
+    "type": "choice",
+    "required": false,
+    "secret": false,
+    "choices": [
+     "hyundai",
+     "kia",
+     "genesis"
+    ],
+    "help": "Optional, otherwise detected from the API key"
+   }
+  ],
+  "notes": "Uses the vehicle data provided under the EU Data Act through the [Pleos Vehicle Data API](https://document.pleos.ai/en/api-reference/vehicle-data-api/intro) (Europe only).\n\nRegister at the [Pleos Playground](https://pleos.ai/playground), open \"My Vehicle Data API\", select the manufacturer and log in with your Bluelink/Kia Connect/Genesis Connected account of the main user to obtain a client ID and",
+  "source": "evcc-mit"
+ },
+ {
+  "template": "polestar-data-portal",
+  "brands": [
+   "Polestar"
+  ],
+  "products": [
+   {
+    "brand": "Polestar",
+    "model": ""
+   }
+  ],
+  "driver": "generic_oauth",
+  "support_tier": "template",
+  "capabilities": [],
+  "usages": [],
+  "auth_type": "oauth2",
+  "params": [
+   {
+    "name": "clientid",
+    "label": "clientid",
+    "type": "string",
+    "required": true,
+    "secret": false
+   },
+   {
+    "name": "clientsecret",
+    "label": "clientsecret",
+    "type": "string",
+    "required": true,
+    "secret": true
+   },
+   {
+    "name": "accountid",
+    "label": "Account ID",
+    "type": "string",
+    "required": true,
+    "secret": false,
+    "help": "Account ID sent as the x-client-id header."
+   },
+   {
+    "name": "vin",
+    "label": "vin",
+    "type": "string",
+    "required": false,
+    "secret": false,
+    "example": "LPSVS..."
+   }
+  ],
+  "notes": "Requires client credentials from the [Polestar Data Portal](https://data-portal.polestar.com/) developer account (EU Data Act). Register at the [Polestar Data Portal](https://data-portal.polestar.com/) to obtain a client ID, client secret and account ID.",
+  "source": "evcc-mit"
+ },
+ {
+  "template": "polestar",
+  "brands": [
+   "Polestar"
+  ],
+  "products": [
+   {
+    "brand": "Polestar",
+    "model": "Polestar ID"
+   }
+  ],
+  "driver": "volvo_polestar",
+  "support_tier": "native",
+  "capabilities": [],
+  "usages": [],
+  "auth_type": "local",
+  "params": [
+   {
+    "name": "vin",
+    "label": "Stelnummer (VIN)",
+    "type": "string",
+    "required": false,
+    "secret": false
+   }
+  ],
+  "notes": "Uses the Polestar ID login of the app. For vehicles registered in the EU/EEA prefer the official Polestar Data Portal.",
+  "source": "evcc-mit"
+ },
+ {
+  "template": "porsche",
+  "brands": [
+   "Porsche"
+  ],
+  "products": [
+   {
+    "brand": "Porsche",
+    "model": ""
+   }
+  ],
+  "driver": "vw_group",
+  "support_tier": "native",
+  "capabilities": [],
+  "usages": [],
+  "auth_type": "local",
+  "params": [
+   {
+    "name": "vin",
+    "label": "Stelnummer (VIN)",
+    "type": "string",
+    "required": false,
+    "secret": false
+   }
+  ],
+  "notes": "Sign in with the My Porsche account credentials. A captcha may be requested when connecting.",
+  "source": "evcc-mit"
+ },
+ {
+  "template": "renault",
+  "brands": [
+   "Renault"
+  ],
+  "products": [
+   {
+    "brand": "Renault",
+    "model": ""
+   }
+  ],
+  "driver": "generic_oauth",
+  "support_tier": "template",
+  "capabilities": [],
+  "usages": [],
+  "auth_type": "local",
+  "params": [
+   {
+    "name": "vin",
+    "label": "Stelnummer (VIN)",
+    "type": "string",
+    "required": false,
+    "secret": false
+   },
+   {
+    "name": "alternativewakeup",
+    "label": "Alternative wakeup mechanism (deprecated)",
+    "type": "bool",
+    "required": false,
+    "secret": false
+   },
+   {
+    "name": "wakeupmode",
+    "label": "Wakeup mechanism",
+    "type": "choice",
+    "required": false,
+    "secret": false,
+    "default": "default",
+    "choices": [
+     "default",
+     "alternative",
+     "MY24"
+    ]
+   }
+  ],
+  "notes": "Renault Zoe and Twingo Electric require a minimum charging current of 8A at 3p (older models even 10A).",
+  "source": "evcc-mit"
+ },
+ {
+  "template": "cupra",
+  "brands": [
+   "Cupra"
+  ],
+  "products": [
+   {
+    "brand": "Cupra",
+    "model": "EU Data Act"
+   }
+  ],
+  "driver": "vw_group",
+  "support_tier": "native",
+  "capabilities": [],
+  "usages": [],
+  "auth_type": "local",
+  "params": [
+   {
+    "name": "vin",
+    "label": "Stelnummer (VIN)",
+    "type": "string",
+    "required": false,
+    "secret": false
+   },
+   {
+    "name": "coarsecurrent",
+    "label": "coarsecurrent",
+    "type": "string",
+    "required": false,
+    "secret": false
+   },
+   {
+    "name": "welcomecharge",
+    "label": "welcomecharge",
+    "type": "string",
+    "required": false,
+    "secret": false
+   },
+   {
+    "name": "streaming",
+    "label": "streaming",
+    "type": "string",
+    "required": false,
+    "secret": false
+   }
+  ],
+  "notes": "Uses the vehicle data provided under the EU Data Act through the [VW group\nportal](https://eu-data-act.vwgroup-datahub.com). Log in with the credentials\nof the My CUPRA App.\n\nPrerequisite (one-time, in a browser): log in to the portal, confirm the\nconsent screen, link the vehicle and enable a continuous data request\n(every 15 minutes). Without this activation the portal returns no data.\nData is pr",
+  "source": "evcc-mit"
+ },
+ {
+  "template": "seat",
+  "brands": [
+   "Seat"
+  ],
+  "products": [
+   {
+    "brand": "Seat",
+    "model": "CupraConnect Gen3 (Ateca, Leon, Formentor, Tarraco)"
+   }
+  ],
+  "driver": "vw_group",
+  "support_tier": "native",
+  "capabilities": [],
+  "usages": [],
+  "auth_type": "local",
+  "params": [
+   {
+    "name": "vin",
+    "label": "Stelnummer (VIN)",
+    "type": "string",
+    "required": false,
+    "secret": false
+   },
+   {
+    "name": "coarsecurrent",
+    "label": "coarsecurrent",
+    "type": "string",
+    "required": false,
+    "secret": false
+   },
+   {
+    "name": "welcomecharge",
+    "label": "welcomecharge",
+    "type": "string",
+    "required": false,
+    "secret": false
+   },
+   {
+    "name": "streaming",
+    "label": "streaming",
+    "type": "string",
+    "required": false,
+    "secret": false
+   }
+  ],
+  "notes": "Uses the vehicle data provided under the EU Data Act through the [VW group\nportal](https://eu-data-act.vwgroup-datahub.com). Log in with the credentials\nof the My SEAT App.\n\nPrerequisite (one-time, in a browser): log in to the portal, confirm the\nconsent screen, link the vehicle and enable a continuous data request\n(every 15 minutes). Without this activation the portal returns no data.\nData is pro",
+  "source": "evcc-mit"
+ },
+ {
+  "template": "skoda",
+  "brands": [
+   "Škoda"
+  ],
+  "products": [
+   {
+    "brand": "Škoda",
+    "model": "MyŠkoda"
+   }
+  ],
+  "driver": "vw_group",
+  "support_tier": "native",
+  "capabilities": [],
+  "usages": [],
+  "auth_type": "local",
+  "params": [
+   {
+    "name": "vin",
+    "label": "Stelnummer (VIN)",
+    "type": "string",
+    "required": false,
+    "secret": false
+   },
+   {
+    "name": "welcomecharge",
+    "label": "welcomecharge",
+    "type": "string",
+    "required": false,
+    "secret": false
+   },
+   {
+    "name": "timeout",
+    "label": "timeout",
+    "type": "string",
+    "required": false,
+    "secret": false
+   }
+  ],
+  "notes": "",
+  "source": "evcc-mit"
+ },
+ {
+  "template": "smart-hello",
+  "brands": [
+   "Smart"
+  ],
+  "products": [
+   {
+    "brand": "Smart",
+    "model": "#1"
+   }
+  ],
+  "driver": "generic_oauth",
+  "support_tier": "template",
+  "capabilities": [],
+  "usages": [],
+  "auth_type": "local",
+  "params": [
+   {
+    "name": "vin",
+    "label": "Stelnummer (VIN)",
+    "type": "string",
+    "required": false,
+    "secret": false
+   }
+  ],
+  "notes": "",
+  "source": "evcc-mit"
+ },
+ {
+  "template": "smart",
+  "brands": [
+   "Smart"
+  ],
+  "products": [
+   {
+    "brand": "Smart",
+    "model": "EQ"
+   }
+  ],
+  "driver": "generic_oauth",
+  "support_tier": "template",
+  "capabilities": [],
+  "usages": [],
+  "auth_type": "oauth2",
+  "params": [
+   {
+    "name": "user",
+    "label": "user",
+    "type": "string",
+    "required": true,
+    "secret": false
+   },
+   {
+    "name": "region",
+    "label": "region",
+    "type": "string",
+    "required": true,
+    "secret": false,
+    "default": "EMEA",
+    "choices": [
+     "EMEA",
+     "APAC",
+     "NORAM"
+    ]
+   },
+   {
+    "name": "accessToken",
+    "label": "accessToken",
+    "type": "string",
+    "required": true,
+    "secret": true
+   },
+   {
+    "name": "refreshToken",
+    "label": "refreshToken",
+    "type": "string",
+    "required": true,
+    "secret": true
+   },
+   {
+    "name": "vin",
+    "label": "vin",
+    "type": "string",
+    "required": false,
+    "secret": false,
+    "example": "V..."
+   }
+  ],
+  "notes": "Requires `access` and `refresh` tokens. These can be generated with command `evcc token [name]`. On December 31, 2024, Mercedes disabled the online access and the app for the Smart EQ. Therefore, integration into EVCC is no longer possible.",
+  "source": "evcc-mit"
+ },
+ {
+  "template": "subaru",
+  "brands": [
+   "Subaru"
+  ],
+  "products": [
+   {
+    "brand": "Subaru",
+    "model": ""
+   }
+  ],
+  "driver": "generic_oauth",
+  "support_tier": "template",
+  "capabilities": [],
+  "usages": [],
+  "auth_type": "local",
+  "params": [
+   {
+    "name": "vin",
+    "label": "Stelnummer (VIN)",
+    "type": "string",
+    "required": false,
+    "secret": false
+   }
+  ],
+  "notes": "Requires Subaru Connected Services Account",
+  "source": "evcc-mit"
+ },
+ {
+  "template": "tesla-ble",
+  "brands": [],
+  "products": [
+   {
+    "brand": "",
+    "model": "Tesla BLE"
+   }
+  ],
+  "driver": "tesla_fleet",
+  "support_tier": "native",
+  "capabilities": [],
+  "usages": [],
+  "auth_type": "local",
+  "params": [
+   {
+    "name": "vin",
+    "label": "vin",
+    "type": "string",
+    "required": true,
+    "secret": false,
+    "help": "Required for BLE connection"
+   },
+   {
+    "name": "url",
+    "label": "url",
+    "type": "string",
+    "required": true,
+    "secret": false,
+    "example": "http://192.168.178.27",
+    "help": "URL of the Tesla BLE HTTP Proxy"
+   },
+   {
+    "name": "port",
+    "label": "port",
+    "type": "string",
+    "required": false,
+    "secret": false,
+    "default": 8080,
+    "example": "8080",
+    "help": "Port of the Tesla BLE HTTP Proxy"
+   },
+   {
+    "name": "timeout",
+    "label": "timeout",
+    "type": "string",
+    "required": false,
+    "secret": false,
+    "default": "30s"
+   }
+  ],
+  "notes": "Open Source Tesla BLE HTTP Proxy [github.com/wimaha/TeslaBleHttpProxy](https://github.com/wimaha/TeslaBleHttpProxy)",
+  "source": "evcc-mit"
+ },
+ {
+  "template": "tesla",
+  "brands": [
+   "Tesla"
+  ],
+  "products": [
+   {
+    "brand": "Tesla",
+    "model": ""
+   }
+  ],
+  "driver": "tesla_fleet",
+  "support_tier": "native",
+  "capabilities": [],
+  "usages": [],
+  "auth_type": "oauth2",
+  "params": [
+   {
+    "name": "clientId",
+    "label": "clientId",
+    "type": "string",
+    "required": false,
+    "secret": false,
+    "help": "from [developer.tesla.com](https://developer.tesla.com/dashboard)."
+   },
+   {
+    "name": "accessToken",
+    "label": "accessToken",
+    "type": "string",
+    "required": true,
+    "secret": true,
+    "help": "from [myteslamate.com](https://app.myteslamate.com/)."
+   },
+   {
+    "name": "refreshToken",
+    "label": "refreshToken",
+    "type": "string",
+    "required": true,
+    "secret": true,
+    "help": "from [myteslamate.com](https://app.myteslamate.com/)."
+   },
+   {
+    "name": "vin",
+    "label": "vin",
+    "type": "string",
+    "required": false,
+    "secret": false
+   },
+   {
+    "name": "control",
+    "label": "Control",
+    "type": "string",
+    "required": false,
+    "secret": false
+   },
+   {
+    "name": "commandProxy",
+    "label": "Command Proxy",
+    "type": "string",
+    "required": false,
+    "secret": false,
+    "default": "https://api.myteslamate.com",
+    "help": "When using a TWC3 (or other 'dumb' charger not capable of control), evcc can manage the charge directly by communicating with the vehicle through a Command Proxy. By default the [myteslamate.com](https://app.myteslamate.com/) proxy is used."
+   },
+   {
+    "name": "proxyToken",
+    "label": "Proxy Token",
+    "type": "string",
+    "required": false,
+    "secret": true,
+    "help": "Token for the [myteslamate.com](https://app.myteslamate.com/) command proxy (pay-per use). Ensure, that you've installed their Virtual Key and granted 'Charge Start', 'Charge Stop' and 'Set Charging Amps' permissions."
+   }
+  ],
+  "notes": "Tesla offers an official, but paid vehicle API.\nFor private use, you can create a Tesla Developer Account at [developer.tesla.com](https://developer.tesla.com/) and receive a monthly API credit of $10.\nThis is usually sufficient for the common evcc use cases.\n\nThe [myteslamate.com](https://www.myteslamate.com/tesla-api-application-registration/) guide explains the process and generates a free Acce",
+  "source": "evcc-mit"
+ },
+ {
+  "template": "teslafi",
+  "brands": [],
+  "products": [
+   {
+    "brand": "",
+    "model": "TeslaFi"
+   }
+  ],
+  "driver": "generic_oauth",
+  "support_tier": "template",
+  "capabilities": [],
+  "usages": [],
+  "auth_type": "local",
+  "params": [
+   {
+    "name": "apikey",
+    "label": "apikey",
+    "type": "string",
+    "required": true,
+    "secret": true
+   },
+   {
+    "name": "vin",
+    "label": "vin",
+    "type": "string",
+    "required": false,
+    "secret": false
+   }
+  ],
+  "notes": "Connect your Tesla using the TeslaFi API. TeslaFi is a Tesla data logging service that provides HTTP API access to vehicle data. Get your API key from your TeslaFi account settings.",
+  "source": "evcc-mit"
+ },
+ {
+  "template": "teslalogger",
+  "brands": [],
+  "products": [
+   {
+    "brand": "",
+    "model": "TeslaLogger"
+   }
+  ],
+  "driver": "generic_oauth",
+  "support_tier": "template",
+  "capabilities": [],
+  "usages": [],
+  "auth_type": "local",
+  "params": [
+   {
+    "name": "id",
+    "label": "TeslaLogger CarID",
+    "type": "string",
+    "required": false,
+    "secret": false,
+    "default": 1
+   },
+   {
+    "name": "url",
+    "label": "url",
+    "type": "string",
+    "required": true,
+    "secret": false,
+    "example": "http://192.0.2.2"
+   },
+   {
+    "name": "port",
+    "label": "port",
+    "type": "string",
+    "required": false,
+    "secret": false,
+    "default": 5000
+   }
+  ],
+  "notes": "Open source Tesla data logger [github.com/bassmaster187/TeslaLogger](https://github.com/bassmaster187/TeslaLogger)",
+  "source": "evcc-mit"
+ },
+ {
+  "template": "teslamate",
+  "brands": [],
+  "products": [
+   {
+    "brand": "",
+    "model": "TeslaMate"
+   }
+  ],
+  "driver": "tesla_fleet",
+  "support_tier": "native",
+  "capabilities": [],
+  "usages": [],
+  "auth_type": "local",
+  "params": [
+   {
+    "name": "id",
+    "label": "Vehicle ID",
+    "type": "string",
+    "required": false,
+    "secret": false,
+    "default": 1
+   },
+   {
+    "name": "timeout",
+    "label": "timeout",
+    "type": "string",
+    "required": false,
+    "secret": false,
+    "default": "720h"
+   }
+  ],
+  "notes": "Open source Tesla data logger [github.com/teslamate-org/teslamate](https://github.com/teslamate-org/teslamate). MQTT broker required.",
+  "source": "evcc-mit"
+ },
+ {
+  "template": "tessie",
+  "brands": [],
+  "products": [
+   {
+    "brand": "",
+    "model": "Tessie"
+   }
+  ],
+  "driver": "tesla_fleet",
+  "support_tier": "native",
+  "capabilities": [],
+  "usages": [],
+  "auth_type": "local",
+  "params": [
+   {
+    "name": "vin",
+    "label": "Vehicle VIN",
+    "type": "string",
+    "required": true,
+    "secret": false
+   },
+   {
+    "name": "token",
+    "label": "Tessie API Token",
+    "type": "string",
+    "required": true,
+    "secret": true
+   }
+  ],
+  "notes": "Connect your Tesla using the Tessie API. This will never wake up the car, polling can be set to \"always\" and interval \"1M\". If the vehicle is awake, the data is usually less than 15 seconds old. If the vehicle is asleep, the data is from the time the vehicle went to sleep. Get your token at [dash.tessie.com](https://dash.tessie.com/settings/api)",
+  "source": "evcc-mit"
+ },
+ {
+  "template": "tibber",
+  "brands": [
+   "Tibber"
+  ],
+  "products": [
+   {
+    "brand": "Tibber",
+    "model": ""
+   }
+  ],
+  "driver": "generic_oauth",
+  "support_tier": "template",
+  "capabilities": [],
+  "usages": [],
+  "auth_type": "oauth2",
+  "params": [
+   {
+    "name": "welcomecharge",
+    "label": "welcomecharge",
+    "type": "string",
+    "required": false,
+    "secret": false
+   },
+   {
+    "name": "clientid",
+    "label": "clientid",
+    "type": "string",
+    "required": false,
+    "secret": false
+   },
+   {
+    "name": "clientsecret",
+    "label": "clientsecret",
+    "type": "string",
+    "required": false,
+    "secret": true
+   },
+   {
+    "name": "redirecturi",
+    "label": "redirecturi",
+    "type": "string",
+    "required": false,
+    "secret": false,
+    "help": "Redirect URI of the evcc instance. Must match the redirect URI set in the Tibber Data API client."
+   },
+   {
+    "name": "vin",
+    "label": "vin",
+    "type": "string",
+    "required": false,
+    "secret": false,
+    "example": "WVW...",
+    "help": "Optional, selects the vehicle when the account has more than one."
+   }
+  ],
+  "notes": "Reads vehicle data (state of charge, range) via the official Tibber Data API.\nRequires an OAuth2 client (client id and secret) created at https://data-api.tibber.com/clients/manage.\nRegister the redirect URI shown below when creating the client.\nA Tibber energy contract is not required, the vehicle must be connected in the Tibber account.",
+  "source": "evcc-mit"
+ },
+ {
+  "template": "toyota",
+  "brands": [
+   "Toyota"
+  ],
+  "products": [
+   {
+    "brand": "Toyota",
+    "model": ""
+   }
+  ],
+  "driver": "generic_oauth",
+  "support_tier": "template",
+  "capabilities": [],
+  "usages": [],
+  "auth_type": "login",
+  "params": [
+   {
+    "name": "user",
+    "label": "user",
+    "type": "string",
+    "required": true,
+    "secret": false
+   },
+   {
+    "name": "password",
+    "label": "password",
+    "type": "string",
+    "required": true,
+    "secret": true
+   },
+   {
+    "name": "vin",
+    "label": "vin",
+    "type": "string",
+    "required": false,
+    "secret": false,
+    "example": "JT..."
+   }
+  ],
+  "notes": "Requires Toyota Connected Services Account.",
+  "source": "evcc-mit"
+ },
+ {
+  "template": "tronity",
+  "brands": [],
+  "products": [
+   {
+    "brand": "",
+    "model": "Tronity"
+   }
+  ],
+  "driver": "generic_oauth",
+  "support_tier": "template",
+  "capabilities": [],
+  "usages": [],
+  "auth_type": "oauth2",
+  "params": [
+   {
+    "name": "clientid",
+    "label": "Tronity API Client ID",
+    "type": "string",
+    "required": false,
+    "secret": false,
+    "help": "Setup at [app.tronity.tech](https://app.tronity.tech)"
+   },
+   {
+    "name": "clientsecret",
+    "label": "Tronity API Client Secret",
+    "type": "string",
+    "required": false,
+    "secret": true,
+    "help": "Setup at [app.tronity.tech](https://app.tronity.tech)"
+   },
+   {
+    "name": "vin",
+    "label": "vin",
+    "type": "string",
+    "required": false,
+    "secret": false
+   }
+  ],
+  "notes": "",
+  "source": "evcc-mit"
+ },
+ {
+  "template": "vauxhall",
+  "brands": [
+   "Vauxhall"
+  ],
+  "products": [
+   {
+    "brand": "Vauxhall",
+    "model": ""
+   }
+  ],
+  "driver": "generic_oauth",
+  "support_tier": "template",
+  "capabilities": [],
+  "usages": [],
+  "auth_type": "oauth2",
+  "params": [
+   {
+    "name": "user",
+    "label": "user",
+    "type": "string",
+    "required": true,
+    "secret": false
+   },
+   {
+    "name": "password",
+    "label": "password",
+    "type": "string",
+    "required": false,
+    "secret": true
+   },
+   {
+    "name": "accessToken",
+    "label": "accessToken",
+    "type": "string",
+    "required": true,
+    "secret": true
+   },
+   {
+    "name": "refreshToken",
+    "label": "refreshToken",
+    "type": "string",
+    "required": true,
+    "secret": true
+   },
+   {
+    "name": "vin",
+    "label": "vin",
+    "type": "string",
+    "required": false,
+    "secret": false,
+    "example": "V..."
+   }
+  ],
+  "notes": "Requires `access` and `refresh` tokens. These can be generated with command `evcc token [name]`.",
+  "source": "evcc-mit"
+ },
+ {
+  "template": "volvo-connected",
+  "brands": [
+   "Volvo"
+  ],
+  "products": [
+   {
+    "brand": "Volvo",
+    "model": ""
+   }
+  ],
+  "driver": "volvo_polestar",
+  "support_tier": "native",
+  "capabilities": [],
+  "usages": [],
+  "auth_type": "oauth2",
+  "params": [
+   {
+    "name": "vccapikey",
+    "label": "VCC API Key",
+    "type": "string",
+    "required": true,
+    "secret": true,
+    "help": "from [Volvo Developer App](https://developer.volvocars.com/)."
+   },
+   {
+    "name": "clientId",
+    "label": "clientId",
+    "type": "string",
+    "required": false,
+    "secret": false,
+    "help": "from [Volvo Developer App](https://developer.volvocars.com/)."
+   },
+   {
+    "name": "clientSecret",
+    "label": "clientSecret",
+    "type": "string",
+    "required": false,
+    "secret": true,
+    "help": "from [Volvo Developer App](https://developer.volvocars.com/)."
+   },
+   {
+    "name": "redirectUri",
+    "label": "redirectUri",
+    "type": "string",
+    "required": false,
+    "secret": false,
+    "help": "Redirect URI of your evcc instance. Must match the redirect URI set in your Volvo Developer App."
+   },
+   {
+    "name": "vin",
+    "label": "vin",
+    "type": "string",
+    "required": false,
+    "secret": false,
+    "example": "WF0FXX..."
+   },
+   {
+    "name": "accessToken",
+    "label": "accessToken",
+    "type": "string",
+    "required": false,
+    "secret": true
+   },
+   {
+    "name": "refreshToken",
+    "label": "refreshToken",
+    "type": "string",
+    "required": false,
+    "secret": true
+   }
+  ],
+  "notes": "To use with evcc, you need a Volvo account and a Volvo Connected Car API Key.\n1. To do this, create a new application on the [Account page](https://developer.volvocars.com/account/) and save the primary VCC API key.\n2. Now publish your application and select the **Scope** permissions **Connected Vehicle API:** `conve:vehicle-relation, conve:odometer-status`, **Energy API:** `energy:state:read`.\n3.",
+  "source": "evcc-mit"
+ },
+ {
+  "template": "volvo2mqtt",
+  "brands": [],
+  "products": [
+   {
+    "brand": "",
+    "model": "volvo2mqtt"
+   }
+  ],
+  "driver": "generic_oauth",
+  "support_tier": "template",
+  "capabilities": [],
+  "usages": [],
+  "auth_type": "local",
+  "params": [
+   {
+    "name": "vin",
+    "label": "vin",
+    "type": "string",
+    "required": true,
+    "secret": false
+   },
+   {
+    "name": "timeout",
+    "label": "timeout",
+    "type": "string",
+    "required": false,
+    "secret": false,
+    "default": "720h"
+   }
+  ],
+  "notes": "Requires MQTT broker configuration and a volvo2mqtt installation [github.com/Dielee/volvo2mqtt](https://github.com/Dielee/volvo2mqtt)",
+  "source": "evcc-mit"
+ },
+ {
+  "template": "vw",
+  "brands": [
+   "Volkswagen"
+  ],
+  "products": [
+   {
+    "brand": "Volkswagen",
+    "model": "EU Data Act"
+   }
+  ],
+  "driver": "vw_group",
+  "support_tier": "native",
+  "capabilities": [],
+  "usages": [],
+  "auth_type": "local",
+  "params": [
+   {
+    "name": "vin",
+    "label": "Stelnummer (VIN)",
+    "type": "string",
+    "required": false,
+    "secret": false
+   },
+   {
+    "name": "timeout",
+    "label": "timeout",
+    "type": "string",
+    "required": false,
+    "secret": false
+   },
+   {
+    "name": "coarsecurrent",
+    "label": "coarsecurrent",
+    "type": "string",
+    "required": false,
+    "secret": false
+   },
+   {
+    "name": "welcomecharge",
+    "label": "welcomecharge",
+    "type": "string",
+    "required": false,
+    "secret": false
+   },
+   {
+    "name": "streaming",
+    "label": "streaming",
+    "type": "string",
+    "required": false,
+    "secret": false
+   }
+  ],
+  "notes": "e-Golf, e-Up, ID family\n\nUses the vehicle data provided under the EU Data Act through the [VW group\nportal](https://eu-data-act.vwgroup-datahub.com). Log in with the credentials\nof the Volkswagen app / We Connect.\n\nPrerequisite (one-time, in a browser): log in to the portal, confirm the\nconsent screen, link the vehicle and enable a continuous data request\n(every 15 minutes). Without this activatio",
+  "source": "evcc-mit"
+ },
+ {
+  "template": "vwgroup-datahub",
+  "brands": [
+   "Volkswagen",
+   "Audi",
+   "Škoda",
+   "Seat",
+   "Cupra"
+  ],
+  "products": [
+   {
+    "brand": "Volkswagen",
+    "model": "EU Data Act"
+   },
+   {
+    "brand": "Audi",
+    "model": "EU Data Act"
+   },
+   {
+    "brand": "Škoda",
+    "model": "EU Data Act"
+   },
+   {
+    "brand": "Seat",
+    "model": "EU Data Act"
+   },
+   {
+    "brand": "Cupra",
+    "model": "EU Data Act"
+   }
+  ],
+  "driver": "generic_oauth",
+  "support_tier": "template",
+  "capabilities": [],
+  "usages": [],
+  "auth_type": "local",
+  "params": [
+   {
+    "name": "vin",
+    "label": "Stelnummer (VIN)",
+    "type": "string",
+    "required": false,
+    "secret": false
+   },
+   {
+    "name": "brand",
+    "label": "Brand",
+    "type": "choice",
+    "required": true,
+    "secret": false,
+    "choices": [
+     "Volkswagen",
+     "Audi",
+     "Skoda",
+     "Seat",
+     "Cupra"
+    ]
+   },
+   {
+    "name": "coarsecurrent",
+    "label": "coarsecurrent",
+    "type": "string",
+    "required": false,
+    "secret": false
+   },
+   {
+    "name": "welcomecharge",
+    "label": "welcomecharge",
+    "type": "string",
+    "required": false,
+    "secret": false
+   },
+   {
+    "name": "streaming",
+    "label": "streaming",
+    "type": "string",
+    "required": false,
+    "secret": false
+   }
+  ],
+  "notes": "Uses the vehicle data provided under the EU Data Act through the [VW group\nportal](https://eu-data-act.vwgroup-datahub.com). Log in with the credentials\nof the respective brand app (We Connect, myAudi, MyŠkoda, SEAT/CUPRA Connect).\n\nPrerequisite (one-time, in a browser): log in to the portal, confirm the\nconsent screen, link the vehicle and enable a continuous data request\n(every 15 minutes). With",
+  "source": "evcc-mit"
+ },
+ {
+  "template": "zero",
+  "brands": [
+   "Zero Motorcycles"
+  ],
+  "products": [
+   {
+    "brand": "Zero Motorcycles",
+    "model": ""
+   }
+  ],
+  "driver": "generic_oauth",
+  "support_tier": "template",
+  "capabilities": [],
+  "usages": [],
+  "auth_type": "local",
+  "params": [
+   {
+    "name": "vin",
+    "label": "Stelnummer (VIN)",
+    "type": "string",
+    "required": false,
+    "secret": false
+   }
+  ],
+  "notes": "",
+  "source": "evcc-mit"
+ }
+]

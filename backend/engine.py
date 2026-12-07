@@ -1,0 +1,929 @@
+"""Real-time EV charging, solar surplus, main-fuse load balancing, and ledger engine."""
+from __future__ import annotations
+
+import asyncio
+import logging
+import time as time_mod
+from datetime import UTC, datetime, time, timedelta
+from typing import Any
+from zoneinfo import ZoneInfo
+
+import httpx
+
+from .commute import compute_commute_advice, fetch_weather_forecast
+from .core import plan as plan_core
+from .core import solar as solar_core
+from .core.control import Action, ChargerState, Controller
+from .db import Database, utcnow_iso
+from .drivers.chargers import (
+    ChargerDriver,
+    ChargerTelemetry,
+    EaseeChargerDriver,
+    GoeChargerDriver,
+    HaBridgeChargerDriver,
+    OcppChargerDriver,
+    SimulatorChargerDriver,
+    WallboxChargerDriver,
+    ZaptecChargerDriver,
+)
+from .drivers.ocpp_server import OcppCentralSystem
+from .drivers.prices import PriceProvider
+from .drivers.solar_meters import (
+    FroniusHttpDriver,
+    HaBridgeSolarDriver,
+    HomeWizardP1Driver,
+    ModbusHuaweiDriver,
+    ModbusSunSpecDriver,
+    Shelly3EMDriver,
+    SimulatorSolarDriver,
+    SiteTelemetry,
+    SolarMeterDriver,
+)
+from .drivers.vehicles import VehicleDriver, build_vehicle_driver
+
+_LOGGER = logging.getLogger(__name__)
+LOCAL_TZ = ZoneInfo("Europe/Copenhagen")
+
+
+class ChargingEngine:
+    def __init__(self, db: Database, ocpp: OcppCentralSystem) -> None:
+        self.db = db
+        self.ocpp = ocpp
+        self.prices = PriceProvider()
+        self.charger_drivers: dict[str, ChargerDriver] = {}
+        self.solar_drivers: dict[str, SolarMeterDriver] = {}
+        self.vehicle_drivers: dict[str, VehicleDriver] = {}
+        self.controllers: dict[str, Controller] = {}
+        self.regulators: dict[str, solar_core.SolarRegulator] = {}
+        self._phase_switch_since: dict[str, datetime] = {}
+        self._cloud_dip_since: dict[str, datetime] = {}
+        self._battery_locked: bool = False
+        self._ha_cache_ts: float = 0.0
+        self._ha_status: dict[str, Any] = {"configured": False, "connected": False, "url": "", "message": "Selvstændig drift (uden Home Assistant)"}
+        self.live_state: dict[str, Any] = {
+            "updated_at": None,
+            "price_now": None,
+            "co2_now": None,
+            "price_source": "none",
+            "site": {},
+            "chargers": {},
+            "vehicles": {},
+            "ocpp_connected": [],
+        }
+        self._active_sessions: dict[str, dict[str, Any]] = {}
+        self._ws_clients: set[Any] = set()
+        self._task: asyncio.Task | None = None
+        self._running = False
+        self.reload_drivers()
+
+    def reload_drivers(self) -> None:
+        settings = self.db.get_settings()
+        ha_url = settings.get("ha_url", "")
+        ha_token = settings.get("ha_token", "")
+
+        # Keep existing simulator instances so live sliders persist
+        new_chargers: dict[str, ChargerDriver] = {}
+        for ch in self.db.list_rows("chargers"):
+            cid = ch["id"]
+            drv = ch["driver"]
+            cfg = ch.get("config") or {}
+            if drv == "simulator" and isinstance(self.charger_drivers.get(cid), SimulatorChargerDriver):
+                sim = self.charger_drivers[cid]
+                sim.max_current = float(ch["max_current"])
+                sim.phases = int(ch["phases"])
+                new_chargers[cid] = sim
+            elif drv == "simulator":
+                new_chargers[cid] = SimulatorChargerDriver(ch)
+            elif drv == "ocpp":
+                new_chargers[cid] = OcppChargerDriver(self.ocpp, str(cfg.get("cp_id") or cid), int(ch["phases"]))
+            elif drv == "zaptec":
+                new_chargers[cid] = ZaptecChargerDriver(cfg, int(ch["phases"]))
+            elif drv == "easee":
+                new_chargers[cid] = EaseeChargerDriver(cfg, int(ch["phases"]))
+            elif drv == "wallbox":
+                new_chargers[cid] = WallboxChargerDriver(cfg, int(ch["phases"]))
+            elif drv == "goe":
+                new_chargers[cid] = GoeChargerDriver(str(cfg.get("host") or ""), int(ch["phases"]))
+            elif drv == "ha_bridge":
+                new_chargers[cid] = HaBridgeChargerDriver(ha_url, ha_token, cfg, int(ch["phases"]))
+            else:
+                new_chargers[cid] = SimulatorChargerDriver(ch)
+            self.controllers.setdefault(cid, Controller())
+            self.regulators.setdefault(cid, solar_core.SolarRegulator())
+        self.charger_drivers = new_chargers
+
+        new_solar: dict[str, SolarMeterDriver] = {}
+        for site in self.db.list_rows("solar_sites"):
+            sid = site["id"]
+            drv = site["driver"]
+            cfg = site.get("config") or {}
+            if drv == "simulator" and isinstance(self.solar_drivers.get(sid), SimulatorSolarDriver):
+                new_solar[sid] = self.solar_drivers[sid]
+            elif drv == "simulator":
+                new_solar[sid] = SimulatorSolarDriver(cfg)
+            elif drv == "shelly_3em":
+                new_solar[sid] = Shelly3EMDriver(
+                    str(cfg.get("host") or ""),
+                    str(cfg.get("username") or "admin"),
+                    str(cfg.get("password") or ""),
+                )
+            elif drv == "homewizard_p1":
+                new_solar[sid] = HomeWizardP1Driver(str(cfg.get("host") or ""))
+            elif drv == "fronius_http":
+                new_solar[sid] = FroniusHttpDriver(str(cfg.get("host") or ""))
+            elif drv == "modbus_huawei":
+                new_solar[sid] = ModbusHuaweiDriver(cfg)
+            elif drv == "modbus_sunspec":
+                new_solar[sid] = ModbusSunSpecDriver(cfg)
+            elif drv == "ha_bridge":
+                new_solar[sid] = HaBridgeSolarDriver(ha_url, ha_token, cfg)
+            else:
+                new_solar[sid] = SimulatorSolarDriver(cfg)
+        self.solar_drivers = new_solar
+
+        new_vehicles: dict[str, VehicleDriver] = {}
+        for v in self.db.list_rows("vehicles"):
+            vid = v["id"]
+
+            def _make_saver(vehicle_id: str):
+                def _save_tokens(updated_cfg: dict[str, Any]) -> None:
+                    self.db.save_vehicle({"api_config": updated_cfg}, vehicle_id)
+                return _save_tokens
+
+            new_vehicles[vid] = build_vehicle_driver(v, ha_url, ha_token, on_token_refresh=_make_saver(vid))
+        self.vehicle_drivers = new_vehicles
+
+    async def sync_vehicle(self, vehicle_id: str, force_wake: bool = False) -> dict[str, Any]:
+        drv = self.vehicle_drivers.get(vehicle_id)
+        if not drv:
+            return {"ok": False, "error": "Ukendt bil"}
+        if force_wake:
+            await drv.wake_up()
+            await asyncio.sleep(2)
+        if hasattr(drv, "_last_poll"):
+            drv._last_poll = 0.0  # bypass cache for explicit sync
+        tel = await drv.poll()
+        if tel.online:
+            upd: dict[str, Any] = {"last_api_sync": utcnow_iso()}
+            if tel.soc is not None:
+                upd["soc"] = round(tel.soc, 1)
+            if tel.range_km is not None:
+                upd["range_km"] = round(tel.range_km, 1)
+            if tel.plugged is not None:
+                upd["plugged"] = tel.plugged
+            if tel.charging is not None:
+                upd["charging"] = tel.charging
+            prev_tel = dict(self.db.get_archive(f"veh_tel_{vehicle_id}") or {})
+            prev_tel.update(tel.extra or {})
+            prev_tel["awake"] = bool(tel.awake)
+            self.db.set_archive(f"veh_tel_{vehicle_id}", prev_tel)
+            self.db.save_vehicle(upd, vehicle_id)
+        return {
+            "ok": tel.online,
+            "soc": tel.soc,
+            "range_km": tel.range_km,
+            "plugged": tel.plugged,
+            "charging": tel.charging,
+            "awake": tel.awake,
+            "error": tel.error,
+        }
+
+    async def start(self) -> None:
+        self._running = True
+        await self.prices.refresh_if_due(self.db.get_settings(), force=True)
+        await self.tick()
+        self._task = asyncio.create_task(self._loop(), name="evledger_engine")
+
+    async def stop(self) -> None:
+        self._running = False
+        if self._task:
+            self._task.cancel()
+            try:
+                await self._task
+            except asyncio.CancelledError:
+                pass
+
+    async def _loop(self) -> None:
+        while self._running:
+            try:
+                await asyncio.sleep(10)
+                await self.tick()
+            except asyncio.CancelledError:
+                break
+            except Exception:
+                _LOGGER.exception("Engine tick failed")
+
+    async def check_ha_connection(self, force: bool = False) -> dict[str, Any]:
+        settings = self.db.get_settings()
+        ha_url = (settings.get("ha_url") or "").strip().rstrip("/")
+        ha_token = (settings.get("ha_token") or "").strip()
+        if not ha_url or not ha_token:
+            self._ha_status = {
+                "configured": False,
+                "connected": False,
+                "url": "",
+                "message": "Selvstændig drift (uden Home Assistant)",
+            }
+            self._ha_cache_ts = time_mod.time()
+            return self._ha_status
+        if not force and (time_mod.time() - self._ha_cache_ts) < 60:
+            return self._ha_status
+        try:
+            async with httpx.AsyncClient(timeout=4.0) as client:
+                r = await client.get(
+                    f"{ha_url}/api/",
+                    headers={"Authorization": f"Bearer {ha_token}"},
+                )
+                if r.status_code == 200:
+                    self._ha_status = {
+                        "configured": True,
+                        "connected": True,
+                        "url": ha_url,
+                        "message": "Home Assistant forbundet",
+                    }
+                else:
+                    self._ha_status = {
+                        "configured": True,
+                        "connected": False,
+                        "url": ha_url,
+                        "message": f"Home Assistant svarede HTTP {r.status_code}",
+                    }
+        except Exception as err:
+            self._ha_status = {
+                "configured": True,
+                "connected": False,
+                "url": ha_url,
+                "message": f"Kunne ikke nå Home Assistant ({err.__class__.__name__})",
+            }
+        self._ha_cache_ts = time_mod.time()
+        return self._ha_status
+
+    async def tick(self) -> dict[str, Any]:
+        now = datetime.now(UTC)
+        now_local = now.astimezone(LOCAL_TZ)
+        # Daily consistent SQLite online backup (runs at most once per calendar day)
+        today_stamp = now_local.strftime("%Y-%m-%d")
+        if getattr(self, "_last_backup_day", None) != today_stamp:
+            try:
+                self.db.create_backup(keep=14)
+                self._last_backup_day = today_stamp
+            except Exception as exc:
+                _LOGGER.warning("Daily backup failed: %s", exc)
+        settings = self.db.get_settings()
+        await self.prices.refresh_if_due(settings)
+        ha_info = await self.check_ha_connection()
+
+        vehicles_list = self.db.list_rows("vehicles")
+        # Background poll of vehicle APIs (respects per-driver cache & sleep)
+        for v in vehicles_list:
+            vdrv = self.vehicle_drivers.get(v["id"])
+            if vdrv and v.get("api_driver") not in ("", "manual", None):
+                vtel = await vdrv.poll()
+                if vtel.online:
+                    tel_key = f"veh_tel_{v['id']}"
+                    prev_tel = dict(self.db.get_archive(tel_key) or {})
+                    changed_tel = prev_tel.get("awake") != bool(vtel.awake) or bool(vtel.extra)
+                    prev_tel.update(vtel.extra or {})
+                    prev_tel["awake"] = bool(vtel.awake)
+                    if changed_tel:
+                        self.db.set_archive(tel_key, prev_tel)
+                    if vtel.soc is not None:
+                        v["soc"] = round(vtel.soc, 1)
+                        upd: dict[str, Any] = {"soc": v["soc"], "last_api_sync": utcnow_iso()}
+                        if vtel.range_km is not None:
+                            v["range_km"] = round(vtel.range_km, 1)
+                            upd["range_km"] = v["range_km"]
+                        if vtel.plugged is not None:
+                            v["plugged"] = vtel.plugged
+                            upd["plugged"] = vtel.plugged
+                        if vtel.charging is not None:
+                            v["charging"] = vtel.charging
+                            upd["charging"] = vtel.charging
+                        self.db.save_vehicle(upd, v["id"])
+        vehicles_by_id = {v["id"]: v for v in vehicles_list}
+        chargers_list = self.db.list_rows("chargers")
+        solar_list = self.db.list_rows("solar_sites")
+        circuits_by_id = {c["id"]: c for c in self.db.list_rows("circuits")}
+
+        # 1. Poll chargers first to know current charging power
+        charger_tel: dict[str, ChargerTelemetry] = {}
+        total_charger_w = 0.0
+        for ch in chargers_list:
+            drv = self.charger_drivers.get(ch["id"])
+            tel = await drv.poll() if drv else ChargerTelemetry()
+            charger_tel[ch["id"]] = tel
+            total_charger_w += max(tel.power_w, 0.0)
+
+        # 2. Poll primary solar/grid site
+        site_tel = SiteTelemetry()
+        active_site = next((s for s in solar_list if s.get("enabled")), None)
+        if active_site and active_site["id"] in self.solar_drivers:
+            site_tel = await self.solar_drivers[active_site["id"]].poll(total_charger_w)
+
+        surplus_res = solar_core.surplus(site_tel.grid_w, total_charger_w, site_tel.battery_w)
+        sun_to_car_w = solar_core.from_sun(site_tel.grid_w, total_charger_w, site_tel.battery_w)
+
+        # 3. Compute plan & control per charger/vehicle
+        price_now = self.prices.current_price(now)
+        co2_now = self.prices.current_co2(now)
+        live_vehicles: dict[str, Any] = {}
+        live_chargers: dict[str, Any] = {}
+
+        recent_trips = self.db.list_trips(limit=400)
+        for v in vehicles_list:
+            v_trips = [t for t in recent_trips if not t.get("vehicle_id") or t.get("vehicle_id") == v["id"]]
+            comm_cfg = v.get("commute_config") or {}
+            weather_by_date = None
+            if isinstance(comm_cfg, dict) and comm_cfg.get("enabled") and comm_cfg.get("home_lat") and comm_cfg.get("home_lon"):
+                weather_by_date = await fetch_weather_forecast(float(comm_cfg["home_lat"]), float(comm_cfg["home_lon"]))
+            commute_advice = compute_commute_advice(
+                v, self.prices.slots, now_local, recent_trips=v_trips, weather_by_date=weather_by_date
+            )
+            plan_info = self._plan_vehicle(v, now_local, commute_advice=commute_advice)
+            live_vehicles[v["id"]] = {
+                **self.db.mask_row(v),
+                **plan_info,
+                "telemetry": self.db.get_archive(f"veh_tel_{v['id']}") or {},
+                "commute_advice": commute_advice,
+            }
+
+        # Pre-calculate hierarchical circuit current budgets across active chargers
+        circuit_budgets: dict[str, float] = {}
+        by_circuit: dict[str, list[dict[str, Any]]] = {}
+        for ch in chargers_list:
+            cid_grp = ch.get("circuit_id")
+            if cid_grp and cid_grp in circuits_by_id and ch.get("enabled", True):
+                by_circuit.setdefault(cid_grp, []).append(ch)
+        for grp_id, members in by_circuit.items():
+            circuit = circuits_by_id[grp_id]
+            active_members = [
+                m for m in members
+                if charger_tel[m["id"]].state in (ChargerState.CHARGING, ChargerState.READY, ChargerState.PAUSED)
+            ] or members
+            total_prio = sum(max(1, int(m.get("priority") or 1)) for m in active_members)
+            avail_a = float(circuit.get("max_current_a") or 25.0)
+            for m in active_members:
+                share = avail_a * (max(1, int(m.get("priority") or 1)) / max(total_prio, 1))
+                circuit_budgets[m["id"]] = round(share, 1)
+
+        any_grid_charging = False
+        phase_switch_enabled = settings.get("phase_switch_enabled", "1") == "1"
+        phase_switch_delay_s = int(settings.get("phase_switch_delay_s") or 180)
+        cloud_buffer_s = int((active_site or {}).get("cloud_buffer_s") or settings.get("solar_cloud_buffer_s") or 180)
+
+        for ch in chargers_list:
+            cid = ch["id"]
+            tel = charger_tel[cid]
+            drv = self.charger_drivers.get(cid)
+            ctrl = self.controllers[cid]
+            reg = self.regulators[cid]
+
+            # Match vehicle (RFID tag takes priority, else active_vehicle_id)
+            vehicle = None
+            if tel.rfid_tag:
+                vehicle = next((v for v in vehicles_list if v.get("rfid_tag") == tel.rfid_tag), None)
+            if vehicle is None and ch.get("active_vehicle_id"):
+                vehicle = vehicles_by_id.get(ch["active_vehicle_id"])
+            if vehicle is None and vehicles_list:
+                vehicle = vehicles_list[0]
+
+            # Simulate SoC increase when simulator is charging
+            if isinstance(drv, SimulatorChargerDriver) and vehicle and tel.state == ChargerState.CHARGING:
+                added_kwh = tel.power_w / 1000.0 * (10.0 / 3600.0) * 0.90
+                new_soc = min(100.0, float(vehicle.get("soc") or 50.0) + added_kwh / max(vehicle["capacity_kwh"], 1.0) * 100.0)
+                vehicle["soc"] = round(new_soc, 2)
+                if new_soc >= 99.0 and vehicle["chemistry"] == "lfp":
+                    self.db.save_vehicle({"soc": vehicle["soc"], "last_full_at": utcnow_iso()}, vehicle["id"])
+                else:
+                    self.db.save_vehicle({"soc": vehicle["soc"]}, vehicle["id"])
+
+            # Main fuse & hierarchical circuit load balancing (L1/L2/L3)
+            main_fuse_a = float(ch.get("main_fuse_a") or 25.0)
+            max_ch_a = float(ch.get("max_current") or 16.0)
+            min_ch_a = max(6.0, float(ch.get("min_current") or 6.0))
+            phases = int(tel.phases or ch.get("phases") or 3)
+            fuse_limit_a = min(max_ch_a, circuit_budgets.get(cid, max_ch_a))
+            fuse_throttled = cid in circuit_budgets and circuit_budgets[cid] < max_ch_a
+            if site_tel.phase_a is not None:
+                charger_per_phase_a = tel.power_w / (230.0 * max(phases, 1)) if tel.state == ChargerState.CHARGING else 0.0
+                house_max_phase_a = max(0.0, max(site_tel.phase_a) - charger_per_phase_a)
+                headroom_a = max(0.0, main_fuse_a - house_max_phase_a - 1.0)  # 1 A safety margin
+                if headroom_a < fuse_limit_a:
+                    fuse_limit_a = headroom_a
+                    fuse_throttled = True
+
+            # Automatic 1P<->3P phase switching with hysteresis (evcc-style)
+            phase_switched = False
+            if (
+                phase_switch_enabled
+                and ch.get("supports_phase_switch")
+                and drv
+                and vehicle
+                and vehicle["charge_mode"] in ("solar", "solar_cheapest")
+                and not live_vehicles[vehicle["id"]].get("charge_now")
+            ):
+                min_3p_w = min_ch_a * 3 * 230.0  # e.g. 4140 W
+                min_1p_w = min_ch_a * 1 * 230.0  # e.g. 1380 W
+                want_phases = phases
+                if phases == 3 and min_1p_w <= surplus_res.watts < min_3p_w - 200:
+                    want_phases = 1
+                elif phases == 1 and surplus_res.watts >= min_3p_w + 200:
+                    want_phases = 3
+                if want_phases != phases:
+                    since = self._phase_switch_since.setdefault(cid, now)
+                    if (now - since).total_seconds() >= phase_switch_delay_s:
+                        if await drv.set_phases(want_phases):
+                            phases = want_phases
+                            phase_switched = True
+                            self._phase_switch_since.pop(cid, None)
+                else:
+                    self._phase_switch_since.pop(cid, None)
+
+            # Desired charging decision
+            desired = False
+            desired_amps = min(max_ch_a, fuse_limit_a)
+            status_text = "idle"
+            if vehicle:
+                v_live = live_vehicles[vehicle["id"]]
+                mode = vehicle["charge_mode"]
+                soc = float(vehicle.get("soc") or 0.0)
+                eff_target = float(v_live["effective_target_soc"])
+
+                reg.update(surplus_res.watts, now, phases, min_ch_a)
+                # Cloud buffer: keep solar charging alive at min_ch_a during brief cloud dips
+                solar_on = reg.on
+                if tel.state == ChargerState.CHARGING and mode in ("solar", "solar_cheapest"):
+                    if not solar_on:
+                        dip_since = self._cloud_dip_since.setdefault(cid, now)
+                        if (now - dip_since).total_seconds() < cloud_buffer_s:
+                            solar_on = True
+                    else:
+                        self._cloud_dip_since.pop(cid, None)
+                else:
+                    self._cloud_dip_since.pop(cid, None)
+
+                min_soc = float(vehicle.get("min_soc") or 0.0)
+                cheap_limit = vehicle.get("cheap_price_limit")
+                cheap_override = (
+                    cheap_limit is not None
+                    and price_now is not None
+                    and price_now <= float(cheap_limit)
+                    and mode in ("smart", "cheapest", "solar", "solar_cheapest")
+                )
+
+                if not ch.get("enabled", True) or mode in ("off", "pause", "manual"):
+                    desired = False
+                    status_text = "paused" if mode in ("off", "pause") else "manual"
+                elif soc >= eff_target - 0.5:
+                    desired = False
+                    status_text = "target_reached"
+                elif fuse_limit_a < min_ch_a:
+                    desired = False
+                    status_text = "fuse_overload_protection"
+                elif min_soc > 0 and soc < min_soc - 0.5:
+                    desired = True
+                    any_grid_charging = True
+                    status_text = "emergency_min_soc"
+                elif mode == "now":
+                    desired = True
+                    any_grid_charging = True
+                    status_text = "charging_now"
+                elif cheap_override:
+                    desired = True
+                    any_grid_charging = True
+                    status_text = "cheap_price_override"
+                elif mode == "solar":
+                    # Respect NMC top_up_soc before top-up window
+                    solar_cap = v_live.get("solar_target_soc", eff_target)
+                    desired = solar_on and soc < solar_cap - 0.5
+                    desired_amps = min(
+                        solar_core.current_for(surplus_res.watts, phases, min_ch_a, max_ch_a),
+                        fuse_limit_a,
+                    )
+                    status_text = "solar_charging" if desired else "waiting_solar"
+                elif mode == "solar_cheapest":
+                    if v_live["charge_now"]:
+                        desired = True
+                        any_grid_charging = True
+                        status_text = "scheduled_charging"
+                    else:
+                        solar_cap = v_live.get("solar_target_soc", eff_target)
+                        desired = solar_on and soc < solar_cap - 0.5
+                        desired_amps = min(
+                            solar_core.current_for(surplus_res.watts, phases, min_ch_a, max_ch_a),
+                            fuse_limit_a,
+                        )
+                        status_text = "solar_charging" if desired else "waiting_cheap_or_solar"
+                else:
+                    desired = bool(v_live["charge_now"])
+                    if desired:
+                        any_grid_charging = True
+                    status_text = "scheduled_charging" if desired else "waiting_cheap"
+
+                v_live["charge_status"] = status_text
+
+            # Apply charger commands
+            ctrl.observe(tel.state, now)
+            if ch.get("enabled", True) and drv and (not vehicle or vehicle["charge_mode"] != "manual"):
+                action = ctrl.decide(desired, now)
+                if action == Action.START:
+                    await drv.set_current(max(min_ch_a, desired_amps))
+                    await drv.start()
+                elif action == Action.STOP:
+                    await drv.stop()
+                elif desired and tel.state in (ChargerState.CHARGING, ChargerState.READY, ChargerState.PAUSED):
+                    target_a = max(min_ch_a, min(max_ch_a, round(desired_amps)))
+                    if abs(target_a - tel.current_a) >= 1.0:
+                        await drv.set_current(target_a)
+
+            # Track active charging session in SQLite ledger
+            self._track_session(ch, tel, vehicle, price_now, co2_now, sun_to_car_w, settings.get("currency", "DKK"))
+
+            # Physical charging efficiency, loss, remaining kWh & live ETA
+            eff_power_w = tel.power_w if tel.power_w > 300 else (max_ch_a * phases * 230.0)
+            eff = self._estimate_efficiency(eff_power_w)
+            loss_w = round(tel.power_w * (1.0 - eff), 0) if tel.state == ChargerState.CHARGING and tel.power_w > 50 else 0.0
+            rem_batt_kwh = 0.0
+            rem_grid_kwh = 0.0
+            eta_min: int | None = None
+            est_finish: str | None = None
+            if vehicle:
+                v_live = live_vehicles[vehicle["id"]]
+                cur_soc = float(vehicle.get("soc") or 0.0)
+                eff_tgt = float(v_live.get("effective_target_soc") or 80.0)
+                cap_kwh = float(vehicle.get("capacity_kwh") or 60.0)
+                rem_batt_kwh = max(0.0, (eff_tgt - cur_soc) / 100.0 * cap_kwh)
+                rem_grid_kwh = rem_batt_kwh / max(eff, 0.70)
+                taper_min = 15 if eff_tgt >= 99.0 and rem_batt_kwh > 0.2 else 0
+                if tel.state == ChargerState.CHARGING and tel.power_w > 300 and rem_grid_kwh > 0.05:
+                    eta_min = int(round((rem_grid_kwh / (tel.power_w / 1000.0)) * 60.0)) + taper_min
+                    est_finish = (now_local + timedelta(minutes=eta_min)).isoformat()
+                elif v_live.get("blocks"):
+                    est_finish = v_live["blocks"][-1]["end"]
+                    try:
+                        dt_end = datetime.fromisoformat(est_finish)
+                        eta_min = max(0, int((dt_end.astimezone(UTC) - now).total_seconds() // 60))
+                    except ValueError:
+                        eta_min = None
+
+            # Human-readable Danish live explanation of what is happening right now
+            explain = self._explain_status(status_text, tel, vehicle, live_vehicles.get(vehicle["id"]) if vehicle else None, sun_to_car_w, phases, fuse_throttled, fuse_limit_a, self._battery_locked)
+
+            live_chargers[cid] = {
+                **self.db.mask_row(ch),
+                "state": tel.state.value,
+                "power_w": round(tel.power_w, 1),
+                "energy_kwh": round(tel.energy_kwh, 3),
+                "current_a": round(tel.current_a, 1),
+                "active_phases": phases,
+                "phase_switched": phase_switched,
+                "online": tel.online,
+                "rfid_tag": tel.rfid_tag,
+                "desired": desired,
+                "status": status_text,
+                "status_explain": explain,
+                "fuse_limit_a": round(fuse_limit_a, 1),
+                "fuse_throttled": fuse_throttled,
+                "active_vehicle_name": vehicle["name"] if vehicle else None,
+                "efficiency_pct": round(eff * 100.0, 1),
+                "charging_loss_w": loss_w,
+                "remaining_battery_kwh": round(rem_batt_kwh, 2),
+                "remaining_grid_kwh": round(rem_grid_kwh, 2),
+                "eta_minutes": eta_min,
+                "estimated_finish_at": est_finish,
+                "solar_power_w": round(sun_to_car_w, 1) if tel.state == ChargerState.CHARGING else 0.0,
+                "grid_power_w": round(max(0.0, tel.power_w - sun_to_car_w), 1) if tel.state == ChargerState.CHARGING else 0.0,
+            }
+
+        # Home battery grid-charge lock (prevent discharging home battery into EV during cheap grid charging)
+        want_batt_lock = bool(
+            any_grid_charging
+            and active_site
+            and active_site.get("battery_grid_lock", True)
+            and settings.get("battery_grid_lock", "1") == "1"
+        )
+        if active_site and active_site["id"] in self.solar_drivers and want_batt_lock != self._battery_locked:
+            await self.solar_drivers[active_site["id"]].set_battery_grid_lock(want_batt_lock)
+            self._battery_locked = want_batt_lock
+
+        active_drv_name = (active_site or {}).get("driver", "")
+        has_solar = bool(
+            (active_site and active_drv_name not in ("shelly_3em", "homewizard_p1"))
+            or (site_tel.pv_w and site_tel.pv_w > 5.0)
+        )
+        has_battery = bool(site_tel.battery_soc is not None or (site_tel.battery_w is not None and abs(site_tel.battery_w) > 1.0))
+
+        self.live_state = {
+            "updated_at": now.isoformat(),
+            "price_now": price_now,
+            "co2_now": co2_now,
+            "price_source": self.prices.last_source,
+            "currency": settings.get("currency", "DKK"),
+            "site": {
+                "grid_w": site_tel.grid_w,
+                "pv_w": site_tel.pv_w,
+                "house_w": site_tel.house_w,
+                "battery_w": site_tel.battery_w,
+                "battery_soc": site_tel.battery_soc,
+                "battery_grid_locked": self._battery_locked,
+                "has_solar": has_solar,
+                "has_battery": has_battery,
+                "phase_a": list(site_tel.phase_a) if site_tel.phase_a else None,
+                "surplus_w": round(surplus_res.watts, 1),
+                "surplus_reason": surplus_res.reason,
+                "sun_to_car_w": round(sun_to_car_w, 1),
+                "charger_total_w": round(total_charger_w, 1),
+                "online": site_tel.online,
+            },
+            "chargers": live_chargers,
+            "vehicles": live_vehicles,
+            "circuits": list(circuits_by_id.values()),
+            "ocpp_connected": self.ocpp.list_connected(),
+            "ha": ha_info,
+            "stats": self.db.session_stats(),
+        }
+        await self._broadcast_ws()
+        return self.live_state
+
+    @staticmethod
+    def _estimate_efficiency(power_w: float) -> float:
+        """Realistic EV AC charging efficiency accounting for ~280 W awake overhead + 6% OBC conversion loss."""
+        p = max(1200.0, float(power_w or 11000.0))
+        net = max(0.0, (p - 280.0) * 0.94)
+        return max(0.72, min(0.93, net / p))
+
+    @staticmethod
+    def _explain_status(
+        status: str,
+        tel: ChargerTelemetry,
+        vehicle: dict[str, Any] | None,
+        v_live: dict[str, Any] | None,
+        sun_to_car_w: float,
+        phases: int,
+        fuse_throttled: bool,
+        fuse_limit_a: float,
+        battery_locked: bool,
+    ) -> str:
+        if not vehicle or not v_live:
+            return "Ingen bil tilknyttet ladeboksen endnu."
+        if tel.state == ChargerState.DISCONNECTED:
+            return "Ladekabel er ikke tilsluttet bilen."
+        target = round(float(v_live.get("effective_target_soc") or 80))
+        ready = vehicle.get("ready_by", "07:00")
+        kw = tel.power_w / 1000.0
+        sun_kw = sun_to_car_w / 1000.0
+        nxt_s = v_live.get("next_start")
+        nxt_hhmm = nxt_s[11:16] if isinstance(nxt_s, str) and len(nxt_s) >= 16 else None
+        extra = []
+        if fuse_throttled:
+            extra.append(f"droslet til {fuse_limit_a:.0f} A af hovedsikring")
+        if battery_locked:
+            extra.append("husbatteri net-låst")
+        if v_live.get("lfp_calibration_due"):
+            extra.append("LFP 100 %-kalibrering aktiv")
+        tail = f" ({', '.join(extra)})." if extra else "."
+
+        if status == "target_reached":
+            return f"Målet på {target} % er nået — ladning er færdig{tail}"
+        if status == "paused":
+            return "Ladning er sat på pause (Tilstand: Fra)."
+        if status == "manual":
+            return "Manuel tilstand — EV Ledger styrer ikke ladeboksen."
+        if status == "fuse_overload_protection":
+            return f"Midlertidigt sat på pause for at beskytte hovedsikringen (kun {fuse_limit_a:.1f} A ledig)."
+        if status == "emergency_min_soc":
+            min_s = round(float(vehicle.get("min_soc") or 20))
+            return f"🚨 Nødopladning op til minimumsgrænsen ({min_s} %) med fuld styrke uanset elpris{tail}"
+        if status == "cheap_price_override":
+            lim = vehicle.get("cheap_price_limit")
+            return f"💸 Ultra-billig strøm (under {float(lim):.2f} kr/kWh) — lader straks op til {target} %{tail}"
+        if status == "solar_charging":
+            return f"Lader på soloverskud med {kw:.1f} kW ({tel.current_a:.0f} A · {phases}P) — heraf {sun_kw:.1f} kW direkte fra solen{tail}"
+        if status in ("scheduled_charging", "charging_now"):
+            grid_kw = max(0.0, kw - sun_kw)
+            src = f"{sun_kw:.1f} kW sol + {grid_kw:.1f} kW elnet" if sun_kw >= 0.2 else f"{kw:.1f} kW fra elnettet"
+            why = "straks-ladning" if status == "charging_now" else f"billigste tidsrum mod {target} % kl. {ready}"
+            return f"Lader nu ({why}): {src} ({tel.current_a:.0f} A · {phases}P){tail}"
+        if status == "waiting_solar":
+            return f"Venter på nok soloverskud (kræver min. {1.4 if phases == 1 else 4.1:.1f} kW ved {phases}P){tail}"
+        if status in ("waiting_cheap", "waiting_cheap_or_solar"):
+            if v_live.get("deferred_reason"):
+                return f"{v_live['deferred_reason']} — lader automatisk når det billigste vindue rammer{tail}"
+            if nxt_hhmm:
+                cost = v_live.get("planned_cost")
+                cost_txt = f" (est. {cost:.1f} kr)" if cost is not None else ""
+                return f"Venter på billigere strøm: næste planlagte ladeblok starter kl. {nxt_hhmm} for at nå {target} % kl. {ready}{cost_txt}{tail}"
+            return f"Venter på billige timer eller soloverskud mod {target} % kl. {ready}{tail}"
+        return f"Klar til ladning ({target} % kl. {ready}){tail}"
+
+    def _plan_vehicle(self, v: dict[str, Any], now_local: datetime, commute_advice: dict[str, Any] | None = None) -> dict[str, Any]:
+        # Parse deadline & target: 1) One-time trip, 2) Week-optimization strategy, 3) Week plan, 4) Daily ready_by
+        eff_target = float(v["target_soc"])
+        active_schedule_label: str | None = None
+        deferred_reason: str | None = None
+        deadline: datetime | None = None
+        one_time_active = False
+        DAYS_DA = ["Mandag", "Tirsdag", "Onsdag", "Torsdag", "Fredag", "Lørdag", "Søndag"]
+
+        # 1) One-time trip override (highest priority, auto-clears once passed)
+        ot_raw = str(v.get("one_time_deadline") or "").strip()
+        if ot_raw:
+            try:
+                ot_dt = datetime.fromisoformat(ot_raw)
+                if ot_dt.tzinfo is None:
+                    ot_dt = ot_dt.replace(tzinfo=LOCAL_TZ)
+                else:
+                    ot_dt = ot_dt.astimezone(LOCAL_TZ)
+                if ot_dt > now_local + timedelta(minutes=2):
+                    deadline = ot_dt
+                    eff_target = float(v.get("one_time_target_soc") or 100.0)
+                    one_time_active = True
+                    active_schedule_label = f"🚀 Engangstur: {DAYS_DA[ot_dt.weekday()]} {ot_dt.strftime('%d/%m kl. %H:%M')} ({round(eff_target)} %)"
+                else:
+                    # Expired one-time trip -> auto-clear in DB
+                    self.db.save_vehicle({"one_time_deadline": "", "one_time_target_soc": None}, v["id"])
+                    v["one_time_deadline"] = ""
+                    v["one_time_target_soc"] = None
+            except Exception:
+                pass
+
+        # 2) Automatic week-optimization strategy ("week_safe" / "week_cheapest") using commute_advice
+        strategy = str(v.get("plan_strategy") or "daily")
+        if deadline is None and strategy in ("week_safe", "week_cheapest") and isinstance(commute_advice, dict) and commute_advice.get("enabled"):
+            if commute_advice.get("action") != "charge_today":
+                opt = commute_advice.get("safe_option") if strategy == "week_safe" else commute_advice.get("cheapest_option")
+                if not opt:
+                    opt = commute_advice.get("cheapest_option") or commute_advice.get("safe_option")
+                if isinstance(opt, dict) and opt.get("date"):
+                    today_iso = now_local.date().isoformat()
+                    if opt["date"] > today_iso:
+                        try:
+                            d_obj = datetime.fromisoformat(opt["date"]).date()
+                            hh, mm = map(int, str(v.get("ready_by", "07:00")).split(":")[:2])
+                            # Target ready_by the morning AFTER the chosen cheap night (or same date morning if cheap window is overnight)
+                            cand_dt = datetime(d_obj.year, d_obj.month, d_obj.day, hh, mm, tzinfo=LOCAL_TZ)
+                            if cand_dt <= now_local + timedelta(hours=6):
+                                cand_dt = cand_dt + timedelta(days=1)
+                            deadline = cand_dt
+                            icon = "🛡️" if strategy == "week_safe" else "⭐"
+                            sav = opt.get("savings_kr")
+                            sav_txt = f" · sparer ~{round(sav)} kr" if sav and sav > 0 else ""
+                            deferred_reason = f"{icon} Venter til {opt.get('label', opt['date'])} ({opt.get('best_price', '?')} kr/kWh{sav_txt})"
+                            active_schedule_label = deferred_reason
+                        except Exception:
+                            pass
+
+        # 3) Weekly per-day plan
+        if deadline is None and v.get("week_plan_enabled") and isinstance(v.get("week_plan"), dict):
+            wp = v["week_plan"]
+            for offset in range(0, 8):
+                cand_date = (now_local + timedelta(days=offset)).date()
+                wd = str(cand_date.weekday())
+                day_cfg = wp.get(wd)
+                if not isinstance(day_cfg, dict) or not day_cfg.get("enabled"):
+                    continue
+                try:
+                    hh, mm = map(int, str(day_cfg.get("ready_by", "07:00")).split(":")[:2])
+                    cand_dt = datetime(cand_date.year, cand_date.month, cand_date.day, hh, mm, tzinfo=LOCAL_TZ)
+                except Exception:
+                    continue
+                if cand_dt > now_local + timedelta(minutes=5):
+                    deadline = cand_dt
+                    eff_target = float(day_cfg.get("target_soc", eff_target))
+                    active_schedule_label = f"{DAYS_DA[cand_date.weekday()]} kl. {hh:02d}:{mm:02d} ({round(eff_target)} %)"
+                    break
+
+        if deadline is None:
+            try:
+                hh, mm = map(int, str(v.get("ready_by", "07:00")).split(":"))
+                ready_clock = time(hh, mm)
+            except Exception:
+                ready_clock = time(7, 0)
+            deadline = plan_core.next_deadline(now_local, ready_clock)
+
+        # LFP 100 % periodic calibration check
+        lfp_cal_due = False
+        lfp_days_since: int | None = None
+        if v["chemistry"] == "lfp":
+            if v.get("last_full_at"):
+                try:
+                    dt_full = datetime.fromisoformat(v["last_full_at"])
+                    lfp_days_since = max(0, (datetime.now(UTC) - dt_full).days)
+                except ValueError:
+                    lfp_days_since = None
+            cal_days = int(v.get("lfp_calibration_days") or 0)
+            if cal_days > 0 and (lfp_days_since is None or lfp_days_since >= cal_days):
+                eff_target = 100.0
+                lfp_cal_due = True
+
+        # NMC battery-sparing top-up
+        top_up_soc = None
+        solar_target_soc = eff_target
+        if v["chemistry"] == "nmc" and v.get("nmc_top_up") and eff_target > float(v.get("top_up_soc", 80.0)):
+            top_up_soc = float(v.get("top_up_soc", 80.0))
+            window_h = float(v.get("top_up_window_h", 3.0))
+            if (deadline.astimezone(UTC) - now_local.astimezone(UTC)).total_seconds() > window_h * 3600:
+                solar_target_soc = min(eff_target, top_up_soc)
+
+        mode = v.get("charge_mode", "smart")
+        plan_mode = plan_core.MODE_SMART if mode == "solar_cheapest" else mode
+        if plan_mode not in (plan_core.MODE_SMART, plan_core.MODE_NOW, plan_core.MODE_PRICE_CAP, plan_core.MODE_FIXED, plan_core.MODE_OFF, plan_core.MODE_MANUAL):
+            plan_mode = plan_core.MODE_SMART
+
+        timeline = plan_core.build_timeline(now_local, self.prices.slots, deadline + timedelta(hours=2))
+        inp = plan_core.ScheduleInput(
+            mode=plan_mode,
+            soc=v.get("soc"),
+            target_soc=eff_target,
+            capacity_kwh=float(v["capacity_kwh"]),
+            efficiency=0.90,
+            power_kw=11.0,
+            price_factor=1.0,
+            timeline=timeline,
+            constraints=(plan_core.Constraint(deadline.astimezone(UTC), eff_target),),
+            price_cap=float(v.get("price_cap", 2.0)) if plan_mode == plan_core.MODE_PRICE_CAP else None,
+            min_soc=float(v.get("min_soc", 20.0)),
+            top_up_soc=top_up_soc,
+            top_up_window_h=float(v.get("top_up_window_h", 3.0)),
+        )
+        sched = plan_core.build_schedule(inp, now_local.astimezone(UTC))
+        blocks = [
+            {
+                "start": b.start.astimezone(LOCAL_TZ).isoformat(),
+                "end": b.end.astimezone(LOCAL_TZ).isoformat(),
+                "kwh": round(b.kwh, 2),
+                "cost": round(b.cost, 2),
+            }
+            for b in sched.blocks
+        ]
+        nxt = sched.next_block(now_local.astimezone(UTC))
+        return {
+            "effective_target_soc": eff_target,
+            "solar_target_soc": solar_target_soc,
+            "lfp_calibration_due": lfp_cal_due,
+            "lfp_days_since_full": lfp_days_since,
+            "deadline": deadline.isoformat(),
+            "active_schedule_label": active_schedule_label,
+            "deferred_reason": deferred_reason,
+            "one_time_active": one_time_active,
+            "charge_now": False if (deferred_reason and (deadline - now_local).total_seconds() > 20 * 3600) else sched.charge_now,
+            "planned_kwh": round(sched.energy_kwh, 2),
+            "planned_cost": round(sched.cost, 2) if sched.cost is not None else None,
+            "next_start": nxt.start.astimezone(LOCAL_TZ).isoformat() if nxt else None,
+            "next_end": nxt.end.astimezone(LOCAL_TZ).isoformat() if nxt else None,
+            "blocks": blocks,
+        }
+
+    def _track_session(
+        self,
+        ch: dict[str, Any],
+        tel: ChargerTelemetry,
+        vehicle: dict[str, Any] | None,
+        price_now: float | None,
+        co2_now: float | None,
+        sun_to_car_w: float,
+        currency: str,
+    ) -> None:
+        cid = ch["id"]
+        active = self._active_sessions.get(cid)
+        if tel.state == ChargerState.CHARGING:
+            if active is None:
+                is_guest = bool(tel.rfid_tag and (not vehicle or vehicle.get("rfid_tag") != tel.rfid_tag))
+                active = self.db.add_session({
+                    "vehicle_id": None if is_guest else (vehicle["id"] if vehicle else None),
+                    "vehicle_name": "Gæstebil" if is_guest else (vehicle["name"] if vehicle else "Ukendt bil"),
+                    "charger_id": cid,
+                    "charger_name": ch["name"],
+                    "rfid_tag": tel.rfid_tag,
+                    "kind": "guest" if is_guest else "home",
+                    "currency": currency,
+                })
+                active["_last_energy"] = tel.energy_kwh
+                active["_solar_kwh"] = 0.0
+                self._active_sessions[cid] = active
+            else:
+                delta_kwh = max(0.0, tel.energy_kwh - float(active.get("_last_energy", tel.energy_kwh)))
+                if delta_kwh > 0:
+                    solar_frac = min(1.0, max(0.0, sun_to_car_w / max(tel.power_w, 1.0))) if tel.power_w > 50 else 0.0
+                    active["_solar_kwh"] = float(active.get("_solar_kwh", 0.0)) + delta_kwh * solar_frac
+                    active["kwh"] = round(float(active.get("kwh", 0.0)) + delta_kwh, 3)
+                    grid_kwh = delta_kwh * (1.0 - solar_frac)
+                    active["cost"] = round(float(active.get("cost", 0.0)) + grid_kwh * (price_now or 0.0), 2)
+                    active["solar_share_pct"] = round((active["_solar_kwh"] / max(active["kwh"], 1e-6)) * 100.0, 1)
+                    active["avg_co2_g"] = co2_now
+                    active["_last_energy"] = tel.energy_kwh
+                    self.db.add_session(active)
+        elif active is not None:
+            active["ended_at"] = utcnow_iso()
+            self.db.add_session(active)
+            self._active_sessions.pop(cid, None)
+
+    async def _broadcast_ws(self) -> None:
+        dead = []
+        for ws in list(self._ws_clients):
+            try:
+                await ws.send_json({"type": "state", "data": self.live_state})
+            except Exception:
+                dead.append(ws)
+        for ws in dead:
+            self._ws_clients.discard(ws)

@@ -1,0 +1,496 @@
+<!doctype html>
+<html lang="da">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>EV Ledger Server</title>
+  <link rel="icon" type="image/png" href="static/icon.png" />
+  <link rel="stylesheet" href="static/vendor/leaflet.css" />
+  <link rel="stylesheet" href="static/styles.css" />
+  <script src="static/vendor/leaflet.js"></script>
+</head>
+<body>
+  <div id="auth-screen" class="auth-wrap hidden">
+    <div class="auth-card">
+      <div class="brand-badge">⚡ EV Ledger Server</div>
+      <h1 id="auth-title">Log ind</h1>
+      <p id="auth-subtitle" class="muted">Selvstændig elbil-, solcelle- og energistyring</p>
+      <form id="auth-form">
+        <label>Brugernavn<input id="auth-user" required autocomplete="username" placeholder="fx admin" /></label>
+        <label id="auth-name-wrap" class="hidden">Visningsnavn<input id="auth-display" placeholder="fx John" /></label>
+        <label>Adgangskode<input id="auth-pass" type="password" required minlength="6" autocomplete="current-password" placeholder="Mindst 6 tegn" /></label>
+        <div id="auth-err" class="error hidden"></div>
+        <button type="submit" class="btn primary full" id="auth-btn">Log ind</button>
+      </form>
+    </div>
+  </div>
+
+  <div id="app" class="hidden">
+    <header class="topbar">
+      <div class="topbar-left">
+        <span class="logo">⚡ EV Ledger</span>
+        <span class="pill" id="pill-price">– kr/kWh</span>
+        <span class="pill green" id="pill-co2">– g CO₂</span>
+        <span class="pill standalone" id="pill-ha-mode">🟢 Selvstændig drift</span>
+      </div>
+      <nav class="tabs" id="nav-tabs">
+        <button data-tab="dashboard" class="tab active">Overblik</button>
+        <button data-tab="devices" class="tab">Biler & Ladere</button>
+        <button data-tab="catalog" class="tab admin-only">Katalog & Login</button>
+        <button data-tab="sessions" class="tab">Regnskab</button>
+        <button data-tab="settings" class="tab admin-only">Indstillinger</button>
+      </nav>
+      <div class="topbar-right">
+        <span class="muted small" id="user-badge"></span>
+        <button class="btn ghost small" id="btn-logout">Log ud</button>
+      </div>
+    </header>
+
+    <main class="container">
+      <!-- DASHBOARD -->
+      <section id="tab-dashboard" class="tab-panel">
+        <div id="hero-cockpit" class="card hero-cockpit"></div>
+
+        <div id="energy-cards" style="display:none">
+          <div id="card-solar"><div id="val-pv"></div><div id="sub-surplus"></div></div>
+          <div id="card-house"><div id="val-house"></div><div id="sub-phases"></div></div>
+          <div id="card-battery"><div id="val-batt"></div><div id="sub-batt-w"></div></div>
+          <div id="card-grid"><div id="val-grid"></div><div id="sub-grid-dir"></div></div>
+        </div>
+        <div id="energy-flow" style="display:none"></div>
+        <span id="flow-summary" style="display:none"></span>
+
+        <div id="hero-mode-bar" class="mt"></div>
+
+        <div id="commute-timeline-strip" class="mt"></div>
+
+        <div class="card mt">
+          <div class="card-head">
+            <div>
+              <h2>📈 Ladeplan, Elpriser &amp; Forventet Batteri (SoC)</h2>
+              <p class="muted small" id="plan-headline">Viser præcis hvornår bilen lader og hvorfor</p>
+            </div>
+            <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">
+              <div class="chart-range-pills" id="chart-res-pills" title="Skift mellem 15-minutters priser og timepriser">
+                <button type="button" class="body-pill active" data-res="15m">15 min</button>
+                <button type="button" class="body-pill" data-res="1h">1 time</button>
+              </div>
+              <div class="chart-range-pills" id="chart-range-pills">
+                <button type="button" class="body-pill" data-hours="12">12t</button>
+                <button type="button" class="body-pill active" data-hours="24">24t</button>
+                <button type="button" class="body-pill" data-hours="36">36t</button>
+                <button type="button" class="body-pill" data-hours="168">7d</button>
+              </div>
+              <span class="muted small" id="price-source-label">Energi Data Service</span>
+            </div>
+          </div>
+          <div id="price-stats" class="price-stats-bar"></div>
+          <div id="price-chart" class="plan-svg-wrap" style="position:relative"></div>
+          <div id="plan-blocks" class="plan-blocks-strip"></div>
+        </div>
+
+        <details class="card mt evl-fold" id="commute-fold">
+          <summary class="evl-fold-head">
+            <span>🧭 <strong>Pendling &amp; ladeplan</strong> <span class="muted small" id="commute-fold-sum"></span></span>
+            <span class="evl-chev" aria-hidden="true">▾</span>
+          </summary>
+          <div id="commute-advisor-card"></div>
+        </details>
+
+        <details class="card mt evl-fold" id="charge-fold">
+          <summary class="evl-fold-head">
+            <span>⚡ <strong>Opladning &amp; mål</strong> <span class="muted small" id="charge-fold-sum"></span></span>
+            <span class="evl-chev" aria-hidden="true">▾</span>
+          </summary>
+          <div id="chargers-grid" class="grid-2"></div>
+        </details>
+
+        <details class="card mt evl-fold" id="tyres-fold">
+          <summary class="evl-fold-head">
+            <span>❄️ <strong>Hjul &amp; dækforbrug</strong> <span class="muted small" id="tyres-fold-sum"></span></span>
+            <span class="evl-chev" aria-hidden="true">▾</span>
+          </summary>
+          <div id="tyres-overview-card"></div>
+        </details>
+
+        <details class="card mt evl-fold" id="history-fold" open>
+          <summary class="evl-fold-head">
+            <span>📊 <strong>Kørsel &amp; økonomi</strong> <span class="muted small" id="history-fold-sum"></span></span>
+            <span class="evl-chev" aria-hidden="true">▾</span>
+          </summary>
+          <div id="history-overview-card"></div>
+        </details>
+      </section>
+
+      <!-- DEVICES -->
+      <section id="tab-devices" class="tab-panel hidden">
+        <div class="grid-2">
+          <div class="card">
+            <div class="card-head"><h2>🚗 Biler</h2><span class="muted small">Tesla LFP/NMC, Mercedes EQA m.fl.</span></div>
+            <div id="vehicles-list"></div>
+            <form id="add-vehicle-form" class="mini-form admin-only">
+              <h3>Tilføj bil</h3>
+              <div class="form-row">
+                <input id="v-name" placeholder="Bilnavn (fx EQA 250+)" required />
+                <select id="v-model"></select>
+              </div>
+              <div class="form-row">
+                <input id="v-rfid" placeholder="RFID-brik (valgfri)" />
+                <button class="btn primary" type="submit">Tilføj bil</button>
+              </div>
+            </form>
+          </div>
+
+          <div class="card">
+            <div class="card-head"><h2>⚡ Ladebokse & OCPP</h2><span class="pill" id="ocpp-url-pill">OCPP :8887</span></div>
+            <div id="chargers-list"></div>
+            <form id="add-charger-form" class="mini-form admin-only">
+              <h3>Tilføj ladeboks</h3>
+              <div class="form-row">
+                <input id="c-name" placeholder="Navn (fx Carport Zaptec)" required />
+                <select id="c-driver">
+                  <option value="ocpp">OCPP 1.6J (lokal)</option>
+                  <option value="zaptec">Zaptec Cloud (login)</option>
+                  <option value="easee">Easee Cloud (login)</option>
+                  <option value="goe">go-e / Wattpilot (lokal HTTP)</option>
+                  <option value="ha_bridge" class="ha-only">Home Assistant Bridge</option>
+                  <option value="simulator">Simulator</option>
+                </select>
+              </div>
+              <div class="form-row">
+                <input id="c-max-a" type="number" value="16" min="6" max="32" placeholder="Max A" />
+                <input id="c-fuse-a" type="number" value="25" min="10" max="63" placeholder="Hovedsikring A" />
+                <input id="c-extra" placeholder="OCPP ID / IP / HA switch-entity" />
+                <button class="btn primary" type="submit">Tilføj lader</button>
+              </div>
+            </form>
+          </div>
+        </div>
+      </section>
+
+      <!-- CATALOG & PUBLIC API LOGIN -->
+      <section id="tab-catalog" class="tab-panel hidden">
+        <div class="card">
+          <div class="card-head">
+            <div>
+              <h2>📚 Enhedskatalog & Offentligt API-login</h2>
+              <p class="muted small" id="cat-stats">Indlæser kartotek...</p>
+            </div>
+            <div class="cat-subtabs" id="cat-subtabs">
+              <button class="btn small primary" data-cat="ev">🚗 Elbiler & API</button>
+              <button class="btn small ghost" data-cat="charger">⚡ Ladebokse</button>
+              <button class="btn small ghost" data-cat="meter">☀️ Solceller & Målere</button>
+            </div>
+          </div>
+
+          <div class="form-row mt-sm">
+            <input id="cat-search" placeholder="Søg mærke eller model (fx Tesla, Mercedes, Zaptec, Huawei, Fronius, Shelly...)" />
+            <label class="inline-check"><input type="checkbox" id="cat-native-only" /> Kun fuldt indbyggede drivere</label>
+          </div>
+
+          <div id="cat-wizard" class="wizard-box hidden mt-sm"></div>
+          <div id="cat-results" class="cat-grid mt-sm"></div>
+        </div>
+      </section>
+
+      <!-- SESSIONS & FULL HISTORY -->
+      <section id="tab-sessions" class="tab-panel hidden">
+        <div class="card" style="padding:14px 16px">
+          <div class="form-row" style="align-items:center;flex-wrap:wrap">
+            <strong style="margin-right:4px">📅 Periode:</strong>
+            <select id="hist-year" style="max-width:140px"><option value="all">Alle år</option></select>
+            <select id="hist-month" style="max-width:165px">
+              <option value="all">Alle måneder</option>
+              <option value="01">Januar</option><option value="02">Februar</option><option value="03">Marts</option>
+              <option value="04">April</option><option value="05">Maj</option><option value="06">Juni</option>
+              <option value="07">Juli</option><option value="08">August</option><option value="09">September</option>
+              <option value="10">Oktober</option><option value="11">November</option><option value="12">December</option>
+            </select>
+            <select id="hist-kind" style="max-width:155px">
+              <option value="all">Alle ladetyper</option>
+              <option value="home">Hjemmeladning</option>
+              <option value="public">Offentlig ladning</option>
+            </select>
+            <span class="muted small" id="hist-period-label" style="margin-left:auto">Viser hele historikken</span>
+          </div>
+        </div>
+
+        <div class="grid-4 mt" id="history-kpi-cards">
+          <div class="card stat"><div class="label">⚡ Ladet i periode</div><div class="value" id="hist-kwh">–</div><div class="sub muted" id="hist-sessions">– sessioner</div></div>
+          <div class="card stat"><div class="label">💸 Ladepris i periode</div><div class="value" id="hist-cost">–</div><div class="sub muted" id="hist-avg">Gns.: – kr/kWh</div></div>
+          <div class="card stat"><div class="label">🛣️ Kørt i periode</div><div class="value" id="hist-km">–</div><div class="sub muted" id="hist-trips">– ture</div></div>
+          <div class="card stat"><div class="label">🧭 Km-tæller / Gns.</div><div class="value" id="hist-odo">–</div><div class="sub muted" id="hist-whkm">–</div></div>
+        </div>
+
+        <div class="card mt">
+          <div class="card-head">
+            <div>
+              <h2 id="hist-chart-title">📈 Månedligt forbrug &amp; udgift</h2>
+              <p class="muted small" id="hist-chart-sub">Hold musen over søjlerne for præcise tal</p>
+            </div>
+            <div class="chart-range-pills" id="hist-chart-mode">
+              <button type="button" class="body-pill active" data-hmode="kwh">⚡ kWh</button>
+              <button type="button" class="body-pill" data-hmode="cost">💸 Pris (kr)</button>
+              <button type="button" class="body-pill" data-hmode="km">🛣️ Kørt (km)</button>
+            </div>
+          </div>
+          <div id="hist-chart" class="plan-svg-wrap" style="position:relative"></div>
+        </div>
+
+        <div class="settings-subnav mt" id="history-subnav">
+          <button type="button" class="subtab active" data-hsub="charges">⚡ Ladesessioner</button>
+          <button type="button" class="subtab" data-hsub="trips">🛣️ Køreture</button>
+        </div>
+
+        <div class="card" id="history-pane-charges">
+          <div class="card-head">
+            <h2>📊 Laderegnskab (SQLite)</h2>
+            <div style="display:flex;gap:8px;flex-wrap:wrap">
+              <a href="api/export/sessions.csv" class="btn primary small">Eksportér ladninger CSV</a>
+              <a href="api/backup/download" class="btn ghost small">💾 Download fuld backup (.zip)</a>
+            </div>
+          </div>
+          <div class="table-wrap">
+            <table>
+              <thead><tr><th>Start</th><th>Bil</th><th>Sted / Lader</th><th>Type</th><th>Batteri</th><th>kWh</th><th>Pris</th><th>Kr/kWh</th></tr></thead>
+              <tbody id="sessions-body"></tbody>
+            </table>
+          </div>
+        </div>
+
+        <div class="card hidden" id="history-pane-trips">
+          <div class="card-head">
+            <h2>🛣️ Køreture (Historik)</h2>
+            <a href="api/export/trips.csv" class="btn primary small">Eksportér ture CSV</a>
+          </div>
+          <div class="table-wrap">
+            <table>
+              <thead><tr><th>Start</th><th>Bil</th><th>Distance</th><th>Km-tæller</th><th>Batteri</th><th>Udetemp</th></tr></thead>
+              <tbody id="trips-body"></tbody>
+            </table>
+          </div>
+        </div>
+      </section>
+
+      <!-- SETTINGS (FULL-WIDTH SUB-TABS) -->
+      <section id="tab-settings" class="tab-panel hidden">
+        <div class="settings-subnav" id="settings-subnav">
+          <button type="button" class="subtab active" data-sub="prices">💸 Elpriser &amp; Strømligning</button>
+          <button type="button" class="subtab" data-sub="schedule">📅 Ugeskema</button>
+          <button type="button" class="subtab" data-sub="control">⚡ Styring &amp; Sikringer</button>
+          <button type="button" class="subtab" data-sub="users">👥 Brugere &amp; Roller</button>
+          <button type="button" class="subtab" data-sub="ha">🏠 Home Assistant &amp; API</button>
+        </div>
+
+        <form id="settings-form">
+          <!-- SUBTAB 1: ELPRISER & STRØMLIGNING (FULL WIDTH) -->
+          <div class="settings-pane" data-pane="prices">
+            <div class="card">
+              <div class="card-head">
+                <div>
+                  <h2>💸 Elpriser &amp; Strømligning</h2>
+                  <p class="muted small">Vælg dit postnummer og din nøjagtige danske eludbyder — så beregnes spotpris, nettariffer, elafgift og moms automatisk.</p>
+                </div>
+                <button type="submit" class="btn primary">💾 Gem prisindstillinger</button>
+              </div>
+
+              <div class="stack-form mt-sm">
+                <label>Priskilde
+                  <select id="s-price-source">
+                    <option value="stromligning">Strømligning (alle danske udbydere + netselskabets tariffer &amp; moms)</option>
+                    <option value="energidataservice">Energi Data Service (ren spotpris + manuel tarif)</option>
+                  </select>
+                </label>
+
+                <div id="stromligning-box" class="wizard-box" style="padding:16px;margin:6px 0">
+                  <div class="form-row" style="align-items:center">
+                    <input id="sl-postal" placeholder="Postnummer (fx 8870)" maxlength="4" style="max-width:190px" />
+                    <button type="button" class="btn primary" id="btn-sl-discover">🔍 Find netselskab &amp; udbydere</button>
+                    <label class="inline-check" style="margin-left:auto"><input type="checkbox" id="sl-forecasts" checked /> Inkludér Strømligning prisprognoser</label>
+                  </div>
+                  <div id="sl-supplier-info" class="muted small mt-sm"></div>
+
+                  <div id="sl-company-wrap" class="hidden mt-sm">
+                    <div class="form-row" style="align-items:center">
+                      <input id="sl-filter" placeholder="Søg i alle danske elselskaber og elprodukter (fx Norlys, OK, Andel, Verdo, EWII, Vindstød...)" style="flex:1" />
+                      <button type="button" class="btn primary" id="btn-sl-save">💾 Gem valgt udbyder</button>
+                    </div>
+                    <div id="sl-selected-bar" class="sl-selected-bar mt-sm"></div>
+                    <div class="sl-picker-grid-wide mt-sm">
+                      <div id="sl-company-list" class="sl-company-list" role="listbox" aria-label="Vælg strømudbyder"></div>
+                      <div id="sl-preview" class="sl-preview">
+                        <div class="muted small">Hold musen over eller klik på en strømudbyder til venstre for at se aftalens priser, abonnement og vilkår.</div>
+                      </div>
+                    </div>
+                  </div>
+                </div>
+
+                <div class="form-row">
+                  <label>Prisområde (fallback)<select id="s-area"><option value="DK1">DK1 (Vest)</option><option value="DK2">DK2 (Øst)</option></select></label>
+                  <label>Moms (fx 0.25)<input id="s-vat" type="number" step="0.01" /></label>
+                  <label>Nettarif (fallback kr/kWh)<input id="s-tariff" type="number" step="0.05" /></label>
+                </div>
+              </div>
+            </div>
+          </div>
+
+          <!-- SUBTAB 2: STYRING & SIKRINGER (FULL WIDTH) -->
+          <div class="settings-pane hidden" data-pane="control">
+            <div class="card">
+              <div class="card-head">
+                <h2>⚡ Avanceret Ladestyring (Faseskift, Batterilås &amp; Skybuffer)</h2>
+                <button type="submit" class="btn primary">💾 Gem styring</button>
+              </div>
+              <div class="stack-form mt-sm">
+                <div class="form-row">
+                  <label class="inline-check"><input type="checkbox" id="s-phase-switch" /> Automatisk 1P↔3P faseskift på understøttede ladere</label>
+                  <label>Faseskift-forsinkelse (sekunder)<input id="s-phase-delay" type="number" min="30" max="900" step="10" /></label>
+                </div>
+                <div class="form-row">
+                  <label class="inline-check"><input type="checkbox" id="s-batt-lock" /> Lås husbatteri mod afladning under netladning</label>
+                  <label>Skybuffer ved solladning (sekunder)<input id="s-cloud-buf" type="number" min="0" max="600" step="15" /></label>
+                </div>
+              </div>
+            </div>
+          </div>
+
+          <!-- SUBTAB 4 (PART A): HOME ASSISTANT CONNECTION -->
+          <div class="settings-pane hidden" data-pane="ha">
+            <div class="card">
+              <div class="card-head">
+                <div>
+                  <h2>🏠 Home Assistant-forbindelse (Valgfri)</h2>
+                  <p class="muted small">Lad felterne stå tomme for 100 % selvstændig drift uden Home Assistant.</p>
+                </div>
+                <span class="pill standalone" id="settings-ha-badge">Selvstændig</span>
+              </div>
+              <div class="stack-form mt-sm">
+                <label>Home Assistant URL<input id="s-ha-url" placeholder="http://homeassistant.local:8123" /></label>
+                <label>Home Assistant Long-Lived Token<input id="s-ha-token" type="password" placeholder="Indsæt token for at tilkoble HA..." /></label>
+                <div class="form-row">
+                  <button type="submit" class="btn primary">💾 Gem HA-forbindelse</button>
+                  <button type="button" class="btn ghost" id="btn-test-ha">🔌 Test HA-forbindelse</button>
+                  <button type="button" class="btn danger small ha-only" id="btn-disconnect-ha">Afbryd HA</button>
+                </div>
+              </div>
+            </div>
+          </div>
+        </form>
+
+        <!-- SUBTAB: UGESKEMA (FULL WIDTH) -->
+        <div class="settings-pane hidden" data-pane="schedule">
+          <div class="card">
+            <div class="card-head">
+              <div>
+                <h2>📅 Ugeskema for opladning</h2>
+                <p class="muted small">Sæt forskellige afgangstider og mål-SoC % for hver ugedag (fx 06:45 / 80 % på hverdage og 09:30 / 100 % søndag).</p>
+              </div>
+              <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap">
+                <select id="wp-vehicle" style="max-width:190px"></select>
+                <button type="button" class="btn ghost small" id="btn-wp-copy-weekdays">📋 Kopiér Mandag → Man–Fre</button>
+                <button type="button" class="btn primary" id="btn-wp-save">💾 Gem ugeskema</button>
+              </div>
+            </div>
+            <label class="inline-check mt-sm" style="font-size:14px;color:#e2e8f0">
+              <input type="checkbox" id="wp-enabled" /> <strong>Aktivér ugeskema for denne bil</strong> (tilsidesætter standard *Klar senest*)
+            </label>
+            <div id="wp-days-grid" class="week-grid mt"></div>
+            <div id="wp-status" class="muted small mt-sm"></div>
+          </div>
+
+          <div class="card mt">
+            <div class="card-head">
+              <div>
+                <h2>🧭 Daglig Pendling &amp; Lade-rådgiver</h2>
+                <p class="muted small">Indtast den adresse du kører til i hverdagen — så regner EV Ledger ud, hvor mange dage du kan vente og hvilken dag i ugen strømmen er billigst.</p>
+              </div>
+              <button type="button" class="btn primary" id="btn-cm-save">💾 Gem pendling</button>
+            </div>
+            <label class="inline-check mt-sm" style="font-size:14px;color:#e2e8f0">
+              <input type="checkbox" id="cm-enabled" /> <strong>Aktivér pendler- og laderådgiver</strong>
+            </label>
+            <div class="form-row mt-sm">
+              <label style="position:relative">Hjemmeadresse (valgfri — bruger postnummer hvis tom)
+                <input id="cm-home" autocomplete="off" placeholder="fx Hovedgaden 12, 8000 Aarhus" />
+                <div id="cm-home-suggest" class="place-suggest hidden"></div>
+              </label>
+              <label style="position:relative">Daglig destination (stednavn eller adresse)
+                <input id="cm-dest" autocomplete="off" placeholder="fx Aarhus Universitetshospital eller arbejdsadresse" />
+                <div id="cm-dest-suggest" class="place-suggest hidden"></div>
+              </label>
+              <button type="button" class="btn primary" id="btn-cm-route" style="align-self:flex-end">🔍 Beregn rute (km)</button>
+            </div>
+            <div id="cm-route-info" class="muted small mt-sm"></div>
+            <div class="form-row mt-sm">
+              <label>Kørestrækning tur/retur pr. dag (km)<input id="cm-km" type="number" step="0.5" min="1" max="500" placeholder="fx 65" /></label>
+              <label>Basis-forbrug ved 18 °C (Wh/km)<input id="cm-whkm" type="number" step="5" min="110" max="320" value="175" /></label>
+              <label>Tryg komfort-buffer (%)<input id="cm-comfort" type="number" step="5" min="25" max="60" value="35" /></label>
+            </div>
+            <label class="inline mt-sm" style="margin-top:10px">
+              <input type="checkbox" id="cm-preheat" checked />
+              <span>🔥 Medregn kabine- &amp; batteriforvarmning på kolde dage (&lt; 7 °C)</span>
+            </label>
+            <div class="mt-sm">
+              <div class="muted small" style="margin-bottom:6px">Dage du kører ruten:</div>
+              <div class="dep-presets" id="cm-days-pills">
+                <button type="button" class="dep-chip active" data-day="0">Man</button>
+                <button type="button" class="dep-chip active" data-day="1">Tir</button>
+                <button type="button" class="dep-chip active" data-day="2">Ons</button>
+                <button type="button" class="dep-chip active" data-day="3">Tor</button>
+                <button type="button" class="dep-chip active" data-day="4">Fre</button>
+                <button type="button" class="dep-chip" data-day="5">Lør</button>
+                <button type="button" class="dep-chip" data-day="6">Søn</button>
+              </div>
+            </div>
+            <div id="cm-status" class="muted small mt-sm"></div>
+          </div>
+        </div>
+
+        <!-- SUBTAB 2 (PART B): CIRCUITS -->
+        <div class="settings-pane hidden" data-pane="control">
+          <div class="card mt">
+            <h2>🔌 Sikringsgrupper &amp; Hierarkisk Lastbalancering (Circuits)</h2>
+            <p class="muted small">Del en sikring mellem flere ladebokse efter prioritet, så hovedsikringen aldrig ryger.</p>
+            <div id="circuits-list" class="mt-sm"></div>
+            <form id="add-circuit-form" class="form-row mt-sm">
+              <input id="cir-name" placeholder="Navn (fx Hovedsikring 25A)" required />
+              <input id="cir-amps" type="number" value="25" min="6" max="100" placeholder="Max A" required />
+              <button type="submit" class="btn primary">Tilføj sikringsgruppe</button>
+            </form>
+          </div>
+        </div>
+
+        <!-- SUBTAB 3: BRUGERE & ROLLER -->
+        <div class="settings-pane hidden" data-pane="users">
+          <div class="card">
+            <h2>👥 Brugere &amp; roller (Admin / Familie / Gæst)</h2>
+            <div id="users-list" class="mt-sm"></div>
+            <form id="add-user-form" class="form-row mt-sm">
+              <input id="u-user" placeholder="Brugernavn" required />
+              <input id="u-pass" type="password" placeholder="Adgangskode (min 6)" minlength="6" required />
+              <select id="u-role"><option value="family">Familie</option><option value="guest">Gæst</option><option value="admin">Admin</option></select>
+              <input id="u-rfid" placeholder="RFID-brik (valgfri)" />
+              <button type="submit" class="btn primary">Opret bruger</button>
+            </form>
+          </div>
+        </div>
+
+        <!-- SUBTAB 4 (PART B): API KEYS FOR HA -->
+        <div class="settings-pane hidden" data-pane="ha">
+          <div class="card mt">
+            <h2>🔑 API-nøgler til Home Assistant-integrationen</h2>
+            <p class="muted small">Opret en API-nøgle her og indsæt den i Home Assistant → Tilføj integration → <strong>EV Ledger Server</strong>.</p>
+            <form id="apikey-form" class="form-row mt-sm">
+              <input id="k-name" placeholder="Navn (fx Johns Home Assistant)" required />
+              <button type="submit" class="btn primary">Opret nøgle</button>
+            </form>
+            <div id="new-key-box" class="alert hidden"></div>
+            <div id="apikeys-list" class="mt-sm"></div>
+          </div>
+        </div>
+      </section>
+    </main>
+  </div>
+  <script src="static/app.js"></script>
+</body>
+</html>

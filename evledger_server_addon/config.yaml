@@ -1,0 +1,38 @@
+name: EV Ledger Server
+version: "0.24.0"
+slug: evledger_server
+image: ghcr.io/mrdonnii/evledger-server-addon-{arch}
+description: >-
+  Selvstændig EV-ladestyring, danske elpriser, solcelleoverskud, 7-dages pendler- og
+  vejrrådgiver, hovedsikringsbeskyttelse og OCPP 1.6J — med automatisk Home Assistant-integration.
+url: https://github.com/MRDonnii/evledger-server
+arch:
+  - amd64
+  - aarch64
+init: false
+startup: application
+boot: auto
+homeassistant_api: true
+ingress: true
+ingress_port: 8780
+panel_icon: mdi:ev-station
+panel_title: EV Ledger
+ports:
+  8780/tcp: 8780
+  8887/tcp: 8887
+ports_description:
+  8780/tcp: EV Ledger Web-UI og API
+  8887/tcp: OCPP 1.6J WebSocket-server til ladebokse
+map:
+  - type: data
+    read_only: false
+  - type: homeassistant_config
+    read_only: false
+options:
+  auto_install_integration: true
+  tz: Europe/Copenhagen
+  ocpp_port: 8887
+schema:
+  auto_install_integration: bool
+  tz: str
+  ocpp_port: port

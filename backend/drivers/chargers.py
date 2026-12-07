@@ -1,0 +1,661 @@
+"""Pluggable EV charger drivers: OCPP 1.6J, Zaptec Cloud, Go-e local, HA Bridge, and Simulator."""
+from __future__ import annotations
+
+import logging
+import time
+from dataclasses import dataclass
+from typing import Any
+
+import httpx
+
+from ..core.control import ChargerState
+from .ocpp_server import OcppCentralSystem
+
+_LOGGER = logging.getLogger(__name__)
+
+
+@dataclass
+class ChargerTelemetry:
+    state: ChargerState = ChargerState.UNKNOWN
+    power_w: float = 0.0
+    energy_kwh: float = 0.0
+    current_a: float = 16.0
+    phases: int = 3
+    rfid_tag: str | None = None
+    online: bool = True
+
+
+class ChargerDriver:
+    async def poll(self) -> ChargerTelemetry:
+        raise NotImplementedError
+
+    async def start(self) -> bool:
+        raise NotImplementedError
+
+    async def stop(self) -> bool:
+        raise NotImplementedError
+
+    async def set_current(self, amps: float) -> bool:
+        return False
+
+    async def set_phases(self, phases: int) -> bool:
+        return False
+
+
+class SimulatorChargerDriver(ChargerDriver):
+    """Interactive in-memory charger for instant testing without touching real hardware."""
+
+    def __init__(self, charger_cfg: dict[str, Any]) -> None:
+        self.max_current = float(charger_cfg.get("max_current", 16.0))
+        self.phases = int(charger_cfg.get("phases", 3))
+        self.plugged = True
+        self.charging = False
+        self.current_a = self.max_current
+        self.energy_kwh = 0.0
+        self.rfid_tag: str | None = None
+
+    async def poll(self) -> ChargerTelemetry:
+        if not self.plugged:
+            state = ChargerState.DISCONNECTED
+            power_w = 0.0
+        elif self.charging:
+            state = ChargerState.CHARGING
+            power_w = self.current_a * 230.0 * self.phases
+            self.energy_kwh += power_w / 1000.0 * (10.0 / 3600.0)  # 10s tick
+        else:
+            state = ChargerState.PAUSED
+            power_w = 0.0
+        return ChargerTelemetry(
+            state=state,
+            power_w=round(power_w, 1),
+            energy_kwh=round(self.energy_kwh, 3),
+            current_a=self.current_a,
+            phases=self.phases,
+            rfid_tag=self.rfid_tag,
+            online=True,
+        )
+
+    async def start(self) -> bool:
+        if not self.plugged:
+            return False
+        self.charging = True
+        return True
+
+    async def stop(self) -> bool:
+        self.charging = False
+        return True
+
+    async def set_current(self, amps: float) -> bool:
+        self.current_a = max(6.0, min(self.max_current, float(amps)))
+        return True
+
+    async def set_phases(self, phases: int) -> bool:
+        if phases in (1, 3):
+            self.phases = phases
+            return True
+        return False
+
+
+class OcppChargerDriver(ChargerDriver):
+    STATUS_MAP = {
+        "Available": ChargerState.DISCONNECTED,
+        "Preparing": ChargerState.READY,
+        "Charging": ChargerState.CHARGING,
+        "SuspendedEV": ChargerState.PAUSED,
+        "SuspendedEVSE": ChargerState.PAUSED,
+        "Finishing": ChargerState.PAUSED,
+    }
+
+    def __init__(self, ocpp: OcppCentralSystem, cp_id: str, phases: int = 3) -> None:
+        self.ocpp = ocpp
+        self.cp_id = cp_id
+        self.phases = phases
+
+    async def poll(self) -> ChargerTelemetry:
+        cp = self.ocpp.points.get(self.cp_id)
+        if not cp:
+            return ChargerTelemetry(state=ChargerState.UNKNOWN, online=False)
+        return ChargerTelemetry(
+            state=self.STATUS_MAP.get(cp.status, ChargerState.UNKNOWN),
+            power_w=cp.power_w,
+            energy_kwh=cp.energy_kwh,
+            current_a=cp.current_limit_a,
+            phases=self.phases,
+            rfid_tag=cp.id_tag,
+            online=True,
+        )
+
+    async def start(self) -> bool:
+        return await self.ocpp.remote_start(self.cp_id)
+
+    async def stop(self) -> bool:
+        return await self.ocpp.remote_stop(self.cp_id)
+
+    async def set_current(self, amps: float) -> bool:
+        return await self.ocpp.set_current(self.cp_id, amps)
+
+
+class GoeChargerDriver(ChargerDriver):
+    """Local HTTP v2 API driver for go-eCharger / Fronius Wattpilot (supports 1P<->3P & 6-32 A)."""
+
+    def __init__(self, host: str, phases: int = 3) -> None:
+        self.base = host.rstrip("/") if host.startswith("http") else f"http://{host}"
+        self.phases = phases
+
+    async def poll(self) -> ChargerTelemetry:
+        try:
+            async with httpx.AsyncClient(timeout=5.0) as client:
+                r = await client.get(f"{self.base}/api/status?filter=car,nrg,amp,frc,wh")
+                r.raise_for_status()
+                d = r.json()
+            car = d.get("car", 0)
+            state_map = {1: ChargerState.DISCONNECTED, 2: ChargerState.CHARGING, 3: ChargerState.READY, 4: ChargerState.PAUSED}
+            nrg = d.get("nrg") or []
+            power_w = float(nrg[11]) if len(nrg) > 11 else 0.0
+            return ChargerTelemetry(
+                state=state_map.get(car, ChargerState.UNKNOWN),
+                power_w=power_w,
+                energy_kwh=float(d.get("wh", 0)) / 1000.0,
+                current_a=float(d.get("amp", 16)),
+                phases=self.phases,
+                online=True,
+            )
+        except Exception as err:
+            _LOGGER.debug("go-e poll failed: %s", err)
+            return ChargerTelemetry(state=ChargerState.UNKNOWN, online=False)
+
+    async def start(self) -> bool:
+        return await self._set("frc=2")
+
+    async def stop(self) -> bool:
+        return await self._set("frc=1")
+
+    async def set_current(self, amps: float) -> bool:
+        return await self._set(f"amp={int(max(6, min(32, round(amps))))}")
+
+    async def _set(self, query: str) -> bool:
+        try:
+            async with httpx.AsyncClient(timeout=5.0) as client:
+                r = await client.get(f"{self.base}/api/set?{query}")
+                r.raise_for_status()
+                return True
+        except Exception as err:
+            _LOGGER.warning("go-e command %s failed: %s", query, err)
+            return False
+
+
+class HaBridgeChargerDriver(ChargerDriver):
+    """Controls any charger already configured in Home Assistant (Zaptec, Easee, Wallbox, Monta, Switch)."""
+
+    def __init__(self, ha_url: str, ha_token: str, cfg: dict[str, Any], phases: int = 3) -> None:
+        self.ha_url = ha_url.rstrip("/")
+        self.ha_token = ha_token
+        self.cfg = cfg
+        self.phases = phases
+
+    def _headers(self) -> dict[str, str]:
+        return {"Authorization": f"Bearer {self.ha_token}", "Content-Type": "application/json"}
+
+    async def _get_state(self, client: httpx.AsyncClient, entity_id: str | None) -> str | None:
+        if not entity_id or not self.ha_url or not self.ha_token:
+            return None
+        r = await client.get(f"{self.ha_url}/api/states/{entity_id}", headers=self._headers())
+        if r.status_code != 200:
+            return None
+        return r.json().get("state")
+
+    async def poll(self) -> ChargerTelemetry:
+        if not self.ha_url or not self.ha_token:
+            return ChargerTelemetry(state=ChargerState.UNKNOWN, online=False)
+        try:
+            async with httpx.AsyncClient(timeout=8.0) as client:
+                mode = await self._get_state(client, self.cfg.get("mode_entity"))
+                sw = await self._get_state(client, self.cfg.get("switch_entity"))
+                pwr = await self._get_state(client, self.cfg.get("power_entity"))
+                nrg = await self._get_state(client, self.cfg.get("energy_entity"))
+                cur = await self._get_state(client, self.cfg.get("current_entity"))
+            zmap = {
+                "disconnected": ChargerState.DISCONNECTED,
+                "connected_requesting": ChargerState.READY,
+                "connected_charging": ChargerState.CHARGING,
+                "connected_finished": ChargerState.PAUSED,
+            }
+            if mode in zmap:
+                st = zmap[mode]
+            elif sw == "on":
+                st = ChargerState.CHARGING
+            elif sw == "off":
+                st = ChargerState.PAUSED
+            else:
+                st = ChargerState.UNKNOWN
+            power_w = float(pwr) if pwr and pwr not in ("unknown", "unavailable") else 0.0
+            if 0 < power_w < 50:  # kW -> W heuristic when sensor reports kW
+                power_w *= 1000.0
+            energy_kwh = float(nrg) if nrg and nrg not in ("unknown", "unavailable") else 0.0
+            current_a = float(cur) if cur and cur not in ("unknown", "unavailable") else 16.0
+            return ChargerTelemetry(state=st, power_w=power_w, energy_kwh=energy_kwh, current_a=current_a, phases=self.phases, online=True)
+        except Exception as err:
+            _LOGGER.debug("HA bridge charger poll failed: %s", err)
+            return ChargerTelemetry(state=ChargerState.UNKNOWN, online=False)
+
+    async def start(self) -> bool:
+        return await self._ha_service("switch", "turn_on", self.cfg.get("switch_entity"))
+
+    async def stop(self) -> bool:
+        return await self._ha_service("switch", "turn_off", self.cfg.get("switch_entity"))
+
+    async def set_current(self, amps: float) -> bool:
+        ent = self.cfg.get("current_entity")
+        if not ent:
+            return False
+        return await self._ha_service("number", "set_value", ent, {"value": int(round(amps))})
+
+    async def _ha_service(self, domain: str, service: str, entity_id: str | None, extra: dict | None = None) -> bool:
+        if not entity_id or not self.ha_url or not self.ha_token:
+            return False
+        try:
+            async with httpx.AsyncClient(timeout=8.0) as client:
+                r = await client.post(
+                    f"{self.ha_url}/api/services/{domain}/{service}",
+                    headers=self._headers(),
+                    json={"entity_id": entity_id, **(extra or {})},
+                )
+                r.raise_for_status()
+                return True
+        except Exception as err:
+            _LOGGER.warning("HA bridge service %s.%s failed: %s", domain, service, err)
+            return False
+
+
+class ZaptecChargerDriver(ChargerDriver):
+    """Native Zaptec Cloud API driver (free, no sponsor token required).
+
+    Supports OAuth2 password login, auto-discovery of chargers, live telemetry,
+    start/stop, current control, and 1P<->3P phase switching.
+    """
+
+    BASE_URL = "https://api.zaptec.com"
+
+    def __init__(self, cfg: dict[str, Any], phases: int = 3) -> None:
+        self.cfg = cfg or {}
+        self.charger_id = str(self.cfg.get("id") or self.cfg.get("charger_id") or "")
+        self.user = str(self.cfg.get("user") or self.cfg.get("username") or "")
+        self.password = str(self.cfg.get("password") or "")
+        self.phases = phases
+        self._token = ""
+        self._token_exp = 0.0
+
+    async def _ensure_token(self, client: httpx.AsyncClient) -> str:
+        if self._token and time.time() < self._token_exp - 60:
+            return self._token
+        r = await client.post(
+            f"{self.BASE_URL}/oauth/token",
+            data={
+                "grant_type": "password",
+                "username": self.user,
+                "password": self.password,
+            },
+        )
+        r.raise_for_status()
+        d = r.json()
+        self._token = str(d.get("access_token") or "")
+        self._token_exp = time.time() + float(d.get("expires_in", 3600))
+        return self._token
+
+    @classmethod
+    async def discover(cls, user: str, password: str) -> list[dict[str, Any]]:
+        drv = cls({"user": user, "password": password})
+        async with httpx.AsyncClient(timeout=15.0) as client:
+            tok = await drv._ensure_token(client)
+            r = await client.get(
+                f"{cls.BASE_URL}/api/chargers",
+                headers={"Authorization": f"Bearer {tok}"},
+            )
+            r.raise_for_status()
+            rows = r.json().get("Data") or []
+            return [
+                {
+                    "id": c.get("Id", ""),
+                    "name": c.get("Name") or c.get("DeviceId") or "Zaptec",
+                    "serial": c.get("DeviceId", ""),
+                    "online": bool(c.get("IsOnline")),
+                }
+                for c in rows
+            ]
+
+    async def poll(self) -> ChargerTelemetry:
+        if not self.charger_id or not self.user or not self.password:
+            return ChargerTelemetry(state=ChargerState.UNKNOWN, online=False)
+        try:
+            async with httpx.AsyncClient(timeout=12.0) as client:
+                tok = await self._ensure_token(client)
+                r = await client.get(
+                    f"{self.BASE_URL}/api/chargers/{self.charger_id}/state",
+                    headers={"Authorization": f"Bearer {tok}"},
+                )
+                r.raise_for_status()
+                obs = {int(item["StateId"]): item.get("ValueAsString") for item in r.json() if "StateId" in item}
+            mode = str(obs.get(710) or "")
+            mode_map = {
+                "1": ChargerState.DISCONNECTED,
+                "2": ChargerState.READY,
+                "3": ChargerState.CHARGING,
+                "5": ChargerState.PAUSED,
+            }
+            st = mode_map.get(mode, ChargerState.UNKNOWN)
+            power_w = float(obs.get(513) or 0.0)
+            energy_kwh = float(obs.get(553) or 0.0)
+            c1 = float(obs.get(507) or 0.0)
+            c2 = float(obs.get(508) or 0.0)
+            c3 = float(obs.get(509) or 0.0)
+            cur_a = max(c1, c2, c3) or float(obs.get(510) or 16.0)
+            rfid = obs.get(809) or None
+            return ChargerTelemetry(
+                state=st,
+                power_w=round(power_w, 1),
+                energy_kwh=round(energy_kwh, 3),
+                current_a=round(cur_a, 1),
+                phases=self.phases,
+                rfid_tag=str(rfid) if rfid else None,
+                online=True,
+            )
+        except Exception as err:
+            _LOGGER.debug("Zaptec poll failed: %s", err)
+            return ChargerTelemetry(state=ChargerState.UNKNOWN, online=False)
+
+    async def start(self) -> bool:
+        return await self._send_command(501)
+
+    async def stop(self) -> bool:
+        return await self._send_command(502)
+
+    async def _send_command(self, cmd_id: int) -> bool:
+        if not self.charger_id:
+            return False
+        try:
+            async with httpx.AsyncClient(timeout=12.0) as client:
+                tok = await self._ensure_token(client)
+                r = await client.post(
+                    f"{self.BASE_URL}/api/chargers/{self.charger_id}/sendCommand/{cmd_id}",
+                    headers={"Authorization": f"Bearer {tok}"},
+                )
+                return r.status_code in (200, 202, 204)
+        except Exception as err:
+            _LOGGER.warning("Zaptec command %s failed: %s", cmd_id, err)
+            return False
+
+    async def set_current(self, amps: float) -> bool:
+        if not self.charger_id:
+            return False
+        try:
+            async with httpx.AsyncClient(timeout=12.0) as client:
+                tok = await self._ensure_token(client)
+                r = await client.post(
+                    f"{self.BASE_URL}/api/chargers/{self.charger_id}/update",
+                    headers={"Authorization": f"Bearer {tok}"},
+                    json={"maxChargeCurrent": round(float(amps), 1)},
+                )
+                return r.status_code in (200, 202, 204)
+        except Exception as err:
+            _LOGGER.warning("Zaptec set_current failed: %s", err)
+            return False
+
+    async def set_phases(self, phases: int) -> bool:
+        if phases not in (1, 3) or not self.charger_id:
+            return False
+        try:
+            async with httpx.AsyncClient(timeout=12.0) as client:
+                tok = await self._ensure_token(client)
+                # Zaptec Go/Pro phase switching via maxChargePhases
+                r = await client.post(
+                    f"{self.BASE_URL}/api/chargers/{self.charger_id}/update",
+                    headers={"Authorization": f"Bearer {tok}"},
+                    json={"maxChargePhases": phases},
+                )
+                if r.status_code in (200, 202, 204):
+                    self.phases = phases
+                    return True
+                return False
+        except Exception as err:
+            _LOGGER.warning("Zaptec set_phases failed: %s", err)
+            return False
+
+
+class EaseeChargerDriver(ChargerDriver):
+    """Native Easee Cloud API driver (login, auto-discovery, dynamic current, 1P<->3P)."""
+
+    BASE_URL = "https://api.easee.com/api"
+
+    def __init__(self, cfg: dict[str, Any], phases: int = 3) -> None:
+        self.cfg = cfg or {}
+        self.charger_id = str(self.cfg.get("charger") or self.cfg.get("id") or "")
+        self.user = str(self.cfg.get("user") or self.cfg.get("username") or "")
+        self.password = str(self.cfg.get("password") or "")
+        self.phases = phases
+        self._token = ""
+        self._token_exp = 0.0
+
+    async def _ensure_token(self, client: httpx.AsyncClient) -> str:
+        if self._token and time.time() < self._token_exp - 60:
+            return self._token
+        r = await client.post(
+            f"{self.BASE_URL}/accounts/login",
+            json={"userName": self.user, "password": self.password},
+        )
+        r.raise_for_status()
+        d = r.json()
+        self._token = str(d.get("accessToken") or "")
+        self._token_exp = time.time() + float(d.get("expiresIn", 3600))
+        return self._token
+
+    @classmethod
+    async def discover(cls, user: str, password: str) -> list[dict[str, Any]]:
+        drv = cls({"user": user, "password": password})
+        async with httpx.AsyncClient(timeout=15.0) as client:
+            tok = await drv._ensure_token(client)
+            r = await client.get(
+                f"{cls.BASE_URL}/chargers",
+                headers={"Authorization": f"Bearer {tok}"},
+            )
+            r.raise_for_status()
+            rows = r.json() or []
+            return [
+                {
+                    "id": c.get("id", ""),
+                    "name": c.get("name") or c.get("id", "Easee"),
+                    "serial": c.get("id", ""),
+                    "online": True,
+                }
+                for c in rows
+            ]
+
+    async def poll(self) -> ChargerTelemetry:
+        if not self.charger_id or not self.user or not self.password:
+            return ChargerTelemetry(state=ChargerState.UNKNOWN, online=False)
+        try:
+            async with httpx.AsyncClient(timeout=12.0) as client:
+                tok = await self._ensure_token(client)
+                r = await client.get(
+                    f"{self.BASE_URL}/chargers/{self.charger_id}/state",
+                    headers={"Authorization": f"Bearer {tok}"},
+                )
+                r.raise_for_status()
+                d = r.json()
+            op = int(d.get("chargerOpMode") or 0)
+            op_map = {
+                1: ChargerState.DISCONNECTED,
+                2: ChargerState.PAUSED,
+                3: ChargerState.CHARGING,
+                4: ChargerState.PAUSED,
+                6: ChargerState.READY,
+            }
+            power_w = float(d.get("totalPower") or 0.0) * 1000.0
+            energy_kwh = float(d.get("sessionEnergy") or 0.0)
+            cur_a = float(d.get("dynamicChargerCurrent") or 16.0)
+            return ChargerTelemetry(
+                state=op_map.get(op, ChargerState.UNKNOWN),
+                power_w=round(power_w, 1),
+                energy_kwh=round(energy_kwh, 3),
+                current_a=round(cur_a, 1),
+                phases=self.phases,
+                online=bool(d.get("isOnline", True)),
+            )
+        except Exception as err:
+            _LOGGER.debug("Easee poll failed: %s", err)
+            return ChargerTelemetry(state=ChargerState.UNKNOWN, online=False)
+
+    async def start(self) -> bool:
+        return await self._cmd("resume_charging")
+
+    async def stop(self) -> bool:
+        return await self._cmd("pause_charging")
+
+    async def _cmd(self, action: str) -> bool:
+        if not self.charger_id:
+            return False
+        try:
+            async with httpx.AsyncClient(timeout=12.0) as client:
+                tok = await self._ensure_token(client)
+                r = await client.post(
+                    f"{self.BASE_URL}/chargers/{self.charger_id}/commands/{action}",
+                    headers={"Authorization": f"Bearer {tok}"},
+                )
+                return r.status_code in (200, 202, 204)
+        except Exception as err:
+            _LOGGER.warning("Easee %s failed: %s", action, err)
+            return False
+
+    async def set_current(self, amps: float) -> bool:
+        if not self.charger_id:
+            return False
+        try:
+            async with httpx.AsyncClient(timeout=12.0) as client:
+                tok = await self._ensure_token(client)
+                r = await client.post(
+                    f"{self.BASE_URL}/chargers/{self.charger_id}/settings",
+                    headers={"Authorization": f"Bearer {tok}"},
+                    json={"dynamicChargerCurrent": int(round(amps))},
+                )
+                return r.status_code in (200, 202, 204)
+        except Exception as err:
+            _LOGGER.warning("Easee set_current failed: %s", err)
+            return False
+
+    async def set_phases(self, phases: int) -> bool:
+        if phases not in (1, 3) or not self.charger_id:
+            return False
+        try:
+            async with httpx.AsyncClient(timeout=12.0) as client:
+                tok = await self._ensure_token(client)
+                # Easee phaseMode: 1 = locked 1P, 3 = locked 3P
+                r = await client.post(
+                    f"{self.BASE_URL}/chargers/{self.charger_id}/settings",
+                    headers={"Authorization": f"Bearer {tok}"},
+                    json={"phaseMode": 1 if phases == 1 else 3},
+                )
+                if r.status_code in (200, 202, 204):
+                    self.phases = phases
+                    return True
+                return False
+        except Exception as err:
+            _LOGGER.warning("Easee set_phases failed: %s", err)
+            return False
+
+
+class WallboxChargerDriver(ChargerDriver):
+    """Native Wallbox Cloud API driver (Pulsar Plus, Copper SB, Commander 2)."""
+
+    BASE_URL = "https://api.wall-box.com"
+
+    def __init__(self, cfg: dict[str, Any], phases: int = 3) -> None:
+        self.cfg = cfg or {}
+        self.charger_id = str(self.cfg.get("charger") or self.cfg.get("id") or "")
+        self.user = str(self.cfg.get("user") or self.cfg.get("username") or "")
+        self.password = str(self.cfg.get("password") or "")
+        self.phases = phases
+        self._token = ""
+        self._token_exp = 0.0
+
+    async def _ensure_token(self, client: httpx.AsyncClient) -> str:
+        if self._token and time.time() < self._token_exp - 60:
+            return self._token
+        r = await client.get(
+            f"{self.BASE_URL}/auth/token/user",
+            auth=(self.user, self.password),
+            headers={"Partner": "wallbox"},
+        )
+        r.raise_for_status()
+        self._token = str(r.json().get("jwt") or "")
+        self._token_exp = time.time() + 3600
+        return self._token
+
+    async def poll(self) -> ChargerTelemetry:
+        if not self.charger_id or not self.user or not self.password:
+            return ChargerTelemetry(state=ChargerState.UNKNOWN, online=False)
+        try:
+            async with httpx.AsyncClient(timeout=12.0) as client:
+                tok = await self._ensure_token(client)
+                r = await client.get(
+                    f"{self.BASE_URL}/chargers/status/{self.charger_id}",
+                    headers={"Authorization": f"Bearer {tok}"},
+                )
+                r.raise_for_status()
+                d = r.json()
+            sid = int(d.get("status_id") or 0)
+            if sid in (193, 194, 195):
+                st = ChargerState.CHARGING
+            elif sid in (161, 162, 163):
+                st = ChargerState.DISCONNECTED
+            elif sid in (180, 181, 182, 183, 184, 185, 186, 187, 188, 189):
+                st = ChargerState.PAUSED
+            else:
+                st = ChargerState.READY
+            power_w = float(d.get("charging_power") or 0.0) * 1000.0
+            energy_kwh = float(d.get("added_energy") or 0.0)
+            cur_a = float(d.get("max_charging_current") or 16.0)
+            return ChargerTelemetry(state=st, power_w=round(power_w, 1), energy_kwh=round(energy_kwh, 3), current_a=cur_a, phases=self.phases, online=True)
+        except Exception as err:
+            _LOGGER.debug("Wallbox poll failed: %s", err)
+            return ChargerTelemetry(state=ChargerState.UNKNOWN, online=False)
+
+    async def start(self) -> bool:
+        return await self._action(1)
+
+    async def stop(self) -> bool:
+        return await self._action(2)
+
+    async def _action(self, action_code: int) -> bool:
+        try:
+            async with httpx.AsyncClient(timeout=12.0) as client:
+                tok = await self._ensure_token(client)
+                r = await client.post(
+                    f"{self.BASE_URL}/v3/chargers/{self.charger_id}/remote-action",
+                    headers={"Authorization": f"Bearer {tok}"},
+                    json={"action": action_code},
+                )
+                return r.status_code in (200, 202, 204)
+        except Exception:
+            return False
+
+    async def set_current(self, amps: float) -> bool:
+        try:
+            async with httpx.AsyncClient(timeout=12.0) as client:
+                tok = await self._ensure_token(client)
+                r = await client.put(
+                    f"{self.BASE_URL}/v2/charger/{self.charger_id}",
+                    headers={"Authorization": f"Bearer {tok}"},
+                    json={"maxChargingCurrent": int(round(amps))},
+                )
+                return r.status_code in (200, 202, 204)
+        except Exception:
+            return False
+
+
+async def discover_chargers(driver: str, cfg: dict[str, Any]) -> list[dict[str, Any]]:
+    user = str(cfg.get("user") or cfg.get("username") or "")
+    password = str(cfg.get("password") or "")
+    if driver == "zaptec":
+        return await ZaptecChargerDriver.discover(user, password)
+    if driver == "easee":
+        return await EaseeChargerDriver.discover(user, password)
+    return []

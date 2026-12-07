@@ -1,0 +1,643 @@
+"""Vehicle API & OAuth2 drivers for EV Ledger Server.
+
+Supports:
+- Tesla Fleet API (EU/NA, OAuth2 token refresh, auto-discovery, wake-up)
+- Mercedes-Benz Connected Vehicle API (EMEA/APAC/AMERICAS, OAuth2 token refresh)
+- Generic OAuth2 / Cloud vehicle APIs (VW Group, Hyundai/Kia, BMW/MINI, Volvo/Polestar)
+- Home Assistant Bridge (reads existing HA SoC/range/plugged/charging entities)
+- Manual / Simulator fallback
+"""
+from __future__ import annotations
+
+import logging
+import time
+import urllib.parse
+from dataclasses import dataclass, field
+from typing import Any, Callable
+
+import httpx
+
+_LOGGER = logging.getLogger(__name__)
+
+
+@dataclass
+class VehicleTelemetry:
+    soc: float | None = None
+    range_km: float | None = None
+    plugged: bool | None = None
+    charging: bool | None = None
+    charge_limit_soc: float | None = None
+    odometer_km: float | None = None
+    awake: bool = True
+    online: bool = False
+    error: str = ""
+    extra: dict[str, Any] = field(default_factory=dict)
+
+
+class VehicleDriver:
+    async def poll(self) -> VehicleTelemetry:
+        return VehicleTelemetry(online=False)
+
+    async def wake_up(self) -> bool:
+        return False
+
+
+class ManualVehicleDriver(VehicleDriver):
+    async def poll(self) -> VehicleTelemetry:
+        return VehicleTelemetry(online=True)
+
+
+class HaBridgeVehicleDriver(VehicleDriver):
+    def __init__(self, ha_url: str, ha_token: str, cfg: dict[str, Any]) -> None:
+        self.ha_url = ha_url.rstrip("/")
+        self.ha_token = ha_token
+        self.cfg = cfg
+
+    async def _get(self, client: httpx.AsyncClient, entity_id: str | None) -> str | None:
+        if not entity_id or not self.ha_url or not self.ha_token:
+            return None
+        r = await client.get(
+            f"{self.ha_url}/api/states/{entity_id}",
+            headers={"Authorization": f"Bearer {self.ha_token}"},
+        )
+        if r.status_code != 200:
+            return None
+        val = r.json().get("state")
+        return None if val in (None, "unknown", "unavailable", "") else str(val)
+
+    async def poll(self) -> VehicleTelemetry:
+        if not self.ha_url or not self.ha_token:
+            return VehicleTelemetry(online=False, error="HA URL/token mangler")
+        try:
+            async with httpx.AsyncClient(timeout=8.0) as client:
+                soc_s = await self._get(client, self.cfg.get("soc_entity"))
+                rng_s = await self._get(client, self.cfg.get("range_entity"))
+                plg_s = await self._get(client, self.cfg.get("plugged_entity"))
+                chg_s = await self._get(client, self.cfg.get("charging_entity"))
+            return VehicleTelemetry(
+                soc=float(soc_s) if soc_s is not None else None,
+                range_km=float(rng_s) if rng_s is not None else None,
+                plugged=(plg_s.lower() in ("on", "true", "connected", "charging")) if plg_s else None,
+                charging=(chg_s.lower() in ("on", "true", "charging")) if chg_s else None,
+                online=soc_s is not None,
+            )
+        except Exception as err:
+            return VehicleTelemetry(online=False, error=str(err))
+
+
+class TeslaFleetDriver(VehicleDriver):
+    """Official Tesla Fleet API driver with automatic OAuth2 refresh & wake-up."""
+
+    REGION_BASES = {
+        "EU": "https://fleet-api.prd.eu.vn.cloud.tesla.com",
+        "NA": "https://fleet-api.prd.na.vn.cloud.tesla.com",
+        "CN": "https://fleet-api.prd.cn.vn.cloud.tesla.cn",
+    }
+    TOKEN_URL = "https://auth.tesla.com/oauth2/v3/token"
+    AUTH_URL = "https://auth.tesla.com/oauth2/v3/authorize"
+
+    def __init__(
+        self,
+        cfg: dict[str, Any],
+        on_token_refresh: Callable[[dict[str, Any]], None] | None = None,
+    ) -> None:
+        self.cfg = dict(cfg or {})
+        self.on_token_refresh = on_token_refresh
+        self._last_poll = 0.0
+        self._cached: VehicleTelemetry | None = None
+
+    @property
+    def base_url(self) -> str:
+        region = str(self.cfg.get("region") or "EU").upper()
+        return self.REGION_BASES.get(region, self.REGION_BASES["EU"])
+
+    @classmethod
+    def build_oauth_url(cls, client_id: str, redirect_uri: str, state: str = "evledger") -> str:
+        params = {
+            "response_type": "code",
+            "client_id": client_id,
+            "redirect_uri": redirect_uri,
+            "scope": "openid offline_access vehicle_device_data vehicle_charging_cmds",
+            "state": state,
+        }
+        return f"{cls.AUTH_URL}?{urllib.parse.urlencode(params)}"
+
+    @classmethod
+    async def exchange_code(
+        cls, client_id: str, client_secret: str, code: str, redirect_uri: str, region: str = "EU"
+    ) -> dict[str, Any]:
+        audience = cls.REGION_BASES.get(region.upper(), cls.REGION_BASES["EU"])
+        async with httpx.AsyncClient(timeout=15.0) as client:
+            r = await client.post(
+                cls.TOKEN_URL,
+                data={
+                    "grant_type": "authorization_code",
+                    "client_id": client_id,
+                    "client_secret": client_secret,
+                    "code": code,
+                    "redirect_uri": redirect_uri,
+                    "audience": audience,
+                },
+            )
+            r.raise_for_status()
+            d = r.json()
+            return {
+                "accessToken": d.get("access_token", ""),
+                "refreshToken": d.get("refresh_token", ""),
+                "expires_at": int(time.time()) + int(d.get("expires_in", 28800)),
+            }
+
+    async def _refresh_if_needed(self, client: httpx.AsyncClient, force: bool = False) -> str:
+        access = str(self.cfg.get("accessToken") or "")
+        refresh = str(self.cfg.get("refreshToken") or "")
+        client_id = str(self.cfg.get("clientId") or "")
+        expires_at = float(self.cfg.get("expires_at") or 0)
+        if not force and access and (expires_at == 0 or time.time() < expires_at - 120):
+            return access
+        if not refresh or not client_id:
+            return access
+        r = await client.post(
+            self.TOKEN_URL,
+            data={
+                "grant_type": "refresh_token",
+                "client_id": client_id,
+                "refresh_token": refresh,
+            },
+        )
+        if r.status_code == 200:
+            d = r.json()
+            self.cfg["accessToken"] = d.get("access_token", access)
+            if d.get("refresh_token"):
+                self.cfg["refreshToken"] = d["refresh_token"]
+            self.cfg["expires_at"] = int(time.time()) + int(d.get("expires_in", 28800))
+            if self.on_token_refresh:
+                self.on_token_refresh(self.cfg)
+            return str(self.cfg["accessToken"])
+        return access
+
+    async def discover_vehicles(self) -> list[dict[str, Any]]:
+        async with httpx.AsyncClient(timeout=15.0) as client:
+            token = await self._refresh_if_needed(client)
+            if not token:
+                raise ValueError("accessToken mangler")
+            r = await client.get(
+                f"{self.base_url}/api/1/vehicles",
+                headers={"Authorization": f"Bearer {token}"},
+            )
+            if r.status_code == 401:
+                token = await self._refresh_if_needed(client, force=True)
+                r = await client.get(
+                    f"{self.base_url}/api/1/vehicles",
+                    headers={"Authorization": f"Bearer {token}"},
+                )
+            r.raise_for_status()
+            rows = r.json().get("response") or []
+            return [
+                {
+                    "vin": v.get("vin", ""),
+                    "name": v.get("display_name") or v.get("vin", "Tesla"),
+                    "state": v.get("state", "unknown"),
+                }
+                for v in rows
+            ]
+
+    async def wake_up(self) -> bool:
+        vin = str(self.cfg.get("vin") or "")
+        if not vin:
+            return False
+        try:
+            async with httpx.AsyncClient(timeout=15.0) as client:
+                token = await self._refresh_if_needed(client)
+                r = await client.post(
+                    f"{self.base_url}/api/1/vehicles/{vin}/wake_up",
+                    headers={"Authorization": f"Bearer {token}"},
+                )
+                return r.status_code in (200, 202)
+        except Exception as err:
+            _LOGGER.debug("Tesla wake_up failed: %s", err)
+            return False
+
+    async def poll(self) -> VehicleTelemetry:
+        # Respect Tesla sleep / API quota: cache for 5 min unless explicitly cleared
+        if self._cached and (time.time() - self._last_poll) < 300:
+            return self._cached
+        vin = str(self.cfg.get("vin") or "")
+        if not vin or not self.cfg.get("accessToken"):
+            return VehicleTelemetry(online=False, error="VIN eller accessToken mangler")
+        try:
+            async with httpx.AsyncClient(timeout=15.0) as client:
+                token = await self._refresh_if_needed(client)
+                r = await client.get(
+                    f"{self.base_url}/api/1/vehicles/{vin}/vehicle_data",
+                    params={"endpoints": "charge_state;vehicle_state"},
+                    headers={"Authorization": f"Bearer {token}"},
+                )
+                if r.status_code == 401:
+                    token = await self._refresh_if_needed(client, force=True)
+                    r = await client.get(
+                        f"{self.base_url}/api/1/vehicles/{vin}/vehicle_data",
+                        params={"endpoints": "charge_state;vehicle_state"},
+                        headers={"Authorization": f"Bearer {token}"},
+                    )
+                if r.status_code == 408:
+                    # Car is asleep — do not force wake on background poll
+                    res = self._cached or VehicleTelemetry(awake=False, online=True)
+                    res.awake = False
+                    self._last_poll = time.time()
+                    return res
+                r.raise_for_status()
+                resp = r.json().get("response") or {}
+                cs = resp.get("charge_state") or {}
+                vs = resp.get("vehicle_state") or {}
+                cl = resp.get("climate_state") or {}
+                ds = resp.get("drive_state") or {}
+                miles = cs.get("battery_range")
+                odo_mi = vs.get("odometer")
+                state_s = str(cs.get("charging_state") or "")
+                chg_rate_mi = cs.get("charge_rate")
+                extra = {
+                    "awake": True,
+                    "charging_state": state_s.lower() if state_s else "disconnected",
+                    "charger_power_kw": float(cs["charger_power"]) if cs.get("charger_power") is not None else 0.0,
+                    "charge_rate_kmh": round(float(chg_rate_mi) * 1.60934, 1) if chg_rate_mi is not None else 0.0,
+                    "minutes_to_full_charge": int(cs["minutes_to_full_charge"]) if cs.get("minutes_to_full_charge") is not None else None,
+                    "inside_temp_c": round(float(cl["inside_temp"]), 1) if cl.get("inside_temp") is not None else None,
+                    "outside_temp_c": round(float(cl["outside_temp"]), 1) if cl.get("outside_temp") is not None else None,
+                    "climate_on": bool(cl.get("is_climate_on")) if cl.get("is_climate_on") is not None else None,
+                    "odometer_km": round(float(odo_mi) * 1.60934, 1) if odo_mi is not None else None,
+                    "tpms_fl": round(float(vs["tpms_pressure_fl"]), 2) if vs.get("tpms_pressure_fl") is not None else None,
+                    "tpms_fr": round(float(vs["tpms_pressure_fr"]), 2) if vs.get("tpms_pressure_fr") is not None else None,
+                    "tpms_rl": round(float(vs["tpms_pressure_rl"]), 2) if vs.get("tpms_pressure_rl") is not None else None,
+                    "tpms_rr": round(float(vs["tpms_pressure_rr"]), 2) if vs.get("tpms_pressure_rr") is not None else None,
+                    "locked": bool(vs.get("locked")) if vs.get("locked") is not None else None,
+                    "sentry_mode": bool(vs.get("sentry_mode")) if vs.get("sentry_mode") is not None else None,
+                    "shift_state": str(ds.get("shift_state") or "P"),
+                }
+                tel = VehicleTelemetry(
+                    soc=float(cs["battery_level"]) if cs.get("battery_level") is not None else None,
+                    range_km=round(float(miles) * 1.60934, 1) if miles is not None else None,
+                    plugged=state_s not in ("", "Disconnected"),
+                    charging=state_s == "Charging",
+                    charge_limit_soc=float(cs["charge_limit_soc"]) if cs.get("charge_limit_soc") is not None else None,
+                    odometer_km=extra["odometer_km"],
+                    awake=True,
+                    online=True,
+                    extra={k: v for k, v in extra.items() if v is not None},
+                )
+                self._cached = tel
+                self._last_poll = time.time()
+                return tel
+        except Exception as err:
+            return VehicleTelemetry(online=False, error=str(err))
+
+
+class MercedesMeDriver(VehicleDriver):
+    """Mercedes-Benz Connected Vehicle API (EMEA/APAC/AMERICAS) with OAuth2 refresh."""
+
+    TOKEN_URL = "https://id.mercedes-benz.com/as/token.oauth2"
+    REGION_BASES = {
+        "EMEA": "https://bff.emea-prod.mobilesdk.mercedes-benz.com",
+        "APAC": "https://bff.amap-prod.mobilesdk.mercedes-benz.com",
+        "AMERICAS": "https://bff.na-prod.mobilesdk.mercedes-benz.com",
+    }
+
+    def __init__(
+        self,
+        cfg: dict[str, Any],
+        on_token_refresh: Callable[[dict[str, Any]], None] | None = None,
+    ) -> None:
+        self.cfg = dict(cfg or {})
+        self.on_token_refresh = on_token_refresh
+        self._last_poll = 0.0
+        self._cached: VehicleTelemetry | None = None
+
+    @property
+    def base_url(self) -> str:
+        reg = str(self.cfg.get("region") or "EMEA").upper()
+        return self.REGION_BASES.get(reg, self.REGION_BASES["EMEA"])
+
+    async def _refresh_if_needed(self, client: httpx.AsyncClient, force: bool = False) -> str:
+        access = str(self.cfg.get("accessToken") or "")
+        refresh = str(self.cfg.get("refreshToken") or "")
+        expires_at = float(self.cfg.get("expires_at") or 0)
+        if not force and access and (expires_at == 0 or time.time() < expires_at - 120):
+            return access
+        if not refresh:
+            return access
+        r = await client.post(
+            self.TOKEN_URL,
+            data={"grant_type": "refresh_token", "refresh_token": refresh},
+        )
+        if r.status_code == 200:
+            d = r.json()
+            self.cfg["accessToken"] = d.get("access_token", access)
+            if d.get("refresh_token"):
+                self.cfg["refreshToken"] = d["refresh_token"]
+            self.cfg["expires_at"] = int(time.time()) + int(d.get("expires_in", 3600))
+            if self.on_token_refresh:
+                self.on_token_refresh(self.cfg)
+            return str(self.cfg["accessToken"])
+        return access
+
+    async def poll(self) -> VehicleTelemetry:
+        if self._cached and (time.time() - self._last_poll) < 300:
+            return self._cached
+        vin = str(self.cfg.get("vin") or "")
+        if not vin or not self.cfg.get("accessToken"):
+            return VehicleTelemetry(online=False, error="VIN eller accessToken mangler")
+        try:
+            async with httpx.AsyncClient(timeout=15.0) as client:
+                token = await self._refresh_if_needed(client)
+                r = await client.get(
+                    f"{self.base_url}/v1/vehicle/{vin}/containers/electricvehicle",
+                    headers={"Authorization": f"Bearer {token}"},
+                )
+                if r.status_code == 401:
+                    token = await self._refresh_if_needed(client, force=True)
+                    r = await client.get(
+                        f"{self.base_url}/v1/vehicle/{vin}/containers/electricvehicle",
+                        headers={"Authorization": f"Bearer {token}"},
+                    )
+                r.raise_for_status()
+                items = r.json()
+                kv: dict[str, Any] = {}
+                if isinstance(items, list):
+                    for it in items:
+                        if isinstance(it, dict):
+                            kv.update(it)
+                soc = kv.get("soc", {}).get("value")
+                rng = kv.get("rangeelectric", {}).get("value")
+                chg_status = str(kv.get("chargingstatus", {}).get("value", ""))
+                tel = VehicleTelemetry(
+                    soc=float(soc) if soc is not None else None,
+                    range_km=float(rng) if rng is not None else None,
+                    charging=chg_status in ("0", "CHARGING", "true"),
+                    plugged=chg_status in ("0", "1", "2", "CHARGING", "CONNECTED"),
+                    online=soc is not None,
+                )
+                self._cached = tel
+                self._last_poll = time.time()
+                return tel
+        except Exception as err:
+            return VehicleTelemetry(online=False, error=str(err))
+
+
+class GenericHttpVehicleDriver(VehicleDriver):
+    """Generic REST/OAuth2 vehicle driver (supports custom JSON endpoints, Tronity, OVMS, etc.)."""
+
+    def __init__(self, cfg: dict[str, Any]) -> None:
+        self.cfg = cfg or {}
+        self._last_poll = 0.0
+        self._cached: VehicleTelemetry | None = None
+
+    async def poll(self) -> VehicleTelemetry:
+        if self._cached and (time.time() - self._last_poll) < 180:
+            return self._cached
+        url = str(self.cfg.get("status_url") or self.cfg.get("uri") or "").strip()
+        if not url:
+            return VehicleTelemetry(online=False, error="status_url ikke konfigureret")
+        headers: dict[str, str] = {}
+        token = self.cfg.get("accessToken") or self.cfg.get("token") or self.cfg.get("apikey")
+        if token:
+            headers["Authorization"] = f"Bearer {token}"
+        try:
+            async with httpx.AsyncClient(timeout=10.0) as client:
+                r = await client.get(url, headers=headers)
+                r.raise_for_status()
+                d = r.json()
+            soc = d.get("soc") if d.get("soc") is not None else d.get("battery_level")
+            rng = d.get("range_km") if d.get("range_km") is not None else d.get("range")
+            tel = VehicleTelemetry(
+                soc=float(soc) if soc is not None else None,
+                range_km=float(rng) if rng is not None else None,
+                plugged=bool(d.get("plugged")) if "plugged" in d else None,
+                charging=bool(d.get("charging")) if "charging" in d else None,
+                online=soc is not None,
+            )
+            self._cached = tel
+            self._last_poll = time.time()
+            return tel
+        except Exception as err:
+            return VehicleTelemetry(online=False, error=str(err))
+
+
+class TeslaOwnerReadOnlyDriver(VehicleDriver):
+    """Read-only Tesla Owner API driver (same free method as HA Tesla Custom Integration).
+
+    Uses /api/1/products (sleep-safe, still open without Fleet API) and
+    /api/1/vehicles/{id}/vehicle_data when the car is online. Never sends
+    control commands to the car (all charging control happens via the charger).
+    """
+
+    BASE_URL = "https://owner-api.teslamotors.com"
+    TOKEN_URL = "https://auth.tesla.com/oauth2/v3/token"
+    CLIENT_ID = "ownerapi"
+    HEADERS = {
+        "User-Agent": "TeslaApp/4.10.0",
+        "x-tesla-user-agent": "TeslaApp/4.10.0",
+    }
+
+    def __init__(
+        self,
+        cfg: dict[str, Any],
+        on_token_refresh: Callable[[dict[str, Any]], None] | None = None,
+    ) -> None:
+        self.cfg = dict(cfg or {})
+        self.on_token_refresh = on_token_refresh
+        self._last_poll = 0.0
+        self._cached: VehicleTelemetry | None = None
+
+    def _auth_headers(self, token: str) -> dict[str, str]:
+        return {**self.HEADERS, "Authorization": f"Bearer {token}"}
+
+    async def _refresh_if_needed(self, client: httpx.AsyncClient, force: bool = False) -> str:
+        access = str(self.cfg.get("accessToken") or self.cfg.get("access_token") or "")
+        refresh = str(self.cfg.get("refreshToken") or self.cfg.get("refresh_token") or "")
+        expires_at = float(self.cfg.get("expires_at") or self.cfg.get("expiration") or 0)
+        if not force and access and (expires_at == 0 or time.time() < expires_at - 120):
+            return access
+        if not refresh:
+            return access
+        r = await client.post(
+            self.TOKEN_URL,
+            json={
+                "grant_type": "refresh_token",
+                "client_id": self.CLIENT_ID,
+                "refresh_token": refresh,
+                "scope": "openid email offline_access",
+            },
+            headers=self.HEADERS,
+        )
+        if r.status_code == 200:
+            d = r.json()
+            self.cfg["accessToken"] = d.get("access_token", access)
+            if d.get("refresh_token"):
+                self.cfg["refreshToken"] = d["refresh_token"]
+            self.cfg["expires_at"] = int(time.time()) + int(d.get("expires_in", 28800))
+            if self.on_token_refresh:
+                self.on_token_refresh(self.cfg)
+            return str(self.cfg["accessToken"])
+        return access
+
+    async def _fetch_products(self, client: httpx.AsyncClient, token: str) -> tuple[str, list[dict[str, Any]]]:
+        r = await client.get(
+            f"{self.BASE_URL}/api/1/products",
+            headers=self._auth_headers(token),
+        )
+        if r.status_code == 401:
+            token = await self._refresh_if_needed(client, force=True)
+            r = await client.get(
+                f"{self.BASE_URL}/api/1/products",
+                headers=self._auth_headers(token),
+            )
+        r.raise_for_status()
+        rows = r.json().get("response") or []
+        vehicles = [v for v in rows if isinstance(v, dict) and (v.get("vin") or v.get("vehicle_id"))]
+        return token, vehicles
+
+    async def discover_vehicles(self) -> list[dict[str, Any]]:
+        async with httpx.AsyncClient(timeout=15.0) as client:
+            token = await self._refresh_if_needed(client)
+            if not token:
+                raise ValueError("accessToken eller refreshToken mangler")
+            _, rows = await self._fetch_products(client, token)
+            return [
+                {
+                    "id": str(v.get("id_s") or v.get("id") or ""),
+                    "vin": v.get("vin", ""),
+                    "name": v.get("display_name") or v.get("vin", "Tesla"),
+                    "state": v.get("state", "unknown"),
+                }
+                for v in rows
+            ]
+
+    async def poll(self) -> VehicleTelemetry:
+        if self._cached and (time.time() - self._last_poll) < 300:
+            return self._cached
+        if not (self.cfg.get("accessToken") or self.cfg.get("refreshToken")):
+            return VehicleTelemetry(online=False, error="Token mangler")
+        try:
+            async with httpx.AsyncClient(timeout=15.0) as client:
+                token = await self._refresh_if_needed(client)
+                vid = str(self.cfg.get("vehicle_id") or "")
+                vin = str(self.cfg.get("vin") or "")
+                name_hint = str(self.cfg.get("display_name") or "").lower()
+
+                # Sleep-safe check via /api/1/products first (never wakes the car)
+                token, rows = await self._fetch_products(client, token)
+                match = None
+                if vid:
+                    match = next((v for v in rows if str(v.get("id_s") or v.get("id") or "") == vid), None)
+                if not match and vin:
+                    match = next((v for v in rows if v.get("vin") == vin), None)
+                if not match and name_hint:
+                    match = next((v for v in rows if str(v.get("display_name") or "").lower() == name_hint), None)
+                if not match and rows:
+                    match = rows[0]
+                if not match:
+                    return VehicleTelemetry(online=False, error="Ingen Tesla fundet på kontoen")
+
+                new_vid = str(match.get("id_s") or match.get("id") or "")
+                changed = False
+                if new_vid and new_vid != vid:
+                    self.cfg["vehicle_id"] = new_vid
+                    vid = new_vid
+                    changed = True
+                if match.get("vin") and match["vin"] != vin:
+                    self.cfg["vin"] = match["vin"]
+                    changed = True
+                if changed and self.on_token_refresh:
+                    self.on_token_refresh(self.cfg)
+
+                if str(match.get("state") or "").lower() != "online":
+                    res = self._cached or VehicleTelemetry(awake=False, online=True)
+                    res.awake = False
+                    res.online = True
+                    res.error = ""
+                    self._last_poll = time.time()
+                    return res
+
+                r = await client.get(
+                    f"{self.BASE_URL}/api/1/vehicles/{vid}/vehicle_data",
+                    headers=self._auth_headers(token),
+                )
+                if r.status_code == 408:
+                    res = self._cached or VehicleTelemetry(awake=False, online=True)
+                    res.awake = False
+                    res.online = True
+                    res.error = ""
+                    self._last_poll = time.time()
+                    return res
+                if r.status_code == 401:
+                    token = await self._refresh_if_needed(client, force=True)
+                    r = await client.get(
+                        f"{self.BASE_URL}/api/1/vehicles/{vid}/vehicle_data",
+                        headers=self._auth_headers(token),
+                    )
+                r.raise_for_status()
+                resp = r.json().get("response") or {}
+                cs = resp.get("charge_state") or {}
+                vs = resp.get("vehicle_state") or {}
+                cl = resp.get("climate_state") or {}
+                ds = resp.get("drive_state") or {}
+                miles = cs.get("battery_range")
+                odo_mi = vs.get("odometer")
+                state_s = str(cs.get("charging_state") or "")
+                chg_rate_mi = cs.get("charge_rate")
+                extra = {
+                    "awake": True,
+                    "charging_state": state_s.lower() if state_s else "disconnected",
+                    "charger_power_kw": float(cs["charger_power"]) if cs.get("charger_power") is not None else 0.0,
+                    "charge_rate_kmh": round(float(chg_rate_mi) * 1.60934, 1) if chg_rate_mi is not None else 0.0,
+                    "minutes_to_full_charge": int(cs["minutes_to_full_charge"]) if cs.get("minutes_to_full_charge") is not None else None,
+                    "inside_temp_c": round(float(cl["inside_temp"]), 1) if cl.get("inside_temp") is not None else None,
+                    "outside_temp_c": round(float(cl["outside_temp"]), 1) if cl.get("outside_temp") is not None else None,
+                    "climate_on": bool(cl.get("is_climate_on")) if cl.get("is_climate_on") is not None else None,
+                    "odometer_km": round(float(odo_mi) * 1.60934, 1) if odo_mi is not None else None,
+                    "tpms_fl": round(float(vs["tpms_pressure_fl"]), 2) if vs.get("tpms_pressure_fl") is not None else None,
+                    "tpms_fr": round(float(vs["tpms_pressure_fr"]), 2) if vs.get("tpms_pressure_fr") is not None else None,
+                    "tpms_rl": round(float(vs["tpms_pressure_rl"]), 2) if vs.get("tpms_pressure_rl") is not None else None,
+                    "tpms_rr": round(float(vs["tpms_pressure_rr"]), 2) if vs.get("tpms_pressure_rr") is not None else None,
+                    "locked": bool(vs.get("locked")) if vs.get("locked") is not None else None,
+                    "sentry_mode": bool(vs.get("sentry_mode")) if vs.get("sentry_mode") is not None else None,
+                    "shift_state": str(ds.get("shift_state") or "P"),
+                }
+                tel = VehicleTelemetry(
+                    soc=float(cs["battery_level"]) if cs.get("battery_level") is not None else None,
+                    range_km=round(float(miles) * 1.60934, 1) if miles is not None else None,
+                    plugged=state_s not in ("", "Disconnected"),
+                    charging=state_s == "Charging",
+                    charge_limit_soc=float(cs["charge_limit_soc"]) if cs.get("charge_limit_soc") is not None else None,
+                    odometer_km=extra["odometer_km"],
+                    awake=True,
+                    online=True,
+                    extra={k: v for k, v in extra.items() if v is not None},
+                )
+                self._cached = tel
+                self._last_poll = time.time()
+                return tel
+        except Exception as err:
+            return VehicleTelemetry(online=False, error=str(err))
+
+
+def build_vehicle_driver(
+    vehicle_row: dict[str, Any],
+    ha_url: str,
+    ha_token: str,
+    on_token_refresh: Callable[[dict[str, Any]], None] | None = None,
+) -> VehicleDriver:
+    drv = str(vehicle_row.get("api_driver") or "manual").lower()
+    cfg = dict(vehicle_row.get("api_config") or {})
+    if vehicle_row.get("vin") and not cfg.get("vin"):
+        cfg["vin"] = vehicle_row["vin"]
+    if drv == "tesla_owner":
+        return TeslaOwnerReadOnlyDriver(cfg, on_token_refresh=on_token_refresh)
+    if drv == "tesla_fleet":
+        return TeslaFleetDriver(cfg, on_token_refresh=on_token_refresh)
+    if drv == "mercedes_me":
+        return MercedesMeDriver(cfg, on_token_refresh=on_token_refresh)
+    if drv == "ha_bridge":
+        return HaBridgeVehicleDriver(ha_url, ha_token, vehicle_row.get("ha_config") or cfg)
+    if drv in ("generic_http", "generic_oauth"):
+        return GenericHttpVehicleDriver(cfg)
+    return ManualVehicleDriver()

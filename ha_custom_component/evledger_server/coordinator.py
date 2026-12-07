@@ -1,0 +1,157 @@
+"""Coordinator communicating with the standalone EV Ledger Server Docker instance."""
+from __future__ import annotations
+
+import logging
+from datetime import timedelta
+from typing import Any
+
+import aiohttp
+from homeassistant.core import HomeAssistant
+from homeassistant.helpers.aiohttp_client import async_get_clientsession
+from homeassistant.helpers.update_coordinator import DataUpdateCoordinator, UpdateFailed
+
+from .const import DOMAIN
+
+_LOGGER = logging.getLogger(__name__)
+
+
+class EvLedgerServerCoordinator(DataUpdateCoordinator[dict[str, Any]]):
+    def __init__(self, hass: HomeAssistant, url: str, api_key: str) -> None:
+        super().__init__(
+            hass,
+            _LOGGER,
+            name=DOMAIN,
+            update_interval=timedelta(seconds=15),
+        )
+        self.base_url = url.rstrip("/")
+        self.api_key = api_key
+        self._session = async_get_clientsession(hass)
+
+    def _headers(self) -> dict[str, str]:
+        return {
+            "Authorization": f"Bearer {self.api_key}",
+            "Content-Type": "application/json",
+        }
+
+    async def _async_update_data(self) -> dict[str, Any]:
+        try:
+            async with self._session.get(
+                f"{self.base_url}/api/state",
+                headers=self._headers(),
+                timeout=aiohttp.ClientTimeout(total=10),
+            ) as resp:
+                if resp.status == 401:
+                    raise UpdateFailed("Invalid API key for EV Ledger Server")
+                resp.raise_for_status()
+                state = await resp.json()
+
+            # Also fetch aggregated ledger & trip history summary (best effort)
+            try:
+                async with self._session.get(
+                    f"{self.base_url}/api/history/summary",
+                    headers=self._headers(),
+                    timeout=aiohttp.ClientTimeout(total=8),
+                ) as hresp:
+                    if hresp.status == 200:
+                        state["history"] = await hresp.json()
+            except Exception:
+                pass
+            return state
+        except UpdateFailed:
+            raise
+        except Exception as err:
+            raise UpdateFailed(f"Error communicating with EV Ledger Server: {err}") from err
+
+    async def async_patch_vehicle(self, vehicle_id: str, patch: dict[str, Any]) -> None:
+        async with self._session.patch(
+            f"{self.base_url}/api/vehicles/{vehicle_id}",
+            headers=self._headers(),
+            json=patch,
+            timeout=aiohttp.ClientTimeout(total=10),
+        ) as resp:
+            resp.raise_for_status()
+        await self.async_request_refresh()
+
+    async def async_patch_charger(self, charger_id: str, patch: dict[str, Any]) -> None:
+        async with self._session.patch(
+            f"{self.base_url}/api/chargers/{charger_id}",
+            headers=self._headers(),
+            json=patch,
+            timeout=aiohttp.ClientTimeout(total=10),
+        ) as resp:
+            resp.raise_for_status()
+        await self.async_request_refresh()
+
+    async def async_sync_vehicle(self, vehicle_id: str) -> None:
+        async with self._session.post(
+            f"{self.base_url}/api/vehicles/{vehicle_id}/sync",
+            headers=self._headers(),
+            timeout=aiohttp.ClientTimeout(total=20),
+        ) as resp:
+            resp.raise_for_status()
+        await self.async_request_refresh()
+
+    async def async_commute_suggest(self, query: str) -> list[dict[str, Any]]:
+        async with self._session.get(
+            f"{self.base_url}/api/commute/suggest",
+            params={"q": query},
+            headers=self._headers(),
+            timeout=aiohttp.ClientTimeout(total=10),
+        ) as resp:
+            resp.raise_for_status()
+            data = await resp.json()
+            return data if isinstance(data, list) else []
+
+    async def async_commute_route(self, home_address: str, dest_address: str) -> dict[str, Any]:
+        async with self._session.post(
+            f"{self.base_url}/api/commute/route",
+            headers=self._headers(),
+            json={"home_address": home_address, "dest_address": dest_address},
+            timeout=aiohttp.ClientTimeout(total=15),
+        ) as resp:
+            resp.raise_for_status()
+            return await resp.json()
+
+    async def async_save_commute(self, vehicle_id: str, commute_config: dict[str, Any]) -> None:
+        await self.async_patch_vehicle(vehicle_id, {"commute_config": commute_config})
+
+    async def async_save_tyres(self, payload: dict[str, Any]) -> None:
+        async with self._session.post(
+            f"{self.base_url}/api/tyres",
+            headers=self._headers(),
+            json=payload,
+            timeout=aiohttp.ClientTimeout(total=10),
+        ) as resp:
+            resp.raise_for_status()
+        await self.async_request_refresh()
+
+    async def async_get_price_chart(self, vehicle_id: str | None = None) -> dict[str, Any]:
+        async with self._session.get(
+            f"{self.base_url}/api/prices",
+            headers=self._headers(),
+            timeout=aiohttp.ClientTimeout(total=10),
+        ) as resp:
+            resp.raise_for_status()
+            pdata = await resp.json()
+        vehicles = (self.data or {}).get("vehicles") or {}
+        v = vehicles.get(vehicle_id) if vehicle_id else (next(iter(vehicles.values()), {}) if vehicles else {})
+        return {
+            "source": pdata.get("source") or (self.data or {}).get("price_source") or "",
+            "currency": pdata.get("currency") or "DKK",
+            "slots": pdata.get("slots") or [],
+            "soc": v.get("soc"),
+            "target_soc": v.get("effective_target_soc") or v.get("target_soc") or 80,
+            "blocks": v.get("blocks") or [],
+            "charge_mode": v.get("charge_mode") or "smart",
+            "ready_by": v.get("ready_by") or "07:00",
+        }
+
+    async def async_push_bridge(self, payload: dict[str, Any]) -> None:
+        async with self._session.post(
+            f"{self.base_url}/api/ha-bridge/push",
+            headers=self._headers(),
+            json=payload,
+            timeout=aiohttp.ClientTimeout(total=10),
+        ) as resp:
+            resp.raise_for_status()
+        await self.async_request_refresh()

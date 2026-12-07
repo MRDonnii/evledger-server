@@ -658,6 +658,25 @@ function renderHeroCockpit() {
         <div class="hc-fact"><span>Elpris nu</span><strong>${priceNow}</strong></div>
       </div>
     </div>
+    ${v.supports_commands ? (() => {
+      const tel = v.telemetry || {};
+      const locked = tel.locked === true;
+      const clim = tel.climate_on === true;
+      const defr = tel.defrost_on === true;
+      const sent = tel.sentry_mode === true;
+      const carLim = tel.charge_limit_soc != null ? Math.round(Number(tel.charge_limit_soc)) : null;
+      const nextLim = carLim != null && carLim >= 95 ? 80 : 100;
+      return `
+      <div class="hc-cmd-bar" style="display:flex;flex-wrap:wrap;justify-content:center;gap:6px;margin-top:12px;padding:7px 10px;border-radius:999px;background:rgba(15,23,42,.68);border:1px solid rgba(148,163,184,.2);backdrop-filter:blur(8px)">
+        <button type="button" class="dep-chip ${locked ? "" : "active"}" onclick="sendVehCmd('${v.id}','${locked ? "door_unlock" : "door_lock"}')" title="Lås / lås op">${locked ? "🔒 Låst" : "🔓 Ulåst"}</button>
+        <button type="button" class="dep-chip ${clim ? "active" : ""}" onclick="sendVehCmd('${v.id}','${clim ? "climate_off" : "climate_on"}')" title="Kabineklima">❄️ Klima</button>
+        <button type="button" class="dep-chip ${defr ? "active" : ""}" onclick="sendVehCmd('${v.id}','${defr ? "defrost_off" : "defrost_on"}')" title="Maks afrimning">🔥 Afrim</button>
+        <button type="button" class="dep-chip ${sent ? "active" : ""}" onclick="sendVehCmd('${v.id}','${sent ? "sentry_off" : "sentry_on"}')" title="Sentry Mode">🛡️ Sentry</button>
+        <button type="button" class="dep-chip" onclick="sendVehCmd('${v.id}','flash_lights')" title="Blink med lygter">💡 Lys</button>
+        <button type="button" class="dep-chip" onclick="sendVehCmd('${v.id}','open_charge_port')" title="Åbn ladeport">🔌 Ladeport</button>
+        <button type="button" class="dep-chip ${carLim >= 95 ? "active" : ""}" onclick="sendVehCmd('${v.id}','set_charge_limit',{percent:${nextLim}})" title="Skift bilens egen ladningsgrænse mellem 80% og 100%">🔋 Bil: ${carLim != null ? `${carLim}%` : "80/100%"} → ${nextLim}%</button>
+      </div>`;
+    })() : ""}
   `;
 
   if (modeBarEl) {
@@ -2917,8 +2936,8 @@ window.openEvWizard = (model) => {
         <label>API-forbindelse
           <select id="wiz-driver">
             ${isTesla ? `
-              <option value="tesla_owner" selected>Tesla Gratis (som Tesla Custom Integration — kun data, ingen Fleet API)</option>
-              <option value="tesla_fleet">Tesla Fleet API — Kun status (developer.tesla.com)</option>
+              <option value="tesla_owner" selected>Tesla Gratis (kun data — ingen Fleet API)</option>
+              <option value="tesla_fleet">Tesla Fleet API — Fuld styring + data (lås, klima, 80–100 % SoC-grænse)</option>
             ` : `
               <option value="${apiTpl.driver}" selected>${apiTpl.driver} (${model.api_template || "standard"})</option>
             `}
@@ -2928,6 +2947,7 @@ window.openEvWizard = (model) => {
         </label>
         <label>Stelnummer (VIN)<input id="wiz-vin" placeholder="Valgfri / påkrævet til bil-API" /></label>
         <label>RFID-brik<input id="wiz-rfid" placeholder="Valgfri" /></label>
+        ${isTesla ? `<label>Tesla Fleet Proxy URL (valgfri)<input data-param="command_proxy_url" placeholder="Fx https://api.teslemetry.com eller lokal tesla-http-proxy" /></label>` : ""}
         ${fieldsHtml}
       </div>
       <div class="form-row mt-sm">
@@ -3496,5 +3516,20 @@ document.querySelectorAll("#settings-subnav .subtab").forEach((btn) => {
 window.addEventListener("resize", () => {
   if (pricesData) renderPriceChart();
 });
+
+window.sendVehCmd = async (vid, command, params = {}) => {
+  try {
+    const res = await api(`/api/vehicles/${vid}/command`, {
+      method: "POST",
+      body: JSON.stringify({ command, params }),
+    });
+    if (!res?.ok) {
+      alert(`Bilkommando '${command}' fejlede: ${res?.error || res?.reason || "ukendt fejl"}`);
+    }
+    await refreshState();
+  } catch (err) {
+    alert(`Kunne ikke sende '${command}': ${err.message}`);
+  }
+};
 
 init();

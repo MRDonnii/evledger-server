@@ -486,6 +486,21 @@ async def sync_vehicle(vehicle_id: str, wake: bool = False, _: dict = Depends(cu
     return res
 
 
+@app.post("/api/vehicles/{vehicle_id}/command")
+async def vehicle_command(vehicle_id: str, payload: dict[str, Any], _: dict = Depends(current_user)) -> dict[str, Any]:
+    if not db.get_row("vehicles", vehicle_id):
+        raise HTTPException(status_code=404, detail="Bil ikke fundet")
+    cmd = str(payload.get("command") or "").strip()
+    if not cmd:
+        raise HTTPException(status_code=400, detail="Mangler 'command'")
+    params = payload.get("params") if isinstance(payload.get("params"), dict) else {
+        k: v for k, v in payload.items() if k != "command"
+    }
+    res = await engine.send_vehicle_command(vehicle_id, cmd, params)
+    await engine.tick()
+    return res
+
+
 @app.delete("/api/vehicles/{vehicle_id}")
 async def delete_vehicle(vehicle_id: str, _: dict = Depends(require_admin)) -> dict[str, bool]:
     ok = db.delete_row("vehicles", vehicle_id)

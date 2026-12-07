@@ -91,6 +91,20 @@ class EvLedgerServerCoordinator(DataUpdateCoordinator[dict[str, Any]]):
             resp.raise_for_status()
         await self.async_request_refresh()
 
+    async def async_vehicle_command(
+        self, vehicle_id: str, command: str, params: dict[str, Any] | None = None
+    ) -> dict[str, Any]:
+        async with self._session.post(
+            f"{self.base_url}/api/vehicles/{vehicle_id}/command",
+            headers=self._headers(),
+            json={"command": command, "params": params or {}},
+            timeout=aiohttp.ClientTimeout(total=25),
+        ) as resp:
+            resp.raise_for_status()
+            data = await resp.json()
+        await self.async_request_refresh()
+        return data if isinstance(data, dict) else {"ok": True}
+
     async def async_commute_suggest(self, query: str) -> list[dict[str, Any]]:
         async with self._session.get(
             f"{self.base_url}/api/commute/suggest",
@@ -114,16 +128,6 @@ class EvLedgerServerCoordinator(DataUpdateCoordinator[dict[str, Any]]):
 
     async def async_save_commute(self, vehicle_id: str, commute_config: dict[str, Any]) -> None:
         await self.async_patch_vehicle(vehicle_id, {"commute_config": commute_config})
-
-    async def async_set_settings(self, updates: dict[str, Any]) -> None:
-        async with self._session.put(
-            f"{self.base_url}/api/settings",
-            headers=self._headers(),
-            json=updates,
-            timeout=aiohttp.ClientTimeout(total=10),
-        ) as resp:
-            resp.raise_for_status()
-        await self.async_request_refresh()
 
     async def async_save_tyres(self, payload: dict[str, Any]) -> None:
         async with self._session.post(
@@ -152,8 +156,6 @@ class EvLedgerServerCoordinator(DataUpdateCoordinator[dict[str, Any]]):
             "soc": v.get("soc"),
             "target_soc": v.get("effective_target_soc") or v.get("target_soc") or 80,
             "blocks": v.get("blocks") or [],
-            "planned_kwh": v.get("planned_kwh"),
-            "planned_cost": v.get("planned_cost"),
             "charge_mode": v.get("charge_mode") or "smart",
             "ready_by": v.get("ready_by") or "07:00",
         }

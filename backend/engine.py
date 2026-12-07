@@ -74,6 +74,7 @@ class ChargingEngine:
         self._ws_clients: set[Any] = set()
         self._task: asyncio.Task | None = None
         self._running = False
+        self._last_limit_sync: dict[str, tuple[int, float]] = {}
         self.reload_drivers()
 
     def reload_drivers(self) -> None:
@@ -188,6 +189,43 @@ class ChargingEngine:
             "error": tel.error,
         }
 
+    async def send_vehicle_command(
+        self, vehicle_id: str, command: str, params: dict[str, Any] | None = None
+    ) -> dict[str, Any]:
+        drv = self.vehicle_drivers.get(vehicle_id)
+        if not drv:
+            return {"ok": False, "error": "Ukendt bil"}
+        if not getattr(drv, "supports_commands", False):
+            return {"ok": False, "error": "Bilen er ikke opsat med Tesla Fleet styring"}
+        res = await drv.send_command(command, params or {})
+        if res.get("ok"):
+            tel_key = f"veh_tel_{vehicle_id}"
+            prev_tel = dict(self.db.get_archive(tel_key) or {})
+            cmd = str(command or "").strip().lower()
+            p = dict(params or {})
+            if cmd == "door_lock":
+                prev_tel["locked"] = True
+            elif cmd == "door_unlock":
+                prev_tel["locked"] = False
+            elif cmd == "climate_on":
+                prev_tel["climate_on"] = True
+            elif cmd == "climate_off":
+                prev_tel["climate_on"] = False
+            elif cmd == "set_temps" and (p.get("temp") is not None or p.get("driver_temp") is not None):
+                prev_tel["climate_target_c"] = round(float(p.get("temp", p.get("driver_temp"))), 1)
+            elif cmd == "sentry_on":
+                prev_tel["sentry_mode"] = True
+            elif cmd == "sentry_off":
+                prev_tel["sentry_mode"] = False
+            elif cmd == "defrost_on":
+                prev_tel["defrost_on"] = True
+            elif cmd == "defrost_off":
+                prev_tel["defrost_on"] = False
+            elif cmd == "set_charge_limit" and p.get("percent") is not None:
+                prev_tel["charge_limit_soc"] = max(50, min(100, int(p["percent"])))
+            self.db.set_archive(tel_key, prev_tel)
+        return res
+
     async def start(self) -> None:
         self._running = True
         await self.prices.refresh_if_due(self.db.get_settings(), force=True)
@@ -284,6 +322,8 @@ class ChargingEngine:
                     prev_tel = dict(self.db.get_archive(tel_key) or {})
                     changed_tel = prev_tel.get("awake") != bool(vtel.awake) or bool(vtel.extra)
                     prev_tel.update(vtel.extra or {})
+                    if vtel.charge_limit_soc is not None:
+                        prev_tel["charge_limit_soc"] = round(float(vtel.charge_limit_soc), 1)
                     prev_tel["awake"] = bool(vtel.awake)
                     if changed_tel:
                         self.db.set_archive(tel_key, prev_tel)
@@ -343,6 +383,7 @@ class ChargingEngine:
             live_vehicles[v["id"]] = {
                 **self.db.mask_row(v),
                 **plan_info,
+                "supports_commands": bool(getattr(vdrv, "supports_commands", False)),
                 "telemetry": self.db.get_archive(f"veh_tel_{v['id']}") or {},
                 "commute_advice": commute_advice,
             }
@@ -558,6 +599,22 @@ class ChargingEngine:
                             pass
 
                 v_live["charge_status"] = status_text
+
+            # Auto-sync vehicle charge_limit_soc (e.g. 80% -> 100%) when EV Ledger plans/starts charging
+            if vehicle and desired and not dry_run:
+                vdrv_cmd = self.vehicle_drivers.get(vehicle["id"])
+                api_cfg = vehicle.get("api_config") or {}
+                if vdrv_cmd and getattr(vdrv_cmd, "supports_commands", False) and api_cfg.get("auto_sync_charge_limit", True):
+                    eff_tgt = max(50, min(100, round(float((live_vehicles.get(vehicle["id"]) or {}).get("effective_target_soc") or vehicle.get("target_soc") or 80))))
+                    car_lim = ((live_vehicles.get(vehicle["id"]) or {}).get("telemetry") or {}).get("charge_limit_soc")
+                    last_lim, last_ts = self._last_limit_sync.get(vehicle["id"], (-1, 0.0))
+                    now_ts = now.timestamp()
+                    if (car_lim is None or abs(float(car_lim) - eff_tgt) >= 1.0) and (last_lim != eff_tgt or now_ts - last_ts > 600):
+                        res_lim = await self.send_vehicle_command(vehicle["id"], "set_charge_limit", {"percent": eff_tgt})
+                        if res_lim.get("ok"):
+                            self._last_limit_sync[vehicle["id"]] = (eff_tgt, now_ts)
+                            if vehicle["id"] in live_vehicles:
+                                live_vehicles[vehicle["id"]].setdefault("telemetry", {})["charge_limit_soc"] = eff_tgt
 
             # Apply charger commands (or log shadow action in Dry-Run mode)
             ctrl.observe(tel.state, now)

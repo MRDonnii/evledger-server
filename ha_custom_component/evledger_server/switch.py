@@ -24,6 +24,9 @@ async def async_setup_entry(
         entities.append(EvLedgerWeekPlanSwitch(coordinator, vid, v["name"]))
         if str(v.get("chemistry", "")).lower() != "lfp":
             entities.append(EvLedgerNmcTopUpSwitch(coordinator, vid, v["name"]))
+        if v.get("supports_commands"):
+            entities.append(EvLedgerVehicleCommandSwitch(coordinator, vid, v["name"], "sentry_mode", "Sentry Mode", "sentry_mode", "sentry_on", "sentry_off", "mdi:shield-car"))
+            entities.append(EvLedgerVehicleCommandSwitch(coordinator, vid, v["name"], "defrost", "Max defrost", "defrost_on", "defrost_on", "defrost_off", "mdi:car-defrost-front"))
     for cid, ch in (data.get("chargers") or {}).items():
         entities.append(EvLedgerChargerEnabledSwitch(coordinator, cid, ch["name"]))
     async_add_entities(entities)
@@ -55,6 +58,50 @@ class EvLedgerWeekPlanSwitch(CoordinatorEntity[EvLedgerServerCoordinator], Switc
 
     async def async_turn_off(self, **kwargs: Any) -> None:
         await self.coordinator.async_patch_vehicle(self._vid, {"week_plan_enabled": False})
+
+
+class EvLedgerVehicleCommandSwitch(CoordinatorEntity[EvLedgerServerCoordinator], SwitchEntity):
+    _attr_has_entity_name = True
+
+    def __init__(
+        self,
+        coordinator: EvLedgerServerCoordinator,
+        vid: str,
+        vname: str,
+        key: str,
+        name: str,
+        tel_field: str,
+        cmd_on: str,
+        cmd_off: str,
+        icon: str,
+    ) -> None:
+        super().__init__(coordinator)
+        self._vid = vid
+        self._tel_field = tel_field
+        self._cmd_on = cmd_on
+        self._cmd_off = cmd_off
+        self._attr_name = name
+        self._attr_icon = icon
+        self._attr_unique_id = f"{vid}_{key}"
+        self._attr_device_info = DeviceInfo(
+            identifiers={(DOMAIN, vid)},
+            name=vname,
+            manufacturer="EV Ledger Server",
+            model="Smart EV Charging",
+        )
+
+    @property
+    def is_on(self) -> bool | None:
+        v = ((self.coordinator.data or {}).get("vehicles") or {}).get(self._vid)
+        tel = (v or {}).get("telemetry") or {}
+        val = tel.get(self._tel_field)
+        return bool(val) if val is not None else None
+
+    async def async_turn_on(self, **kwargs: Any) -> None:
+        await self.coordinator.async_vehicle_command(self._vid, self._cmd_on)
+
+    async def async_turn_off(self, **kwargs: Any) -> None:
+        await self.coordinator.async_vehicle_command(self._vid, self._cmd_off)
 
 
 class EvLedgerNmcTopUpSwitch(CoordinatorEntity[EvLedgerServerCoordinator], SwitchEntity):

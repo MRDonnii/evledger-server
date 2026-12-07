@@ -35,11 +35,19 @@ class VehicleTelemetry:
 
 
 class VehicleDriver:
+    supports_commands: bool = False
+
     async def poll(self) -> VehicleTelemetry:
         return VehicleTelemetry(online=False)
 
     async def wake_up(self) -> bool:
         return False
+
+    async def send_command(self, command: str, params: dict[str, Any] | None = None) -> dict[str, Any]:
+        return {"ok": False, "error": "Driver understøtter ikke bilkommandoer"}
+
+    async def set_charge_limit(self, percent: int) -> dict[str, Any]:
+        return await self.send_command("set_charge_limit", {"percent": max(50, min(100, int(percent)))})
 
 
 class ManualVehicleDriver(VehicleDriver):
@@ -96,6 +104,8 @@ class TeslaFleetDriver(VehicleDriver):
     TOKEN_URL = "https://auth.tesla.com/oauth2/v3/token"
     AUTH_URL = "https://auth.tesla.com/oauth2/v3/authorize"
 
+    supports_commands: bool = True
+
     def __init__(
         self,
         cfg: dict[str, Any],
@@ -111,13 +121,25 @@ class TeslaFleetDriver(VehicleDriver):
         region = str(self.cfg.get("region") or "EU").upper()
         return self.REGION_BASES.get(region, self.REGION_BASES["EU"])
 
+    @property
+    def command_base_url(self) -> str:
+        proxy = str(self.cfg.get("command_proxy_url") or self.cfg.get("proxyUrl") or "").strip().rstrip("/")
+        return proxy or self.base_url
+
+    @property
+    def verify_ssl(self) -> bool:
+        val = self.cfg.get("verify_ssl")
+        if val is False or str(val).lower() in ("false", "0", "no"):
+            return False
+        return True
+
     @classmethod
     def build_oauth_url(cls, client_id: str, redirect_uri: str, state: str = "evledger") -> str:
         params = {
             "response_type": "code",
             "client_id": client_id,
             "redirect_uri": redirect_uri,
-            "scope": "openid offline_access vehicle_device_data vehicle_charging_cmds",
+            "scope": "openid offline_access vehicle_device_data vehicle_cmds vehicle_charging_cmds vehicle_location",
             "state": state,
         }
         return f"{cls.AUTH_URL}?{urllib.parse.urlencode(params)}"
@@ -206,16 +228,84 @@ class TeslaFleetDriver(VehicleDriver):
         if not vin:
             return False
         try:
-            async with httpx.AsyncClient(timeout=15.0) as client:
+            async with httpx.AsyncClient(timeout=15.0, verify=self.verify_ssl) as client:
                 token = await self._refresh_if_needed(client)
                 r = await client.post(
-                    f"{self.base_url}/api/1/vehicles/{vin}/wake_up",
+                    f"{self.command_base_url}/api/1/vehicles/{vin}/wake_up",
                     headers={"Authorization": f"Bearer {token}"},
                 )
                 return r.status_code in (200, 202)
         except Exception as err:
             _LOGGER.debug("Tesla wake_up failed: %s", err)
             return False
+
+    # Supported Fleet API vehicle commands (maps EV Ledger command name -> Tesla endpoint & payload builder)
+    COMMAND_MAP: dict[str, tuple[str, Callable[[dict[str, Any]], dict[str, Any]]]] = {
+        "set_charge_limit": ("set_charge_limit", lambda p: {"percent": max(50, min(100, int(p.get("percent", 80))))}),
+        "set_charging_amps": ("set_charging_amps", lambda p: {"charging_amps": max(5, min(32, int(p.get("amps", p.get("charging_amps", 16)))))}),
+        "door_lock": ("door_lock", lambda p: {}),
+        "door_unlock": ("door_unlock", lambda p: {}),
+        "climate_on": ("auto_conditioning_start", lambda p: {}),
+        "climate_off": ("auto_conditioning_stop", lambda p: {}),
+        "set_temps": ("set_temps", lambda p: {
+            "driver_temp": round(float(p.get("temp", p.get("driver_temp", 21.0))), 1),
+            "passenger_temp": round(float(p.get("passenger_temp", p.get("temp", 21.0))), 1),
+        }),
+        "defrost_on": ("set_preconditioning_max", lambda p: {"on": True, "manual_override": True}),
+        "defrost_off": ("set_preconditioning_max", lambda p: {"on": False, "manual_override": True}),
+        "sentry_on": ("set_sentry_mode", lambda p: {"on": True}),
+        "sentry_off": ("set_sentry_mode", lambda p: {"on": False}),
+        "flash_lights": ("flash_lights", lambda p: {}),
+        "honk_horn": ("honk_horn", lambda p: {}),
+        "open_charge_port": ("charge_port_door_open", lambda p: {}),
+        "close_charge_port": ("charge_port_door_close", lambda p: {}),
+        "open_frunk": ("actuate_trunk", lambda p: {"which_trunk": "front"}),
+        "open_trunk": ("actuate_trunk", lambda p: {"which_trunk": "rear"}),
+        "charge_start": ("charge_start", lambda p: {}),
+        "charge_stop": ("charge_stop", lambda p: {}),
+    }
+
+    async def send_command(self, command: str, params: dict[str, Any] | None = None) -> dict[str, Any]:
+        import asyncio as _asyncio
+        cmd = str(command or "").strip().lower()
+        p = dict(params or {})
+        if cmd == "wake_up":
+            ok = await self.wake_up()
+            return {"ok": ok, "command": "wake_up"}
+        spec = self.COMMAND_MAP.get(cmd)
+        if not spec:
+            return {"ok": False, "error": f"Ukendt kommando: {cmd}"}
+        vin = str(self.cfg.get("vin") or "")
+        if not vin or not self.cfg.get("accessToken"):
+            return {"ok": False, "error": "VIN eller Tesla Fleet accessToken mangler"}
+        endpoint, build_body = spec
+        body = build_body(p)
+        url = f"{self.command_base_url}/api/1/vehicles/{vin}/command/{endpoint}"
+        try:
+            async with httpx.AsyncClient(timeout=20.0, verify=self.verify_ssl) as client:
+                token = await self._refresh_if_needed(client)
+                r = await client.post(url, json=body, headers={"Authorization": f"Bearer {token}"})
+                if r.status_code == 401:
+                    token = await self._refresh_if_needed(client, force=True)
+                    r = await client.post(url, json=body, headers={"Authorization": f"Bearer {token}"})
+                if r.status_code == 408:
+                    # Car is asleep — wake up and retry once
+                    await self.wake_up()
+                    await _asyncio.sleep(4.5)
+                    r = await client.post(url, json=body, headers={"Authorization": f"Bearer {token}"})
+                if r.status_code in (200, 202):
+                    data = r.json() if r.content else {}
+                    resp = data.get("response") if isinstance(data, dict) else {}
+                    ok = bool(resp.get("result", True)) if isinstance(resp, dict) else True
+                    reason = resp.get("reason", "") if isinstance(resp, dict) else ""
+                    if ok:
+                        # Invalidate poll cache so next poll picks up new state quickly
+                        self._last_poll = 0.0
+                    return {"ok": ok, "command": cmd, "endpoint": endpoint, "reason": reason}
+                return {"ok": False, "command": cmd, "status": r.status_code, "error": r.text[:240]}
+        except Exception as err:
+            _LOGGER.warning("Tesla Fleet command %s failed: %s", cmd, err)
+            return {"ok": False, "command": cmd, "error": str(err)}
 
     async def poll(self) -> VehicleTelemetry:
         # Respect Tesla sleep / API quota: cache for 5 min unless explicitly cleared
@@ -225,18 +315,18 @@ class TeslaFleetDriver(VehicleDriver):
         if not vin or not self.cfg.get("accessToken"):
             return VehicleTelemetry(online=False, error="VIN eller accessToken mangler")
         try:
-            async with httpx.AsyncClient(timeout=15.0) as client:
+            async with httpx.AsyncClient(timeout=15.0, verify=self.verify_ssl) as client:
                 token = await self._refresh_if_needed(client)
                 r = await client.get(
                     f"{self.base_url}/api/1/vehicles/{vin}/vehicle_data",
-                    params={"endpoints": "charge_state;vehicle_state"},
+                    params={"endpoints": "charge_state;vehicle_state;climate_state;location_data"},
                     headers={"Authorization": f"Bearer {token}"},
                 )
                 if r.status_code == 401:
                     token = await self._refresh_if_needed(client, force=True)
                     r = await client.get(
                         f"{self.base_url}/api/1/vehicles/{vin}/vehicle_data",
-                        params={"endpoints": "charge_state;vehicle_state"},
+                        params={"endpoints": "charge_state;vehicle_state;climate_state;location_data"},
                         headers={"Authorization": f"Bearer {token}"},
                     )
                 if r.status_code == 408:
@@ -446,6 +536,41 @@ class TeslaOwnerReadOnlyDriver(VehicleDriver):
         self.on_token_refresh = on_token_refresh
         self._last_poll = 0.0
         self._cached: VehicleTelemetry | None = None
+        # Optional hybrid mode: free Owner API for polling + Tesla Fleet credentials strictly for commands
+        self._fleet_cmd_driver: TeslaFleetDriver | None = None
+        if self.cfg.get("fleetAccessToken") or self.cfg.get("fleetRefreshToken"):
+            fleet_cfg = {
+                "vin": self.cfg.get("vin") or "",
+                "region": self.cfg.get("region") or "EU",
+                "clientId": self.cfg.get("fleetClientId") or self.cfg.get("clientId") or "",
+                "accessToken": self.cfg.get("fleetAccessToken") or "",
+                "refreshToken": self.cfg.get("fleetRefreshToken") or "",
+                "expires_at": self.cfg.get("fleet_expires_at") or 0,
+                "command_proxy_url": self.cfg.get("command_proxy_url") or self.cfg.get("proxyUrl") or "",
+                "verify_ssl": self.cfg.get("verify_ssl", True),
+            }
+            def _on_fleet_refresh(new_f: dict[str, Any]) -> None:
+                self.cfg["fleetAccessToken"] = new_f.get("accessToken", "")
+                if new_f.get("refreshToken"):
+                    self.cfg["fleetRefreshToken"] = new_f["refreshToken"]
+                self.cfg["fleet_expires_at"] = new_f.get("expires_at", 0)
+                if self.on_token_refresh:
+                    self.on_token_refresh(self.cfg)
+            self._fleet_cmd_driver = TeslaFleetDriver(fleet_cfg, on_token_refresh=_on_fleet_refresh)
+            self.supports_commands = True
+
+    async def wake_up(self) -> bool:
+        if self._fleet_cmd_driver:
+            return await self._fleet_cmd_driver.wake_up()
+        return False
+
+    async def send_command(self, command: str, params: dict[str, Any] | None = None) -> dict[str, Any]:
+        if self._fleet_cmd_driver:
+            res = await self._fleet_cmd_driver.send_command(command, params)
+            if res.get("ok"):
+                self._last_poll = 0.0
+            return res
+        return {"ok": False, "error": "Bilen bruger skrivebeskyttet Tesla Owner API — tilføj Tesla Fleet for styring"}
 
     def _auth_headers(self, token: str) -> dict[str, str]:
         return {**self.HEADERS, "Authorization": f"Bearer {token}"}

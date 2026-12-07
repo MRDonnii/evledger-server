@@ -31,6 +31,8 @@ async def async_setup_entry(
                 EvLedgerVehicleNumber(coordinator, vid, name, "top_up_from_level", "Top-up from level", "top_up_soc", PERCENTAGE, 50.0, 95.0, 5.0, "mdi:battery-arrow-up"),
                 EvLedgerVehicleNumber(coordinator, vid, name, "top_up_window", "Top-up window", "top_up_window_h", UnitOfTime.HOURS, 1.0, 8.0, 0.5, "mdi:clock-outline"),
             ])
+        if v.get("supports_commands"):
+            entities.append(EvLedgerCarChargeLimitNumber(coordinator, vid, name))
     for cid, ch in (data.get("chargers") or {}).items():
         entities.append(EvLedgerChargerMaxCurrentNumber(coordinator, cid, ch["name"]))
     async_add_entities(entities)
@@ -96,3 +98,35 @@ class EvLedgerChargerMaxCurrentNumber(CoordinatorEntity[EvLedgerServerCoordinato
 
     async def async_set_native_value(self, value: float) -> None:
         await self.coordinator.async_patch_charger(self._cid, {"max_current": value})
+
+
+class EvLedgerCarChargeLimitNumber(CoordinatorEntity[EvLedgerServerCoordinator], NumberEntity):
+    _attr_has_entity_name = True
+    _attr_name = "Car charge limit"
+    _attr_icon = "mdi:battery-charging-high"
+    _attr_native_unit_of_measurement = PERCENTAGE
+    _attr_native_min_value = 50.0
+    _attr_native_max_value = 100.0
+    _attr_native_step = 5.0
+    _attr_mode = NumberMode.SLIDER
+
+    def __init__(self, coordinator: EvLedgerServerCoordinator, vid: str, vname: str) -> None:
+        super().__init__(coordinator)
+        self._vid = vid
+        self._attr_unique_id = f"{vid}_car_charge_limit"
+        self._attr_device_info = DeviceInfo(
+            identifiers={(DOMAIN, vid)},
+            name=vname,
+            manufacturer="EV Ledger Server",
+            model="Smart EV Charging",
+        )
+
+    @property
+    def native_value(self) -> float | None:
+        v = ((self.coordinator.data or {}).get("vehicles") or {}).get(self._vid)
+        tel = (v or {}).get("telemetry") or {}
+        val = tel.get("charge_limit_soc")
+        return float(val) if val is not None else None
+
+    async def async_set_native_value(self, value: float) -> None:
+        await self.coordinator.async_vehicle_command(self._vid, "set_charge_limit", {"percent": int(round(value))})

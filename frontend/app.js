@@ -118,6 +118,7 @@ function setupNav() {
       btn.classList.add("active");
       document.querySelectorAll(".tab-panel").forEach((p) => p.classList.add("hidden"));
       document.getElementById(`tab-${btn.dataset.tab}`).classList.remove("hidden");
+      if (btn.dataset.tab === "map") loadMapTab();
       if (btn.dataset.tab === "sessions") loadSessions();
       if (btn.dataset.tab === "settings") loadSettings();
     };
@@ -3577,6 +3578,196 @@ window.applySystemUpdate = async () => {
     if (btn) { btn.disabled = false; btn.textContent = "⬇️ Opdatér og genstart nu"; }
     alert(`Opdatering fejlede: ${err.message}`);
   }
+};
+
+let evlMap = null;
+let evlMapCarLayer = null;
+let evlMapChargerLayer = null;
+let evlMapTripLayer = null;
+let evlMapTripsData = [];
+let evlMapVehicles = [];
+let evlMapTimer = null;
+
+window.debouncedMapChargers = () => {
+  clearTimeout(evlMapTimer);
+  evlMapTimer = setTimeout(() => window.reloadMapChargers(), 350);
+};
+
+window.clearTripRoute = () => {
+  if (evlMapTripLayer) evlMapTripLayer.clearLayers();
+};
+
+window.centerMapOnCar = () => {
+  const car = evlMapVehicles.find((v) => v.latitude != null && v.longitude != null);
+  if (car && evlMap) {
+    evlMap.setView([car.latitude, car.longitude], 13);
+    window.reloadMapChargers();
+  }
+};
+
+window.refreshMapAfir = async () => {
+  const badge = document.getElementById("map-afir-badge");
+  if (badge) badge.textContent = "⏳ Opdaterer AFIR…";
+  try {
+    await api("/api/map/chargers/refresh", { method: "POST" });
+    setTimeout(() => window.reloadMapChargers(), 3000);
+  } catch (err) {
+    alert(err.message);
+  }
+};
+
+window.showTripOnMap = (idx) => {
+  const t = evlMapTripsData[idx];
+  if (!t || !evlMap || !evlMapTripLayer) return;
+  evlMapTripLayer.clearLayers();
+  const pts = Array.isArray(t.route) && t.route.length >= 2
+    ? t.route
+    : (t.start_lat != null && t.end_lat != null ? [[t.start_lat, t.start_lon], [t.end_lat, t.end_lon]] : []);
+  if (!pts.length) {
+    alert("Denne historiske tur har endnu ingen GPS-koordinater (nye køreture logges automatisk med GPS-rute).");
+    return;
+  }
+  const line = L.polyline(pts, { color: "#38bdf8", weight: 4.5, opacity: 0.92 }).addTo(evlMapTripLayer);
+  L.circleMarker(pts[0], { radius: 7, color: "#fff", weight: 2, fillColor: "#22c55e", fillOpacity: 1 })
+    .bindPopup(`<strong>Start</strong><br>${t.start_label || ""}<br>${t.start_soc != null ? `${Math.round(t.start_soc)} %` : ""}`).addTo(evlMapTripLayer);
+  L.circleMarker(pts[pts.length - 1], { radius: 7, color: "#fff", weight: 2, fillColor: "#ef4444", fillOpacity: 1 })
+    .bindPopup(`<strong>Slut</strong><br>${t.end_label || ""}<br>${Number(t.distance_km || 0).toFixed(1).replace(".", ",")} km${t.end_soc != null ? ` · ${Math.round(t.end_soc)} %` : ""}`).addTo(evlMapTripLayer);
+  evlMap.fitBounds(line.getBounds(), { padding: [36, 36] });
+};
+
+window.reloadMapChargers = async () => {
+  if (!evlMap || !evlMapChargerLayer) return;
+  evlMapChargerLayer.clearLayers();
+  const showEl = document.getElementById("map-show-chargers");
+  if (showEl && !showEl.checked) return;
+  const center = evlMap.getCenter();
+  const bounds = evlMap.getBounds();
+  const radiusKm = Math.max(3, Math.min(80, Math.round(center.distanceTo(bounds.getNorthEast()) / 1000)));
+  const fastOnly = !!document.getElementById("map-fast-only")?.checked;
+  const q = (document.getElementById("map-search")?.value || "").trim();
+  const badge = document.getElementById("map-afir-badge");
+  try {
+    const res = await api(`/api/map/chargers?lat=${center.lat.toFixed(5)}&lon=${center.lng.toFixed(5)}&radius_km=${radiusKm}&fast_only=${fastOnly}&q=${encodeURIComponent(q)}&limit=180`);
+    const af = res.afir || {};
+    if (badge) {
+      badge.textContent = af.loading
+        ? `⏳ Henter AFIR… (${af.sites || 0} steder)`
+        : `⚡ ${(af.sites || 0).toLocaleString("da-DK")} DK-ladesteder · ${(af.superchargers || 0).toLocaleString("da-DK")} SC`;
+    }
+    const fmtKr = (v) => Number(v).toFixed(2).replace(".", ",");
+    for (const st of (res.stations || [])) {
+      const col = st.kind === "supercharger" ? "#e31937" : (st.fast ? "#f97316" : "#16a34a");
+      const hasPrice = st.price != null && st.price_source === "station";
+      const lbl = !hasPrice ? (st.kind === "supercharger" ? "Tesla" : "?") : (Number(st.price) === 0 ? "Gratis" : fmtKr(st.price));
+      const icon = L.divIcon({
+        className: "",
+        iconSize: [1, 1],
+        html: `<div style="transform:translate(-50%,-50%);display:flex;align-items:center;gap:3px;width:max-content;padding:2px 7px 2px 4px;border-radius:999px;background:${col};color:#fff;font:700 11px/1.2 system-ui,sans-serif;box-shadow:0 2px 8px rgba(0,0,0,.5);border:1.5px solid #fff;white-space:nowrap">⚡${escapeHtml(lbl)}</div>`,
+      });
+      const priceHtml = hasPrice
+        ? `<div style="font-size:15px;font-weight:800;margin:4px 0">${Number(st.price) === 0 ? "Gratis" : `${fmtKr(st.price)} kr/kWh`}</div>`
+          + (st.price_normal != null && st.price_fast != null ? `<div style="font-size:11.5px;opacity:.8">AC ${fmtKr(st.price_normal)} · DC ${fmtKr(st.price_fast)} kr/kWh</div>` : "")
+          + (Array.isArray(st.day_range) ? `<div style="font-size:11.5px;opacity:.8">I dag ${fmtKr(st.day_range[0])}–${fmtKr(st.day_range[1])} kr/kWh</div>` : "")
+          + (Number(st.start_fee) > 0 ? `<div style="font-size:11.5px;opacity:.8">Startgebyr ${fmtKr(st.start_fee)} kr</div>` : "")
+        : `<div style="font-size:13px;font-weight:700;margin:4px 0;opacity:.8">${st.kind === "supercharger" ? "Tesla Supercharger (se pris i app/bil)" : "Pris ikke oplyst i AFIR"}</div>`;
+      const plugs = (st.connectors || []).map((c) => `${c.count > 1 ? `${c.count}× ` : ""}${c.type || "Stik"}${c.kw ? ` ${Math.round(c.kw)} kW` : ""}`).slice(0, 4).join(", ");
+      const popup = `<div style="font:12.5px/1.35 system-ui,sans-serif;min-width:210px;max-width:260px;color:#0f172a">
+        <div style="font-weight:800;font-size:13.5px">${escapeHtml(st.name || st.operator || "Ladested")}</div>
+        ${priceHtml}
+        <div style="font-size:11.5px;opacity:.8">${[st.operator, st.max_kw ? `${Math.round(st.max_kw)} kW` : null, st.points ? `${st.points} pladser` : null].filter(Boolean).map(escapeHtml).join(" · ")}</div>
+        ${plugs ? `<div style="font-size:11px;opacity:.72;margin-top:2px">${escapeHtml(plugs)}</div>` : ""}
+        <div style="display:flex;justify-content:space-between;align-items:center;margin-top:8px">
+          <span style="font-size:11px;opacity:.7">${st.distance_km != null ? `${Number(st.distance_km).toFixed(1).replace(".", ",")} km` : ""} · ${escapeHtml(st.feed || "")}</span>
+          <a href="https://www.google.com/maps/dir/?api=1&destination=${st.latitude},${st.longitude}" target="_blank" rel="noopener" style="padding:4px 10px;border-radius:999px;background:${col};color:#fff;font-weight:700;text-decoration:none;font-size:11.5px">Rute</a>
+        </div>
+      </div>`;
+      L.marker([st.latitude, st.longitude], { icon }).bindPopup(popup).addTo(evlMapChargerLayer);
+    }
+  } catch (err) {
+    if (badge) badge.textContent = "Fejl ved ladestandere";
+  }
+};
+
+window.loadMapTab = async () => {
+  const el = document.getElementById("evl-main-map");
+  if (!el || typeof L === "undefined") return;
+  try {
+    const data = await api("/api/map/trips?limit=80");
+    evlMapVehicles = data.vehicles || [];
+    evlMapTripsData = data.trips || [];
+  } catch (_) {}
+
+  const firstCar = evlMapVehicles.find((v) => v.latitude != null && v.longitude != null);
+  const startLat = firstCar ? firstCar.latitude : 56.1629;
+  const startLon = firstCar ? firstCar.longitude : 10.2039;
+
+  if (!evlMap) {
+    evlMap = L.map(el, { zoomControl: true }).setView([startLat, startLon], 12);
+    L.tileLayer("https://{s}.basemaps.cartocdn.com/dark_all/{z}/{x}/{y}{r}.png", {
+      attribution: "&copy; OpenStreetMap &copy; CARTO · EU AFIR",
+      maxZoom: 19,
+    }).addTo(evlMap);
+    evlMapTripLayer = L.layerGroup().addTo(evlMap);
+    evlMapChargerLayer = L.layerGroup().addTo(evlMap);
+    evlMapCarLayer = L.layerGroup().addTo(evlMap);
+    evlMap.on("moveend", () => window.debouncedMapChargers());
+  } else {
+    setTimeout(() => evlMap.invalidateSize(), 120);
+  }
+
+  // Render live cars
+  evlMapCarLayer.clearLayers();
+  const carPanel = document.getElementById("map-car-panel");
+  if (carPanel) {
+    carPanel.innerHTML = evlMapVehicles.map((v) => {
+      const hasGps = v.latitude != null && v.longitude != null;
+      if (hasGps) {
+        const cIcon = L.divIcon({
+          className: "",
+          iconSize: [1, 1],
+          html: `<div style="transform:translate(-50%,-50%);display:flex;align-items:center;gap:5px;padding:5px 10px;border-radius:999px;background:rgba(14,165,233,.95);color:#fff;font:700 12px/1 system-ui,sans-serif;box-shadow:0 0 18px rgba(56,189,248,.75);border:2px solid #fff;white-space:nowrap">🚗 ${escapeHtml(v.name || "Bil")} · ${v.soc != null ? `${Math.round(v.soc)}%` : "–"}</div>`,
+        });
+        L.marker([v.latitude, v.longitude], { icon: cIcon, zIndexOffset: 1000 })
+          .bindPopup(`<strong>${escapeHtml(v.name)}</strong><br>Batteri: ${v.soc ?? "–"} % (${v.range_km ? Math.round(v.range_km) : "–"} km)<br>Gear: ${escapeHtml(v.shift_state || "P")}`)
+          .addTo(evlMapCarLayer);
+        if (Array.isArray(v.active_trip_route) && v.active_trip_route.length >= 2) {
+          L.polyline(v.active_trip_route, { color: "#4ade80", weight: 4, dashArray: "6 6" }).addTo(evlMapCarLayer);
+        }
+      }
+      return `<div style="display:flex;justify-content:space-between;align-items:center;gap:8px">
+        <div>
+          <strong style="font-size:13.5px">🚗 ${escapeHtml(v.name || "Bil")}</strong>
+          <div class="muted small">${hasGps ? `${Number(v.latitude).toFixed(4)}, ${Number(v.longitude).toFixed(4)} · Gear ${escapeHtml(v.shift_state || "P")}` : "Afventer GPS-position"}</div>
+        </div>
+        <div style="text-align:right">
+          <strong style="color:#4ade80">${v.soc != null ? `${Math.round(v.soc)} %` : "–"}</strong>
+          <div class="muted small">${v.range_km != null ? `${Math.round(v.range_km)} km` : ""}</div>
+        </div>
+      </div>`;
+    }).join("") || `<span class="muted small">Ingen biler fundet.</span>`;
+  }
+
+  // Render trips list
+  const tList = document.getElementById("map-trips-list");
+  if (tList) {
+    tList.innerHTML = evlMapTripsData.slice(0, 40).map((t, idx) => {
+      const dt = t.started_at ? new Date(t.started_at).toLocaleString("da-DK", { day: "2-digit", month: "2-digit", hour: "2-digit", minute: "2-digit" }) : "";
+      const hasGps = (Array.isArray(t.route) && t.route.length >= 2) || (t.start_lat != null && t.end_lat != null);
+      const socTxt = t.start_soc != null && t.end_soc != null ? `${Math.round(t.start_soc)}% → ${Math.round(t.end_soc)}%` : "";
+      return `<button type="button" onclick="showTripOnMap(${idx})" style="text-align:left;padding:8px 10px;border-radius:10px;border:1px solid ${hasGps ? "rgba(56,189,248,.38)" : "rgba(148,163,184,.14)"};background:rgba(30,41,59,.55);color:#e2e8f0;cursor:pointer;display:flex;justify-content:space-between;align-items:center;gap:8px">
+        <div>
+          <div style="font-size:12px;font-weight:700">${hasGps ? "📍 " : ""}${Number(t.distance_km || 0).toFixed(1).replace(".", ",")} km <span class="muted" style="font-weight:500">· ${dt}</span></div>
+          <div class="muted small">${socTxt}${t.outside_temp_c != null ? ` · ${Number(t.outside_temp_c).toFixed(0)} °C` : ""}</div>
+        </div>
+        <span style="font-size:11px;color:${hasGps ? "#7dd3fc" : "#64748b"}">${hasGps ? "Vis rute →" : "Ingen GPS"}</span>
+      </button>`;
+    }).join("") || `<span class="muted small">Ingen køreture logget endnu.</span>`;
+  }
+
+  setTimeout(() => {
+    evlMap.invalidateSize();
+    window.reloadMapChargers();
+  }, 150);
 };
 
 init();

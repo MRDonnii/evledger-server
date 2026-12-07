@@ -76,6 +76,7 @@ class ChargingEngine:
         self._task: asyncio.Task | None = None
         self._running = False
         self._last_limit_sync: dict[str, tuple[int, float]] = {}
+        self._active_trips: dict[str, dict[str, Any]] = {}
         self.reload_drivers()
 
     def reload_drivers(self) -> None:
@@ -382,13 +383,68 @@ class ChargingEngine:
             )
             plan_info = self._plan_vehicle(v, now_local, commute_advice=commute_advice)
             default_img = resolve_default_car_image(v.get("model_key", ""), v.get("name", ""), v.get("body_style", "sedan"))
+            v_tel_now = self.db.get_archive(f"veh_tel_{v['id']}") or {}
+            # Track live driving trips with GPS coordinates & route trail
+            lat_now = v_tel_now.get("latitude")
+            lon_now = v_tel_now.get("longitude")
+            shift_now = str(v_tel_now.get("shift_state") or "").upper()
+            odo_now = v_tel_now.get("odometer_km")
+            is_driving = shift_now in ("D", "R", "N")
+            act_trip = self._active_trips.get(v["id"])
+            if is_driving:
+                if not act_trip:
+                    pts = [[round(float(lat_now), 5), round(float(lon_now), 5)]] if lat_now is not None and lon_now is not None else []
+                    self._active_trips[v["id"]] = {
+                        "started_at": utcnow_iso(),
+                        "start_odometer_km": float(odo_now) if odo_now is not None else None,
+                        "start_soc": float(v.get("soc")) if v.get("soc") is not None else None,
+                        "outside_temp_c": float(v_tel_now["outside_temp_c"]) if v_tel_now.get("outside_temp_c") is not None else None,
+                        "start_lat": float(lat_now) if lat_now is not None else None,
+                        "start_lon": float(lon_now) if lon_now is not None else None,
+                        "route": pts,
+                    }
+                elif lat_now is not None and lon_now is not None:
+                    pt = [round(float(lat_now), 5), round(float(lon_now), 5)]
+                    route = act_trip["route"]
+                    if not route or abs(route[-1][0] - pt[0]) > 0.0004 or abs(route[-1][1] - pt[1]) > 0.0004:
+                        if len(route) < 600:
+                            route.append(pt)
+            elif act_trip:
+                # Car parked — finalize and store trip if distance >= 0.3 km
+                start_odo = act_trip.get("start_odometer_km")
+                dist_km = round(float(odo_now) - float(start_odo), 2) if (odo_now is not None and start_odo is not None and float(odo_now) > float(start_odo)) else 0.0
+                if dist_km >= 0.3 or len(act_trip.get("route") or []) >= 2:
+                    if lat_now is not None and lon_now is not None:
+                        pt = [round(float(lat_now), 5), round(float(lon_now), 5)]
+                        if not act_trip["route"] or act_trip["route"][-1] != pt:
+                            act_trip["route"].append(pt)
+                    self.db.add_trip({
+                        "vehicle_id": v["id"],
+                        "vehicle_name": v.get("name", ""),
+                        "started_at": act_trip["started_at"],
+                        "ended_at": utcnow_iso(),
+                        "distance_km": dist_km,
+                        "start_odometer_km": start_odo,
+                        "end_odometer_km": float(odo_now) if odo_now is not None else None,
+                        "start_soc": act_trip.get("start_soc"),
+                        "end_soc": float(v.get("soc")) if v.get("soc") is not None else None,
+                        "outside_temp_c": act_trip.get("outside_temp_c"),
+                        "start_lat": act_trip.get("start_lat"),
+                        "start_lon": act_trip.get("start_lon"),
+                        "end_lat": float(lat_now) if lat_now is not None else None,
+                        "end_lon": float(lon_now) if lon_now is not None else None,
+                        "route_json": act_trip.get("route") or [],
+                    })
+                self._active_trips.pop(v["id"], None)
+
             live_vehicles[v["id"]] = {
                 **self.db.mask_row(v),
                 **plan_info,
                 "default_image_url": default_img,
                 "resolved_image_url": resolve_car_image(v.get("model_key", ""), v.get("name", ""), v.get("body_style", "sedan"), v.get("image_url", "")),
                 "supports_commands": bool(getattr(vdrv, "supports_commands", False)),
-                "telemetry": self.db.get_archive(f"veh_tel_{v['id']}") or {},
+                "telemetry": v_tel_now,
+                "active_trip_route": (self._active_trips.get(v["id"]) or {}).get("route") or [],
                 "commute_advice": commute_advice,
             }
 

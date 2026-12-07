@@ -233,6 +233,13 @@ class Database:
                 ("charge_sessions", "start_soc", "REAL"),
                 ("charge_sessions", "end_soc", "REAL"),
                 ("charge_sessions", "operator", "TEXT NOT NULL DEFAULT ''"),
+                ("trips", "start_lat", "REAL"),
+                ("trips", "start_lon", "REAL"),
+                ("trips", "end_lat", "REAL"),
+                ("trips", "end_lon", "REAL"),
+                ("trips", "route_json", "TEXT NOT NULL DEFAULT '[]'"),
+                ("trips", "start_label", "TEXT NOT NULL DEFAULT ''"),
+                ("trips", "end_label", "TEXT NOT NULL DEFAULT ''"),
                 ("charge_sessions", "location_name", "TEXT NOT NULL DEFAULT ''"),
             ]
             for tbl, col, ddl in migrations:
@@ -560,6 +567,13 @@ class Database:
             "start_soc": data.get("start_soc"),
             "end_soc": data.get("end_soc"),
             "outside_temp_c": data.get("outside_temp_c"),
+            "start_lat": data.get("start_lat"),
+            "start_lon": data.get("start_lon"),
+            "end_lat": data.get("end_lat"),
+            "end_lon": data.get("end_lon"),
+            "route_json": data.get("route_json") if isinstance(data.get("route_json"), str) else json.dumps(data.get("route_json") or []),
+            "start_label": str(data.get("start_label") or ""),
+            "end_label": str(data.get("end_label") or ""),
         }
         cols = ", ".join(row.keys())
         placeholders = ", ".join("?" for _ in row)

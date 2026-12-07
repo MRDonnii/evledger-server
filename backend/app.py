@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import csv
 import io
+import json
 import os
 from contextlib import asynccontextmanager
 from datetime import UTC, datetime
@@ -14,6 +15,7 @@ from fastapi.responses import FileResponse, PlainTextResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
+from .afir_map import afir_map
 from .auth import SESSION_COOKIE, AuthManager, make_auth_deps
 from .catalog.car_images import resolve_default_car_image
 from .catalog import (
@@ -926,6 +928,58 @@ async def system_update_apply(_: dict = Depends(require_admin)) -> dict[str, Any
         return {"ok": True, "restarting": True, "commit": latest_sha or "main"}
     except Exception as err:
         raise HTTPException(status_code=500, detail=f"Opdatering fejlede: {err}") from err
+
+
+# --- Interactive Map: Live Vehicles, Trips & Danish AFIR Public Chargers ---
+@app.get("/api/map/chargers")
+async def map_chargers(
+    lat: float = 56.15,
+    lon: float = 10.2,
+    radius_km: float = 25.0,
+    fast_only: bool = False,
+    q: str = "",
+    limit: int = 180,
+    _: dict = Depends(current_user),
+) -> dict[str, Any]:
+    return await afir_map.stations_around(lat, lon, radius_km=radius_km, fast_only=fast_only, search=q, limit=min(400, max(10, limit)))
+
+
+@app.post("/api/map/chargers/refresh")
+async def map_chargers_refresh(_: dict = Depends(current_user)) -> dict[str, Any]:
+    import asyncio
+    if not afir_map.refreshing():
+        afir_map._task = asyncio.create_task(afir_map.refresh(force=True), name="evledger_afir_force_refresh")
+    return {"ok": True, "afir": afir_map.status()}
+
+
+@app.get("/api/map/trips")
+def map_trips(limit: int = 100, _: dict = Depends(current_user)) -> dict[str, Any]:
+    trips = db.list_trips(limit=min(500, max(1, limit)))
+    for t in trips:
+        try:
+            t["route"] = json.loads(t.get("route_json") or "[]")
+        except Exception:
+            t["route"] = []
+    live = engine.live_state or {}
+    vehicles = []
+    for vid, v in (live.get("vehicles") or {}).items():
+        tel = v.get("telemetry") or {}
+        vehicles.append({
+            "id": vid,
+            "name": v.get("name"),
+            "soc": v.get("soc"),
+            "range_km": v.get("range_km"),
+            "charging": v.get("charging"),
+            "plugged": v.get("plugged"),
+            "shift_state": tel.get("shift_state"),
+            "latitude": tel.get("latitude"),
+            "longitude": tel.get("longitude"),
+            "inside_temp_c": tel.get("inside_temp_c"),
+            "outside_temp_c": tel.get("outside_temp_c"),
+            "last_api_sync": v.get("last_api_sync"),
+            "active_trip_route": v.get("active_trip_route") or [],
+        })
+    return {"vehicles": vehicles, "trips": trips, "afir": afir_map.status()}
 
 
 # --- WebSocket for real-time UI ---

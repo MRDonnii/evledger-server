@@ -35,8 +35,9 @@
       </div>
       <nav class="tabs" id="nav-tabs">
         <button data-tab="dashboard" class="tab active">Overblik</button>
-        <button data-tab="devices" class="tab">Biler & Ladere</button>
-        <button data-tab="catalog" class="tab admin-only">Katalog & Login</button>
+        <button data-tab="map" class="tab">🗺️ Kort &amp; Ladere</button>
+        <button data-tab="devices" class="tab">Biler &amp; Ladere</button>
+        <button data-tab="catalog" class="tab admin-only">Katalog &amp; Login</button>
         <button data-tab="sessions" class="tab">Regnskab</button>
         <button data-tab="settings" class="tab admin-only">Indstillinger</button>
       </nav>
@@ -559,6 +560,41 @@
               <button type="button" class="btn primary" id="btn-upd-apply" onclick="applySystemUpdate()">⬇️ Opdatér og genstart nu</button>
             </div>
             <div id="upd-commits-list" class="mt"></div>
+          </div>
+        </div>
+      </section>
+
+      <!-- INTERACTIVE MAP: LIVE CAR, TRIPS & DANISH PUBLIC CHARGERS (AFIR + SUPERCHARGERS) -->
+      <section id="tab-map" class="tab-panel hidden">
+        <div class="card">
+          <div class="card-head">
+            <div>
+              <h2>🗺️ Live Kort, Kørte Ture &amp; Danske Ladestandere</h2>
+              <p class="muted small">Se bilens live position, optegnede køreture samt alle offentlige ladestandere i Danmark med live operatørpriser (EU AFIR + Tesla Superchargers).</p>
+            </div>
+            <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">
+              <span class="pill" id="map-afir-badge">Indlæser ladestandere…</span>
+              <button type="button" class="btn ghost small" onclick="refreshMapAfir()">🔄 Opdatér priser</button>
+            </div>
+          </div>
+          <div class="form-row mt-sm" style="align-items:center;gap:8px;flex-wrap:wrap">
+            <button type="button" class="btn primary small" onclick="centerMapOnCar()">📍 Centrér på bil</button>
+            <label class="inline-check" style="margin:0"><input type="checkbox" id="map-show-chargers" checked onchange="reloadMapChargers()" /> ⚡ Ladestandere</label>
+            <label class="inline-check" style="margin:0"><input type="checkbox" id="map-fast-only" onchange="reloadMapChargers()" /> 🚀 Kun lynladere (&gt;22 kW)</label>
+            <input id="map-search" placeholder="Søg operatør/sted (OK, Spirii, Tesla, Clever…)" style="max-width:260px" oninput="debouncedMapChargers()" />
+          </div>
+          <div style="display:grid;grid-template-columns:minmax(0,2.2fr) minmax(260px,1fr);gap:14px;margin-top:12px" id="map-split-layout">
+            <div id="evl-main-map" style="height:560px;border-radius:16px;overflow:hidden;border:1px solid rgba(148,163,184,.22);background:#0b1220;z-index:1"></div>
+            <div style="display:flex;flex-direction:column;gap:10px;max-height:560px;overflow-y:auto">
+              <div id="map-car-panel" style="padding:12px;border-radius:14px;background:rgba(15,23,42,.68);border:1px solid rgba(56,189,248,.32)"></div>
+              <div style="padding:12px;border-radius:14px;background:rgba(15,23,42,.62);border:1px solid rgba(148,163,184,.18);flex:1">
+                <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px">
+                  <strong style="font-size:13px">🛣️ Seneste køreture</strong>
+                  <button type="button" class="btn ghost small" onclick="clearTripRoute()" style="padding:3px 8px;font-size:11px">Ryd rute</button>
+                </div>
+                <div id="map-trips-list" style="display:grid;gap:6px"></div>
+              </div>
+            </div>
           </div>
         </div>
       </section>

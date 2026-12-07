@@ -8,6 +8,7 @@ tonight or wait for a cheaper window — and exactly how many days you can wait.
 from __future__ import annotations
 
 import math
+import re
 import time
 from datetime import datetime, timedelta
 from typing import Any
@@ -157,6 +158,8 @@ async def search_places(query: str, limit: int = 6) -> list[dict[str, Any]]:
         return []
     results: list[dict[str, Any]] = []
     seen_coords: set[tuple[float, float]] = set()
+    pc_match = re.search(r"\b([1-9]\d{3})\b", q)
+    req_postcode = pc_match.group(1) if pc_match else None
 
     def _add(name: str, subtitle: str, lat: float, lon: float) -> None:
         key = (round(lat, 3), round(lon, 3))
@@ -166,7 +169,27 @@ async def search_places(query: str, limit: int = 6) -> list[dict[str, Any]]:
         label = f"{name}, {subtitle}" if (name and subtitle and name.lower() not in subtitle.lower()) else (name or subtitle)
         results.append({"name": name or subtitle, "subtitle": subtitle, "label": label, "lat": lat, "lon": lon})
 
-    async with httpx.AsyncClient(timeout=8.0, headers={"User-Agent": "EVLedgerServer/0.14.0"}) as client:
+    async with httpx.AsyncClient(timeout=8.0, headers={"User-Agent": "EVLedgerServer/0.25.0"}) as client:
+        # 0. DAWA (official Danish Address API — exact house numbers, postal codes, fuzzy typo support!)
+        try:
+            dawa_params: dict[str, Any] = {"q": q, "fuzzy": "true", "per_side": limit}
+            if req_postcode:
+                dawa_params["postnr"] = req_postcode
+            r = await client.get("https://api.dataforsyningen.dk/adresser/autocomplete", params=dawa_params)
+            if r.status_code == 200:
+                for item in (r.json() or []):
+                    ad = item.get("adresse") or {}
+                    x, y = ad.get("x"), ad.get("y")
+                    if x is None or y is None:
+                        continue
+                    street = " ".join(
+                        p for p in [str(ad.get("vejnavn") or ""), str(ad.get("husnr") or ""), str(ad.get("etage") or ""), str(ad.get("dør") or "")] if p
+                    ).strip()
+                    city = " ".join(p for p in [str(ad.get("postnr") or ""), str(ad.get("postnrnavn") or "")] if p).strip()
+                    _add(street or str(item.get("tekst") or q), city, float(y), float(x))
+        except Exception:
+            pass
+
         for variant in _expand_dk_queries(q):
             if len(results) >= limit:
                 break
@@ -181,6 +204,8 @@ async def search_places(query: str, limit: int = 6) -> list[dict[str, Any]]:
                         p = feat.get("properties") or {}
                         cc = str(p.get("countrycode") or "").upper()
                         if cc and cc != "DK":
+                            continue
+                        if req_postcode and p.get("postcode") and str(p.get("postcode")) != req_postcode:
                             continue
                         coords = (feat.get("geometry") or {}).get("coordinates") or []
                         if len(coords) != 2:
@@ -203,6 +228,8 @@ async def search_places(query: str, limit: int = 6) -> list[dict[str, Any]]:
                     if r.status_code == 200:
                         for row in (r.json() or []):
                             disp = str(row.get("display_name") or "")
+                            if req_postcode and req_postcode not in disp:
+                                continue
                             parts = [x.strip() for x in disp.split(",") if x.strip()]
                             name = parts[0] if parts else variant
                             subtitle = ", ".join(parts[1:4])

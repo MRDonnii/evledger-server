@@ -17,6 +17,15 @@ let ws = null;
 
 const BASE_PATH = location.pathname.replace(/\/+$/, "");
 
+function escapeHtml(str) {
+  return String(str ?? "")
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;")
+    .replace(/'/g, "&#39;");
+}
+
 async function api(path, opts = {}) {
   const url = path.startsWith("/") ? `${BASE_PATH}${path}` : path;
   const res = await fetch(url, {

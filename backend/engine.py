@@ -829,7 +829,11 @@ class ChargingEngine:
 
         active_drv_name = (active_site or {}).get("driver", "")
         has_solar = bool(
-            (active_site and active_drv_name not in ("shelly_3em", "homewizard_p1"))
+            (
+                active_site
+                and active_drv_name not in ("shelly_3em", "homewizard_p1")
+                and not (active_drv_name == "ha_bridge" and not ((active_site.get("config") or {}).get("pv_entity")))
+            )
             or (site_tel.pv_w and site_tel.pv_w > 5.0)
         )
         has_battery = bool(site_tel.battery_soc is not None or (site_tel.battery_w is not None and abs(site_tel.battery_w) > 1.0))
@@ -864,7 +868,13 @@ class ChargingEngine:
             "dry_run": dry_run,
             "ocpp_upstream_url": str(settings.get("ocpp_upstream_url") or "").strip(),
             "refund_enabled": str(settings.get("refund_enabled") or "0").lower() in ("1", "true", "yes"),
-            "refund_rate_kr": float(settings.get("refund_rate_kr") or 0.89) if str(settings.get("refund_enabled") or "0").lower() in ("1", "true", "yes") else 0.0,
+            "refund_rate_kr": (
+                float(settings["refund_rate_kr"])
+                if settings.get("refund_rate_kr") is not None
+                else 0.89
+            )
+            if str(settings.get("refund_enabled") or "0").lower() in ("1", "true", "yes")
+            else 0.0,
             "stats": self.db.session_stats(),
         }
         await self._broadcast_ws()

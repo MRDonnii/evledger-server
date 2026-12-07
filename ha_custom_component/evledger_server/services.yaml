@@ -1,0 +1,127 @@
+push_vehicle_state:
+  name: Send køretøjstilstand
+  description: Send SoC, tilsluttet/lader-status og rækkevidde fra Home Assistant til EV Ledger Server.
+  fields:
+    vehicle_id:
+      name: Køretøjs-ID
+      description: Valgfrit ID på bilen i EV Ledger.
+      example: "veh_1"
+      selector:
+        text:
+    soc:
+      name: Batteriniveau (%)
+      selector:
+        number:
+          min: 0
+          max: 100
+    range_km:
+      name: Rækkevidde (km)
+      selector:
+        number:
+          min: 0
+          max: 1200
+    plugged:
+      name: Kabel tilsluttet
+      selector:
+        boolean:
+    charging:
+      name: Lader aktivt
+      selector:
+        boolean:
+
+commute_suggest:
+  name: Søg adresse til pendling
+  description: Søg efter adresser til pendlerprofil.
+  fields:
+    q:
+      name: Søgetekst
+      required: true
+      selector:
+        text:
+
+commute_route:
+  name: Beregn pendlerrute
+  description: Beregn distance og køretid mellem hjem og arbejde.
+  fields:
+    home_lat:
+      name: Hjem breddegrad
+      required: true
+      selector:
+        number:
+          mode: box
+    home_lon:
+      name: Hjem længdegrad
+      required: true
+      selector:
+        number:
+          mode: box
+    work_lat:
+      name: Arbejde breddegrad
+      required: true
+      selector:
+        number:
+          mode: box
+    work_lon:
+      name: Arbejde længdegrad
+      required: true
+      selector:
+        number:
+          mode: box
+
+save_commute:
+  name: Gem pendleropsætning
+  description: Gem pendlerprofil og ruteindstillinger på en bil i EV Ledger.
+  fields:
+    vehicle_id:
+      name: Køretøjs-ID
+      required: true
+      selector:
+        text:
+    commute_config:
+      name: Pendlerkonfiguration
+      required: true
+      selector:
+        object:
+
+save_tyres:
+  name: Gem dæksæt
+  description: Gem sommer-/vinterdæk på en bil i EV Ledger.
+  fields:
+    vehicle_id:
+      name: Køretøjs-ID
+      required: true
+      selector:
+        text:
+    tyres:
+      name: Dækdata
+      required: true
+      selector:
+        object:
+
+get_price_chart:
+  name: Hent elprisgraf
+  description: Returnér elpris-slots og ladeplan fra EV Ledger Server.
+  fields:
+    vehicle_id:
+      name: Køretøjs-ID
+      selector:
+        text:
+
+vehicle_command:
+  name: Send køretøjskommando
+  description: Send en direkte kommando til bilen via EV Ledger (fx climate_on, wake_up, flash_lights).
+  fields:
+    vehicle_id:
+      name: Køretøjs-ID
+      required: true
+      selector:
+        text:
+    command:
+      name: Kommando
+      required: true
+      selector:
+        text:
+    params:
+      name: Parametre
+      selector:
+        object:

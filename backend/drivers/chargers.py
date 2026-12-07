@@ -284,6 +284,7 @@ class ZaptecChargerDriver(ChargerDriver):
         self.phases = phases
         self._token = ""
         self._token_exp = 0.0
+        self._mode = ""  # Last ChargerOperationMode (StateId 710)
 
     async def _ensure_token(self, client: httpx.AsyncClient) -> str:
         if self._token and time.time() < self._token_exp - 60:
@@ -336,6 +337,7 @@ class ZaptecChargerDriver(ChargerDriver):
                 r.raise_for_status()
                 obs = {int(item["StateId"]): item.get("ValueAsString") for item in r.json() if "StateId" in item}
             mode = str(obs.get(710) or "")
+            self._mode = mode
             mode_map = {
                 "1": ChargerState.DISCONNECTED,
                 "2": ChargerState.READY,
@@ -354,7 +356,7 @@ class ZaptecChargerDriver(ChargerDriver):
             if st == ChargerState.CHARGING and power_w < 50.0 and max_phase_a < 0.5:
                 st = ChargerState.PAUSED
             cur_a = max_phase_a if max_phase_a >= 0.5 else (0.0 if st != ChargerState.CHARGING else float(obs.get(510) or 16.0))
-            rfid = obs.get(809) or None
+            rfid = None  # StateId 809 is signal strength (e.g. "-50.000"), not an RFID tag
             return ChargerTelemetry(
                 state=st,
                 power_w=round(power_w, 1),
@@ -369,16 +371,28 @@ class ZaptecChargerDriver(ChargerDriver):
             return ChargerTelemetry(state=ChargerState.UNKNOWN, online=False)
 
     async def start(self) -> bool:
-        if await self._send_command(501):
+        # Zaptec uses 507 (ResumeCharging) when paused in mode 5 (Connected_Finished after 506),
+        # and /authorizecharge when awaiting authorization (mode 2 / Connected_Requesting).
+        # Keep 501 as final fallback for older/newer firmware variants.
+        if self._mode == "5":
+            if await self._send_command(507):
+                return True
+            if await self._authorize_charge():
+                return True
+            return await self._send_command(501)
+        if await self._authorize_charge():
             return True
-        # When awaiting authorization (Connected_Requesting / Code 519 on 501),
-        # Zaptec requires /authorizecharge rather than ResumeCharging.
-        return await self._authorize_charge()
+        if await self._send_command(507):
+            return True
+        return await self._send_command(501)
 
     async def stop(self) -> bool:
+        # 506 (StopChargingFinal) keeps authorization intact and parks the charger in mode 5 until 507.
+        if await self._send_command(506):
+            return True
         if await self._send_command(502):
             return True
-        # Fallback: DeauthorizeAndStop (10001) if StopChargingFinal (502) is rejected in current state.
+        # Fallback: DeauthorizeAndStop (10001)
         return await self._send_command(10001)
 
     async def _authorize_charge(self) -> bool:
@@ -463,6 +477,7 @@ class EaseeChargerDriver(ChargerDriver):
         self.phases = phases
         self._token = ""
         self._token_exp = 0.0
+        self._mode = ""  # Last ChargerOperationMode (StateId 710)
 
     async def _ensure_token(self, client: httpx.AsyncClient) -> str:
         if self._token and time.time() < self._token_exp - 60:
@@ -604,6 +619,7 @@ class WallboxChargerDriver(ChargerDriver):
         self.phases = phases
         self._token = ""
         self._token_exp = 0.0
+        self._mode = ""  # Last ChargerOperationMode (StateId 710)
 
     async def _ensure_token(self, client: httpx.AsyncClient) -> str:
         if self._token and time.time() < self._token_exp - 60:

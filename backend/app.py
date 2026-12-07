@@ -5,6 +5,7 @@ import csv
 import io
 import json
 import os
+import secrets
 from contextlib import asynccontextmanager
 from datetime import UTC, datetime
 from pathlib import Path
@@ -52,7 +53,8 @@ UPLOADS_DIR = Path(os.environ.get("EVLEDGER_DB_PATH", "/data/evledger.db")).pare
 UPLOADS_DIR.mkdir(parents=True, exist_ok=True)
 
 db = Database()
-db.seed_demo_if_empty()
+if os.environ.get("EVLEDGER_SEED_DEMO", "0").lower() in ("1", "true", "yes"):
+    db.seed_demo_if_empty()
 auth = AuthManager(db)
 current_user, require_admin = make_auth_deps(auth)
 ocpp_port = int(os.environ.get("EVLEDGER_OCPP_PORT", db.get_settings().get("ocpp_port", "8887")))
@@ -71,7 +73,7 @@ async def lifespan(app: FastAPI):
         await ocpp_server.stop()
 
 
-app = FastAPI(title="EV Ledger Server", version="0.25.2", lifespan=lifespan)
+app = FastAPI(title="EV Ledger Server", version="0.25.3", lifespan=lifespan)
 
 
 # --- Models ---
@@ -104,7 +106,7 @@ class ApiKeyRequest(BaseModel):
 def health() -> dict[str, Any]:
     return {
         "status": "ok",
-        "version": "0.25.2",
+        "version": "0.25.3",
         "setup_required": not auth.has_users(),
         "ocpp_port": ocpp_port,
         "ocpp_connected": len(ocpp_server.points),
@@ -832,7 +834,7 @@ def export_csv(_: dict = Depends(current_user)) -> PlainTextResponse:
 @app.get("/api/reports/monthly")
 def get_monthly_report(month: str | None = None, _: dict = Depends(current_user)) -> dict[str, Any]:
     s = db.get_settings()
-    rate = float(s.get("refund_rate_kr") or 0.89)
+    rate = float(s["refund_rate_kr"]) if s.get("refund_rate_kr") is not None else 0.89
     enabled = str(s.get("refund_enabled") or "0").lower() in ("1", "true", "yes")
     return db.monthly_refund_report(month_ym=month, refund_rate_kr=rate, refund_enabled=enabled)
 
@@ -840,7 +842,7 @@ def get_monthly_report(month: str | None = None, _: dict = Depends(current_user)
 @app.get("/api/reports/monthly.csv")
 def export_monthly_report_csv(month: str | None = None, _: dict = Depends(current_user)) -> PlainTextResponse:
     s = db.get_settings()
-    rate = float(s.get("refund_rate_kr") or 0.89)
+    rate = float(s["refund_rate_kr"]) if s.get("refund_rate_kr") is not None else 0.89
     enabled = str(s.get("refund_enabled") or "0").lower() in ("1", "true", "yes")
     rep = db.monthly_refund_report(month_ym=month, refund_rate_kr=rate, refund_enabled=enabled)
     buf = io.StringIO()
@@ -860,7 +862,7 @@ def export_monthly_report_csv(month: str | None = None, _: dict = Depends(curren
 def print_monthly_report(month: str | None = None, _: dict = Depends(current_user)) -> Response:
     from html import escape
     s = db.get_settings()
-    rate = float(s.get("refund_rate_kr") or 0.89)
+    rate = float(s["refund_rate_kr"]) if s.get("refund_rate_kr") is not None else 0.89
     enabled = str(s.get("refund_enabled") or "0").lower() in ("1", "true", "yes")
     rep = db.monthly_refund_report(month_ym=month, refund_rate_kr=rate, refund_enabled=enabled)
     rows_html = "".join(

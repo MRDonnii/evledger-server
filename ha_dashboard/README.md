@@ -22,3 +22,5 @@ Denne mappe indeholder alt, hvad du skal bruge for at koble **EV Ledger Server**
      - [`price-graph-example.yaml`](./price-graph-example.yaml) — **Elpris-graf med ladeoverlay & Sparetilstand** (`custom:th-electricity-price-card`)
      - [`tesla-premium-dashboard.yaml`](./tesla-premium-dashboard.yaml) — **Komplet Tesla Premium-side** (`custom:th-tesla-premium-card`, samme opsætning som min Tesla-side i HA)
      - [`dashboard-example.yaml`](./dashboard-example.yaml) — Standard EV Ledger-dashboard med pendlerkort, bilstyring, GPS-kort og 1-klik opdateringer.
+
+> **Bemærk om `ha-smart-home-cards.js`:** Hvis du allerede har installeret **Smart Home Cards** via HACS, må du **ikke** også tilføje `ha_dashboard/ha-smart-home-cards/ha-smart-home-cards.js` som manuel Lovelace-ressource — det giver `customElements.define`-konflikt, da elementerne så forsøges registreret to gange. Brug kun én af delene.

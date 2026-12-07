@@ -37,16 +37,16 @@ views:
           path: M524.0 252.0 L519.0 258.0 L513.2 264.0 L507.9 270.0 L503.6 276.0 L500.4 282.0 L498.0 288.0 L496.0 294.0 L494.1 300.0 L492.4 306.0 L490.5 312.0 L488.8 318.0 L487.4 324.0 L486.0 330.0 L484.5 336.0 L483.0 342.0 L481.6 348.0 L480.5 354.0 L479.5 360.0 L478.2 366.0 L476.8 372.0 L475.5 378.0 L474.2 384.0 L472.8 390.0 L471.5 396.0 L470.2 402.0 L468.8 408.0 L467.2 414.0 L465.8 420.0 L464.2 426.0 L462.4 432.0 L460.1 438.0 L457.6 444.0 L453.8 450.5 L448.1 457.4 L442.0 463.1 L436.0 467.2 L430.0 470.5 L424.0 473.4 L418.0 476.0 L412.0 478.2 L406.0 480.1 L400.0 482.0 L394.0 483.8 L388.0 485.1 L382.0 486.4 L376.0 487.6 L370.0 488.9 L364.0 490.0
           width: 889
           height: 504
-    location_entity: device_tracker.my_ev_location_2
+    location_entity: device_tracker.my_ev_location
     entities:
-      battery: sensor.my_ev_battery_level_2
-      range: sensor.my_ev_range_2
+      battery: sensor.my_ev_battery_level
+      range: sensor.my_ev_range
       odometer: sensor.my_ev_evl_odometer
       temperature_inside: sensor.my_ev_evl_inside_temperature
       temperature_outside: sensor.my_ev_evl_outside_temperature
       online: binary_sensor.my_ev_evl_online
       charger: binary_sensor.my_ev_plugged_in
-      charging: binary_sensor.my_ev_charging_2
+      charging: binary_sensor.my_ev_charging
       charging_rate: sensor.my_ev_evl_charge_rate
       tpms_front_left: sensor.my_ev_evl_tpms_front_left
       tpms_front_right: sensor.my_ev_evl_tpms_front_right
@@ -79,10 +79,10 @@ views:
     car_controls:
       lock:
       - lock.tesla_557806_doors
-      - lock.my_ev_doors_2
+      - lock.my_ev_doors
       climate:
       - climate.tesla_557806_climate
-      - climate.my_ev_climate_2
+      - climate.my_ev_climate
       charge_port:
       - cover.tesla_557806_charge_port_door
       - button.my_ev_open_charge_port

@@ -1,8 +1,7 @@
 """GPS Device Tracker entities for EV Ledger Server vehicles."""
 from __future__ import annotations
 
-from homeassistant.components.device_tracker import SourceType
-from homeassistant.components.device_tracker.config_entry import TrackerEntity
+from homeassistant.components.device_tracker import SourceType, TrackerEntity
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.core import HomeAssistant
 from homeassistant.helpers.device_registry import DeviceInfo
@@ -57,9 +56,3 @@ class EvLedgerVehicleTracker(CoordinatorEntity[EvLedgerServerCoordinator], Track
         tel = (v or {}).get("telemetry") or {}
         lon = tel.get("longitude")
         return float(lon) if lon is not None else None
-
-    @property
-    def battery_level(self) -> int | None:
-        v = ((self.coordinator.data or {}).get("vehicles") or {}).get(self._vid)
-        soc = (v or {}).get("soc")
-        return int(round(float(soc))) if soc is not None else None

@@ -3816,7 +3816,7 @@ window.sendVehCmd = async (vid, command, params = {}) => {
     if (!res?.ok) {
       alert(`Bilkommando '${command}' fejlede: ${res?.error || res?.reason || "ukendt fejl"}`);
     }
-    await refreshState();
+    await refreshAll();
   } catch (err) {
     alert(`Kunne ikke sende '${command}': ${err.message}`);
   }

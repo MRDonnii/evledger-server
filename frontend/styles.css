@@ -1623,36 +1623,39 @@ body {
   table { font-size: 12px; }
   th, td { padding: 7px 6px; }
 
-  /* Kompakt 2-kolonne Hero-kort på mobil (identisk med HA-mobilkort) */
+  /* Kompakt Hero-kort på mobil (batteriring oppe til højre, boble ved laderen, fakta i fuld bredde) */
   .hc-grid {
     grid-template-columns: minmax(0, 1fr) auto;
     grid-template-areas:
-      "info info"
+      "info ring"
       "car car"
-      "facts ring"
-      "flow flow";
-    column-gap: 12px;
-    row-gap: 10px;
+      "facts facts";
+    column-gap: 10px;
+    row-gap: 8px;
     text-align: left;
     margin-top: 0;
   }
-  .hc-info-col .hc-title-row { justify-content: flex-start; flex-wrap: wrap; gap: 8px; }
-  .hc-info-col .hc-name { font-size: 25px; }
-  .hc-car-wrap { width: min(320px, 100%); }
+  .hc-info-col { grid-area: info; align-self: center; }
+  .hc-info-col .hc-title-row { justify-content: flex-start; flex-wrap: wrap; gap: 6px; }
+  .hc-info-col .hc-name { font-size: 24px; }
+  .hc-car-stage { grid-area: car; }
+  .hc-car-wrap { width: min(330px, 100%); }
   .hc-ring-wrap { display: contents; }
-  .hc-ring-col { grid-area: ring; width: 122px; height: 122px; margin: 0; align-self: center; }
-  .hc-soc { font-size: 28px; }
-  .hc-soc span { font-size: 13px; }
-  .hc-target { font-size: 10px; }
-  .hc-facts { grid-area: facts; align-self: center; margin-top: 0; width: 100%; }
+  .hc-ring-col { grid-area: ring; width: 100px; height: 100px; margin: 0; align-self: center; }
+  .hc-soc { font-size: 22px; }
+  .hc-soc span { font-size: 11px; }
+  .hc-target { font-size: 9px; margin-top: 1px; }
+  .hc-facts { grid-area: facts; align-self: stretch; margin-top: 2px; width: 100%; }
   .hc-fact { padding: 6px 0; font-size: 12px; }
   .hc-fact strong { font-size: 13px; }
-  .hc-flow-stage { grid-area: flow; margin-top: 2px; }
-  .hc-dock { justify-content: center; }
-  .hc-src-node { padding: 5px 8px 5px 6px; gap: 6px; border-radius: 11px; }
-  .hc-node-txt strong { font-size: 11px; }
-  .hc-node-txt small { font-size: 9.5px; }
-  .hc-dock-wire { width: 20px; margin: 0 3px; }
+  .hc-flow-stage { grid-area: car; align-self: end; justify-self: end; width: auto; margin: 0 0 2px 0; z-index: 5; }
+  .hc-dock { justify-content: flex-end; }
+  .hc-src-node.wallbox .hc-src-ico { display: none; }
+  .hc-src-node { padding: 3px 7px; gap: 5px; border-radius: 999px; background: rgba(9, 15, 29, 0.86); }
+  .hc-src-ico svg { width: 18px; height: 20px; }
+  .hc-node-txt strong { font-size: 10px; }
+  .hc-node-txt small { font-size: 9px; }
+  .hc-dock-wire { width: 14px; margin: 0 2px; }
 
   /* Hurtigknapper & ladeplan-knapper på mobil */
   .hc-cmd-bar {

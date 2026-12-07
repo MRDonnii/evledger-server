@@ -12233,7 +12233,7 @@ function definePremium(Base) {
     }
     _pvFolds() {
       for (const [key2, sec] of Object.entries(this._pv?.folds || {})) {
-        const open = this._pvOpen[key2] ?? !!this._pvRel[key2];
+        const open = this._pvOpen[key2] === true;
         if (sec.hasAttribute("data-open") !== open) {
           sec.toggleAttribute("data-open", open);
           sec.querySelector(".pv-fh")?.setAttribute("aria-expanded", String(open));
@@ -12386,7 +12386,7 @@ function definePremium(Base) {
       if (ds.pvfold || ds.pvgo) {
         event.stopImmediatePropagation();
         const key2 = ds.pvfold || ds.pvgo;
-        const open = this._pvOpen[key2] ?? !!this._pvRel[key2];
+        const open = this._pvOpen[key2] === true;
         this._pvOpen[key2] = ds.pvgo ? true : !open;
         this._pvFolds();
         if (ds.pvgo) this._pv.folds[key2]?.scrollIntoView?.({ behavior: "smooth", block: "start" });

@@ -1030,7 +1030,7 @@ body {
 .hc-epill.solar { border-color: rgba(250, 204, 21, 0.45); color: #fef08a; }
 .hc-grid {
   display: grid;
-  grid-template-columns: minmax(220px, 1fr) minmax(0, 2.1fr) minmax(200px, 0.9fr);
+  grid-template-columns: minmax(220px, 1fr) minmax(0, 2.05fr) minmax(265px, auto);
   grid-template-areas:
     "info car ring"
     "facts car ring";
@@ -1086,7 +1086,7 @@ body {
   grid-area: ring;
   display: flex;
   flex-direction: column;
-  align-items: flex-end;
+  align-items: center;
   justify-content: center;
   gap: 10px;
 }
@@ -1198,19 +1198,18 @@ body {
 .hc-dock {
   display: flex;
   align-items: center;
-  justify-content: flex-end;
-  flex-wrap: wrap;
+  justify-content: center;
+  flex-wrap: nowrap;
   gap: 0;
-  row-gap: 6px;
   width: 100%;
 }
 .hc-dock-wire {
   position: relative;
-  width: 34px;
+  width: 24px;
   height: 3px;
   border-radius: 3px;
   background: rgba(148, 163, 184, 0.26);
-  margin: 0 5px;
+  margin: 0 4px;
   flex: 0 0 auto;
 }
 .hc-dock-wire.on {

@@ -29,7 +29,7 @@ class EvLedgerModeSelect(CoordinatorEntity[EvLedgerServerCoordinator], SelectEnt
     def options(self) -> list[str]:
         data = self.coordinator.data or {}
         site = data.get("site") or {}
-        has_solar = bool(site.get("has_solar")) or bool(data.get("solar_sites"))
+        has_solar = bool(site.get("has_solar"))
         if has_solar:
             return CHARGE_MODES
         return [m for m in CHARGE_MODES if m not in ("solar", "solar_cheapest")]

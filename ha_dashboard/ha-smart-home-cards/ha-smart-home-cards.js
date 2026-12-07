@@ -5623,17 +5623,25 @@ function collectPlans(hass, cfg = {}, carFallback = false) {
   const add = (id, name, icon7, extra = {}) => {
     const bl = st[id]?.attributes?.blocks;
     if (!Array.isArray(bl)) return;
-    const blocks = bl.map((b) => ({ t: Date.parse(b.start), e: Date.parse(b.end) })).filter((b) => Number.isFinite(b.t) && Number.isFinite(b.e) && b.e > now).sort((a, b) => a.t - b.t);
+    const blocks = bl.map((b) => ({ t: Date.parse(b.start), e: Date.parse(b.end), thr: !!b.throttled })).filter((b) => Number.isFinite(b.t) && Number.isFinite(b.e) && b.e > now).sort((a, b) => a.t - b.t);
     const runs = [];
     for (const b of blocks) {
       const l = runs[runs.length - 1];
       if (l && b.t - l.e < 20 * 6e4) l.e = Math.max(l.e, b.e);
       else runs.push({ ...b });
     }
-    const lv2 = planLevels(st[id]?.attributes?.perioder), base = id.replace(/^sensor\./, "").replace(/_plan$/, "");
+    const isCar = !!extra.car;
+    const lv2 = isCar
+      ? blocks.map((b) => ({ t: b.t, e: b.e, n: b.thr ? "reduced" : "full" }))
+      : planLevels(st[id]?.attributes?.perioder);
+    const base = id.replace(/^sensor\./, "").replace(/_plan$/, "");
     const da = st[`sensor.${base}_dele`]?.attributes || {};
-    const col = { ...levelColors(levelNames(st[id]?.attributes?.niveauer, da.niveauer)), ...da.niveau_farver || {} };
-    const lvName = (n) => da.niveau_navne?.[n] || levelName(n);
+    const col = isCar
+      ? { full: "#22c55e", reduced: "#f59e0b" }
+      : { ...levelColors(levelNames(st[id]?.attributes?.niveauer, da.niveauer)), ...da.niveau_farver || {} };
+    const lvName = isCar
+      ? (n) => n === "reduced" ? "Reduceret ladning" : "Fuld ladning"
+      : (n) => da.niveau_navne?.[n] || levelName(n);
     if (runs.length) out.push({ id, name, icon: icon7, blocks, runs, lv: lv2, col, lvName, ...extra });
   };
   const ps = cfg.power_save === false ? null : typeof cfg.power_save === "string" ? cfg.power_save : "sensor.sparetilstand_plan";
@@ -5681,10 +5689,10 @@ function overlay2(plans, t0, t1, now = Date.now()) {
     if (!vis.length) continue;
     const prog = !p.car && p.lv.length > 0, mark2 = prog || p.car;
     const big = mark2 ? vis.find((r) => r.t <= now && r.e > now) || vis[0] : vis.reduce((m, r) => r.e - r.t > m.e - m.t ? r : m);
-    if (!p.car) for (const r of vis) {
+    for (const r of vis) {
       const a = Math.max(r.t, t0), z = Math.min(r.e, t1), mid = (r.t + r.e) / 2;
       for (const pc of runPieces(a, z, p.lv)) {
-        const l = pos(pc.t), rr = pos(pc.e), icon7 = !prog && r === big && pc.t <= Math.max(a, Math.min(z, mid)) && pc.e >= Math.max(a, Math.min(z, mid));
+        const l = pos(pc.t), rr = pos(pc.e), icon7 = !p.car && !prog && r === big && pc.t <= Math.max(a, Math.min(z, mid)) && pc.e >= Math.max(a, Math.min(z, mid));
         h += `<div class="ppb${p.car ? " ppcar" : ""}${pc.n ? " ppsv" : ""}" style="left:${l}%;width:${Math.max(0.3, rr - l)}%${pc.n ? `;--lvc:${p.col[pc.n] || "var(--ppo-ev)"}` : ""}">${icon7 ? `<span>${ti(p.icon, 11, 2.2)}</span>` : ""}</div>`;
       }
     }

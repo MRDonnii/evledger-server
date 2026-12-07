@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import logging
+import time as time_mod
 from datetime import timedelta
 from typing import Any
 
@@ -26,6 +27,8 @@ class EvLedgerServerCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         self.base_url = url.rstrip("/")
         self.api_key = api_key
         self._session = async_get_clientsession(hass)
+        self._update_cache: dict[str, Any] = {}
+        self._update_checked_at: float = 0.0
 
     def _headers(self) -> dict[str, str]:
         return {
@@ -56,6 +59,21 @@ class EvLedgerServerCoordinator(DataUpdateCoordinator[dict[str, Any]]):
                         state["history"] = await hresp.json()
             except Exception:
                 pass
+            # Check GitHub updates via EV Ledger Server at most once every 30 min
+            now_ts = time_mod.monotonic()
+            if not self._update_cache or (now_ts - self._update_checked_at) > 1800:
+                try:
+                    async with self._session.get(
+                        f"{self.base_url}/api/system/update/check",
+                        headers=self._headers(),
+                        timeout=aiohttp.ClientTimeout(total=10),
+                    ) as uresp:
+                        if uresp.status == 200:
+                            self._update_cache = await uresp.json()
+                            self._update_checked_at = now_ts
+                except Exception:
+                    pass
+            state["update_info"] = self._update_cache
             return state
         except UpdateFailed:
             raise
@@ -103,6 +121,17 @@ class EvLedgerServerCoordinator(DataUpdateCoordinator[dict[str, Any]]):
             resp.raise_for_status()
             data = await resp.json()
         await self.async_request_refresh()
+        return data if isinstance(data, dict) else {"ok": True}
+
+    async def async_apply_server_update(self) -> dict[str, Any]:
+        async with self._session.post(
+            f"{self.base_url}/api/system/update/apply",
+            headers=self._headers(),
+            timeout=aiohttp.ClientTimeout(total=60),
+        ) as resp:
+            resp.raise_for_status()
+            data = await resp.json()
+        self._update_checked_at = 0.0
         return data if isinstance(data, dict) else {"ok": True}
 
     async def async_commute_suggest(self, query: str) -> list[dict[str, Any]]:

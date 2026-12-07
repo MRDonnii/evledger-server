@@ -940,7 +940,7 @@ function renderCommuteAdvisor() {
       ${bridgeOpt ? `
         <div style="padding:10px 12px;border-radius:12px;background:rgba(245,158,11,.13);border:1px solid rgba(251,191,36,.42);display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap;font-size:12px;color:#fde68a">
           <span>${escapeHtml(bridgeOpt.text)}</span>
-          <button type="button" class="dep-chip active" onclick="updateVehicleField('${v.id}', {target_soc:${bridgeOpt.bridge_target_soc}})">🌉 Sæt mål til ${bridgeOpt.bridge_target_soc} %</button>
+          <button type="button" class="dep-chip active" onclick="updateVehicleField('${v.id}', {target_soc:${bridgeOpt.bridge_target_soc}})">🔋 Sæt midlertidigt mål til ${bridgeOpt.bridge_target_soc} %</button>
         </div>
       ` : ""}
       ${stretchAdv ? `
@@ -1007,7 +1007,7 @@ function renderCommuteAdvisor() {
       </div>
     ` : "";
     const assistantActions = [
-      bridgeOpt ? `<button type="button" class="dep-chip active" onclick="updateVehicleField('${v.id}', {target_soc:${bridgeOpt.bridge_target_soc}})">🌉 Sæt bro-mål (${bridgeOpt.bridge_target_soc} %)</button>` : "",
+      bridgeOpt ? `<button type="button" class="dep-chip active" onclick="updateVehicleField('${v.id}', {target_soc:${bridgeOpt.bridge_target_soc}})">🔋 Lad kun til ${bridgeOpt.bridge_target_soc} % (midlertidigt)</button>` : "",
       (stretchAdv && stretchAdv.recommended && Math.round(v.target_soc || 80) !== stretchAdv.suggested_soc) ? `<button type="button" class="dep-chip active" onclick="updateVehicleField('${v.id}', {target_soc:${stretchAdv.suggested_soc}})">🔋 Sæt mål til ${stretchAdv.suggested_soc} %</button>` : "",
       stratNow !== "daily" ? `<button type="button" class="dep-chip active" onclick="updateVehicleField('${v.id}', {plan_strategy:'daily'})">⚡ Skift tilbage til i morgen kl. ${escapeHtml(v.ready_by || "06:15")}</button>` : "",
       `<button type="button" class="dep-chip" onclick="openWeekScheduleTab(); setTimeout(()=>document.getElementById('cm-profiles-bar')?.scrollIntoView({behavior:'smooth'}),120)">⚙️ Opsæt Skema 1 / 2 (lige/ulige uger)</button>`,

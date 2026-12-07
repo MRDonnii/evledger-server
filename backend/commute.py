@@ -428,6 +428,69 @@ def _weather_day_consumption(
     }
 
 
+def _normalize_profiles(comm: dict[str, Any]) -> list[dict[str, Any]]:
+    raw = comm.get("profiles")
+    if isinstance(raw, list) and raw:
+        out = []
+        for idx, p in enumerate(raw[:6]):
+            if not isinstance(p, dict):
+                continue
+            km = float(p.get("round_trip_km") or 0.0)
+            out.append({
+                "id": str(p.get("id") or f"p{idx + 1}"),
+                "name": str(p.get("name") or f"Plan {idx + 1}").strip()[:32],
+                "dest_address": str(p.get("dest_address") or ""),
+                "dest_label": str(p.get("dest_label") or p.get("dest_address") or ""),
+                "dest_lat": p.get("dest_lat"),
+                "dest_lon": p.get("dest_lon"),
+                "route_coords": p.get("route_coords") or [],
+                "duration_min": p.get("duration_min"),
+                "round_trip_km": km,
+                "days": [int(x) for x in (p.get("days") if p.get("days") is not None else [0, 1, 2, 3, 4])],
+                "weeks": str(p.get("weeks") or "all") if str(p.get("weeks") or "all") in ("all", "odd", "even") else "all",
+            })
+        if out:
+            return out
+    km0 = float(comm.get("round_trip_km") or 0.0)
+    return [{
+        "id": "default",
+        "name": str(comm.get("dest_label") or "Standard pendling")[:32],
+        "dest_address": str(comm.get("dest_address") or ""),
+        "dest_label": str(comm.get("dest_label") or comm.get("dest_address") or ""),
+        "dest_lat": comm.get("dest_lat"),
+        "dest_lon": comm.get("dest_lon"),
+        "route_coords": comm.get("route_coords") or [],
+        "duration_min": comm.get("duration_min"),
+        "round_trip_km": km0,
+        "days": [int(x) for x in (comm.get("days") if comm.get("days") is not None else [0, 1, 2, 3, 4])],
+        "weeks": "all",
+    }]
+
+
+def _pick_profile_for_date(
+    profiles: list[dict[str, Any]],
+    day_date: Any,
+    rotation_mode: str,
+    active_profile_id: str,
+) -> dict[str, Any]:
+    if not profiles:
+        return {"id": "default", "name": "Standard", "round_trip_km": 0.0, "days": [0, 1, 2, 3, 4], "weeks": "all"}
+    if rotation_mode == "manual" and active_profile_id:
+        found = next((p for p in profiles if p["id"] == active_profile_id), None)
+        if found:
+            return found
+    if rotation_mode == "auto_week":
+        iso_week = int(day_date.isocalendar()[1])
+        parity = "even" if (iso_week % 2 == 0) else "odd"
+        match = next((p for p in profiles if p.get("weeks") == parity), None)
+        if match:
+            return match
+        any_all = next((p for p in profiles if p.get("weeks") == "all"), None)
+        if any_all:
+            return any_all
+    return profiles[0]
+
+
 def compute_commute_advice(
     vehicle: dict[str, Any],
     price_slots: list[Any],
@@ -435,15 +498,20 @@ def compute_commute_advice(
     recent_trips: list[dict[str, Any]] | None = None,
     weather_by_date: dict[str, dict[str, Any]] | None = None,
 ) -> dict[str, Any] | None:
-    """Project 7-day battery SoC from commute config, weather forecast & find cheapest charge day."""
+    """Project 7-day battery SoC from commute config (with multi-profile rotation), weather & find cheapest charge day."""
     comm = vehicle.get("commute_config") or {}
     if not isinstance(comm, dict) or not comm.get("enabled"):
         return None
-    round_trip_km = float(comm.get("round_trip_km") or 0.0)
-    if round_trip_km <= 0.5:
+    profiles = _normalize_profiles(comm)
+    rotation_mode = str(comm.get("rotation_mode") or "auto_week")
+    if rotation_mode not in ("auto_week", "manual"):
+        rotation_mode = "auto_week"
+    active_profile_id = str(comm.get("active_profile_id") or profiles[0]["id"])
+    today_profile = _pick_profile_for_date(profiles, now_local.date(), rotation_mode, active_profile_id)
+    round_trip_km = float(today_profile.get("round_trip_km") or comm.get("round_trip_km") or 0.0)
+    if round_trip_km <= 0.5 and not any(float(p.get("round_trip_km") or 0.0) > 0.5 for p in profiles):
         return None
 
-    commute_days = set(int(d) for d in (comm.get("days") if comm.get("days") is not None else [0, 1, 2, 3, 4]))
     wh_per_km = float(comm.get("wh_per_km") or 175.0)  # realistic mixed/Danish base consumption
     preheat_enabled = bool(comm.get("preheat_enabled", True))
     chemistry = str(vehicle.get("chemistry") or "nmc").lower()
@@ -491,12 +559,16 @@ def compute_commute_advice(
         d = (now_local + timedelta(days=offset)).date()
         wd = d.weekday()
         dkey = d.strftime("%Y-%m-%d")
-        is_commute = wd in commute_days
+        iso_wk = int(d.isocalendar()[1])
+        day_prof = _pick_profile_for_date(profiles, d, rotation_mode, active_profile_id)
+        day_km = float(day_prof.get("round_trip_km") or 0.0)
+        day_commute_days = set(int(x) for x in (day_prof.get("days") or [0, 1, 2, 3, 4]))
+        is_commute = (wd in day_commute_days) and day_km > 0.5
         # If it's today and already past 17:00, assume today's commute already happened
         used_today = is_commute and not (offset == 0 and now_local.hour >= 17)
         wday = weather_map.get(dkey)
         cons = _weather_day_consumption(
-            wh_per_km, round_trip_km, chemistry, wday, preheat_enabled=preheat_enabled, learned=learned
+            wh_per_km, day_km, chemistry, wday, preheat_enabled=preheat_enabled, learned=learned
         )
         day_kwh = cons["total_kwh"] if used_today else 0.0
         day_preheat = cons["preheat_kwh"] if used_today else 0.0
@@ -522,8 +594,11 @@ def compute_commute_advice(
             "date": dkey,
             "day_name": "I dag" if offset == 0 else ("I morgen" if offset == 1 else DAYS_DA[wd]),
             "weekday": DAYS_DA[wd],
+            "iso_week": iso_wk,
+            "profile_id": day_prof["id"],
+            "profile_name": day_prof["name"],
             "is_commute": used_today,
-            "km": round_trip_km if used_today else 0.0,
+            "km": day_km if used_today else 0.0,
             "kwh_day": round(day_kwh, 1),
             "preheat_kwh": round(day_preheat, 1),
             "wh_per_km": cons["wh_per_km"],
@@ -757,14 +832,22 @@ def compute_commute_advice(
     return {
         "enabled": True,
         "home_label": comm.get("home_label") or comm.get("home_address") or "Hjem",
-        "dest_label": comm.get("dest_label") or comm.get("dest_address") or "",
+        "dest_label": today_profile.get("dest_label") or comm.get("dest_label") or comm.get("dest_address") or "",
         "home_lat": comm.get("home_lat"),
         "home_lon": comm.get("home_lon"),
-        "dest_lat": comm.get("dest_lat"),
-        "dest_lon": comm.get("dest_lon"),
-        "route_coords": comm.get("route_coords") or [],
-        "duration_min": comm.get("duration_min"),
+        "dest_lat": today_profile.get("dest_lat") if today_profile.get("dest_lat") is not None else comm.get("dest_lat"),
+        "dest_lon": today_profile.get("dest_lon") if today_profile.get("dest_lon") is not None else comm.get("dest_lon"),
+        "route_coords": today_profile.get("route_coords") or comm.get("route_coords") or [],
+        "duration_min": today_profile.get("duration_min") or comm.get("duration_min"),
         "round_trip_km": round_trip_km,
+        "profiles": [
+            {"id": p["id"], "name": p["name"], "round_trip_km": p["round_trip_km"], "weeks": p["weeks"], "days": p["days"], "dest_label": p["dest_label"]}
+            for p in profiles
+        ],
+        "rotation_mode": rotation_mode,
+        "active_profile_id": today_profile["id"],
+        "active_profile_name": today_profile["name"],
+        "current_iso_week": int(now_local.date().isocalendar()[1]),
         "base_wh_per_km": round(wh_per_km),
         "expected_wh_per_km": avg_weather_wh_km,
         "weather_active": bool(weather_map),

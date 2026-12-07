@@ -840,12 +840,26 @@ function renderCommuteAdvisor() {
       (stretchAdv && stretchAdv.recommended && Math.round(v.target_soc || 80) !== stretchAdv.suggested_soc) ? `<button type="button" class="dep-chip active" onclick="updateVehicleField('${v.id}', {target_soc:${stretchAdv.suggested_soc}})">🔋 Sæt mål til ${stretchAdv.suggested_soc} %</button>` : "",
       stratNow !== "daily" ? `<button type="button" class="dep-chip active" onclick="updateVehicleField('${v.id}', {plan_strategy:'daily'})">⚡ Skift tilbage til i morgen kl. ${escapeHtml(v.ready_by || "06:15")}</button>` : "",
     ].filter(Boolean).join("");
+    const profs = Array.isArray(adv.profiles) ? adv.profiles : [];
+    const rotMode = adv.rotation_mode || "auto_week";
+    const isoWk = adv.current_iso_week || "";
+    const profBarHtml = profs.length > 1 ? `
+      <div style="display:flex;gap:5px;flex-wrap:wrap;align-items:center;padding-top:2px">
+        <button type="button" class="dep-chip ${rotMode === "auto_week" ? "active" : ""}" style="font-size:11px;padding:3px 9px" onclick="switchCommuteProfile('${v.id}', 'auto_week', null)">🔄 Auto (uge ${isoWk} · ${isoWk % 2 === 0 ? "lige" : "ulige"})</button>
+        ${profs.map((p) => {
+          const isAct = p.id === adv.active_profile_id;
+          const wkTag = p.weeks === "odd" ? " · ulige" : (p.weeks === "even" ? " · lige" : "");
+          return `<button type="button" class="dep-chip ${rotMode === "manual" && isAct ? "active" : ""}" style="font-size:11px;padding:3px 9px;${isAct && rotMode === "auto_week" ? "border-color:rgba(74,222,128,.65);color:#bbf7d0" : ""}" onclick="switchCommuteProfile('${v.id}', 'manual', '${p.id}')">📍 ${escapeHtml(p.name)} (${Math.round(p.round_trip_km)} km${wkTag})</button>`;
+        }).join("")}
+      </div>
+    ` : "";
     const assistantHtml = `
       <div style="margin-bottom:10px;padding:12px 14px;border-radius:14px;background:linear-gradient(135deg,rgba(14,165,233,.14),rgba(34,197,94,.10));border:1px solid rgba(56,189,248,.34);display:grid;gap:7px">
         <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap">
-          <strong style="font-size:13px;color:#f8fafc">🧭 Din Lade-assistent</strong>
+          <strong style="font-size:13px;color:#f8fafc">🧭 Din Lade-assistent${profs.length > 1 && adv.active_profile_name ? ` · <span style="color:#7dd3fc">${escapeHtml(adv.active_profile_name)}</span>` : ""}</strong>
           <span class="muted small">${stratNow === "daily" ? `Standard: klar i morgen kl. ${escapeHtml(v.ready_by || "06:15")}` : `Aktiv strategi: ${stratNow === "week_cheapest" ? "⭐ Uge-Billigst" : "🛡️ Uge-Tryg"}`} · Kan vente ${adv.can_wait_days} dage</span>
         </div>
+        ${profBarHtml}
         <div style="font-size:13px;color:#e2e8f0;line-height:1.45">${escapeHtml(adv.headline)}</div>
         ${askSkipHtml}
         ${bridgeOpt ? `<div style="font-size:12px;color:#fde68a;line-height:1.4">${escapeHtml(bridgeOpt.text)}</div>` : ""}
@@ -3067,23 +3081,130 @@ function loadWeekPlanEditor() {
   const st = document.getElementById("wp-status");
   if (st) st.textContent = v.active_schedule_label ? `Næste planlagte afgang fra kalenderskemaet: ${v.active_schedule_label}` : "Kalenderskemaet er inaktivt (tryk på en dag eller et preset for at aktivere).";
 
-  // Also populate Commute Advisor fields for the selected vehicle
+  // Also populate Commute Advisor fields (multi-profile aware) for the selected vehicle
   const cm = (v.commute_config && typeof v.commute_config === "object") ? v.commute_config : {};
   const cmEn = document.getElementById("cm-enabled");
   if (cmEn) cmEn.checked = !!cm.enabled;
   if (document.getElementById("cm-home")) document.getElementById("cm-home").value = cm.home_address || "";
-  if (document.getElementById("cm-dest")) document.getElementById("cm-dest").value = cm.dest_address || "";
-  if (document.getElementById("cm-km")) document.getElementById("cm-km").value = cm.round_trip_km || "";
   if (document.getElementById("cm-whkm")) document.getElementById("cm-whkm").value = cm.wh_per_km || 175;
   if (document.getElementById("cm-comfort")) document.getElementById("cm-comfort").value = cm.comfort_soc || 35;
   if (document.getElementById("cm-preheat")) document.getElementById("cm-preheat").checked = cm.preheat_enabled !== false;
-  const activeDays = new Set((cm.days || [0, 1, 2, 3, 4]).map(Number));
+  if (document.getElementById("cm-rot-mode")) document.getElementById("cm-rot-mode").value = cm.rotation_mode || "auto_week";
+
+  if (Array.isArray(cm.profiles) && cm.profiles.length) {
+    window._cmProfiles = cm.profiles.map((p) => ({ ...p, days: [...(p.days || [0, 1, 2, 3, 4])] }));
+  } else {
+    window._cmProfiles = [{
+      id: "p1",
+      name: cm.dest_label ? String(cm.dest_label).slice(0, 26) : "Standard pendling",
+      dest_address: cm.dest_address || "",
+      dest_label: cm.dest_label || cm.dest_address || "",
+      dest_lat: cm.dest_lat ?? null,
+      dest_lon: cm.dest_lon ?? null,
+      route_coords: cm.route_coords || [],
+      duration_min: cm.duration_min ?? null,
+      round_trip_km: cm.round_trip_km || 0,
+      days: cm.days || [0, 1, 2, 3, 4],
+      weeks: "all",
+    }];
+  }
+  window._cmEditIdx = Math.min(window._cmEditIdx || 0, window._cmProfiles.length - 1);
+  renderCmProfileEditor();
+}
+
+function captureCurrentCmProfileFromForm() {
+  const prof = (window._cmProfiles || [])[window._cmEditIdx || 0];
+  if (!prof) return;
+  const days = [];
+  document.querySelectorAll("#cm-days-pills button.active").forEach((b) => days.push(Number(b.dataset.day)));
+  const r = window._lastRouteRes || {};
+  prof.name = (document.getElementById("cm-prof-name")?.value || prof.name || "Pendlerplan").trim().slice(0, 32);
+  prof.weeks = document.getElementById("cm-prof-weeks")?.value || "all";
+  prof.dest_address = (document.getElementById("cm-dest")?.value || "").trim();
+  prof.dest_label = r.dest_label || prof.dest_label || prof.dest_address;
+  if (r.dest_lat != null) prof.dest_lat = r.dest_lat;
+  if (r.dest_lon != null) prof.dest_lon = r.dest_lon;
+  if (r.route_coords?.length) prof.route_coords = r.route_coords;
+  if (r.duration_min != null) prof.duration_min = r.duration_min;
+  prof.round_trip_km = Number(document.getElementById("cm-km")?.value || 0);
+  prof.days = days;
+}
+
+function renderCmProfileEditor() {
+  const bar = document.getElementById("cm-profiles-bar");
+  const profs = window._cmProfiles || [];
+  const idx = Math.max(0, Math.min(window._cmEditIdx || 0, profs.length - 1));
+  window._cmEditIdx = idx;
+  const prof = profs[idx];
+  if (bar) {
+    bar.innerHTML = profs.map((p, i) => {
+      const wk = p.weeks === "odd" ? " (ulige)" : (p.weeks === "even" ? " (lige)" : "");
+      return `<button type="button" class="dep-chip ${i === idx ? "active" : ""}" onclick="selectCmProfileTab(${i})">📍 ${escapeHtml(p.name || `Plan ${i + 1}`)}${wk}</button>`;
+    }).join("");
+  }
+  const delBtn = document.getElementById("btn-cm-del-prof");
+  if (delBtn) delBtn.style.display = profs.length > 1 ? "" : "none";
+  if (!prof) return;
+  window._lastRouteRes = null;
+  if (document.getElementById("cm-prof-name")) document.getElementById("cm-prof-name").value = prof.name || "";
+  if (document.getElementById("cm-prof-weeks")) document.getElementById("cm-prof-weeks").value = prof.weeks || "all";
+  if (document.getElementById("cm-dest")) document.getElementById("cm-dest").value = prof.dest_address || "";
+  if (document.getElementById("cm-km")) document.getElementById("cm-km").value = prof.round_trip_km || "";
+  const activeDays = new Set((prof.days || [0, 1, 2, 3, 4]).map(Number));
   document.querySelectorAll("#cm-days-pills button").forEach((b) => {
     b.classList.toggle("active", activeDays.has(Number(b.dataset.day)));
   });
   const ri = document.getElementById("cm-route-info");
-  if (ri) ri.textContent = cm.dest_label ? `Gemt rute: ${cm.dest_label} (${cm.round_trip_km} km tur/retur)` : "";
+  if (ri) ri.textContent = prof.dest_label ? `Gemt rute: ${prof.dest_label} (${prof.round_trip_km} km tur/retur)` : "";
 }
+
+window.selectCmProfileTab = function (i) {
+  captureCurrentCmProfileFromForm();
+  window._cmEditIdx = i;
+  renderCmProfileEditor();
+};
+
+window.switchCommuteProfile = async function (vid, rotationMode, profileId) {
+  const existing = state?.vehicles?.[vid]?.commute_config || {};
+  const nextCm = {
+    ...existing,
+    rotation_mode: rotationMode,
+    ...(profileId ? { active_profile_id: profileId } : {}),
+  };
+  _commuteMapKey = "";
+  await api(`/api/vehicles/${vid}`, { method: "PATCH", body: JSON.stringify({ commute_config: nextCm }) });
+  await refreshAll();
+};
+
+document.getElementById("btn-cm-add-prof")?.addEventListener("click", () => {
+  captureCurrentCmProfileFromForm();
+  const profs = window._cmProfiles || [];
+  if (profs.length >= 4) return;
+  if (profs.length === 1 && profs[0].weeks === "all") profs[0].weeks = "odd";
+  profs.push({
+    id: `p${Date.now().toString(36).slice(-4)}`,
+    name: profs.length === 1 ? "Pendlerplads (samkørsel)" : `Pendlerplan ${profs.length + 1}`,
+    dest_address: "",
+    dest_label: "",
+    dest_lat: null,
+    dest_lon: null,
+    route_coords: [],
+    duration_min: null,
+    round_trip_km: 0,
+    days: [0, 1, 2, 3, 4],
+    weeks: profs.length === 1 ? "even" : "all",
+  });
+  window._cmEditIdx = profs.length - 1;
+  renderCmProfileEditor();
+});
+
+document.getElementById("btn-cm-del-prof")?.addEventListener("click", () => {
+  const profs = window._cmProfiles || [];
+  if (profs.length <= 1) return;
+  profs.splice(window._cmEditIdx || 0, 1);
+  window._cmEditIdx = 0;
+  renderCmProfileEditor();
+});
 
 document.querySelectorAll("#cm-days-pills button").forEach((b) => {
   b.onclick = () => b.classList.toggle("active");
@@ -3151,29 +3272,32 @@ document.getElementById("btn-cm-route")?.addEventListener("click", async () => {
 document.getElementById("btn-cm-save")?.addEventListener("click", async () => {
   const vid = document.getElementById("wp-vehicle")?.value;
   if (!vid) return;
-  const days = [];
-  document.querySelectorAll("#cm-days-pills button.active").forEach((b) => days.push(Number(b.dataset.day)));
-  const km = Number(document.getElementById("cm-km").value || 0);
+  captureCurrentCmProfileFromForm();
+  const profs = window._cmProfiles || [];
+  const p0 = profs[0] || {};
   const existingCm = state?.vehicles?.[vid]?.commute_config || {};
   const r = window._lastRouteRes || {};
   const cmCfg = {
     ...existingCm,
     enabled: document.getElementById("cm-enabled").checked,
     home_address: document.getElementById("cm-home").value.trim(),
-    dest_address: document.getElementById("cm-dest").value.trim(),
     home_label: r.home_label || existingCm.home_label || "Hjem",
-    dest_label: r.dest_label || existingCm.dest_label || document.getElementById("cm-dest").value.trim(),
     home_lat: r.home_lat ?? existingCm.home_lat ?? null,
     home_lon: r.home_lon ?? existingCm.home_lon ?? null,
-    dest_lat: r.dest_lat ?? existingCm.dest_lat ?? null,
-    dest_lon: r.dest_lon ?? existingCm.dest_lon ?? null,
-    route_coords: r.route_coords || existingCm.route_coords || [],
-    duration_min: r.duration_min ?? existingCm.duration_min ?? null,
-    round_trip_km: km,
+    dest_address: p0.dest_address || "",
+    dest_label: p0.dest_label || p0.dest_address || "",
+    dest_lat: p0.dest_lat ?? existingCm.dest_lat ?? null,
+    dest_lon: p0.dest_lon ?? existingCm.dest_lon ?? null,
+    route_coords: p0.route_coords || existingCm.route_coords || [],
+    duration_min: p0.duration_min ?? existingCm.duration_min ?? null,
+    round_trip_km: Number(p0.round_trip_km || 0),
+    days: p0.days || [0, 1, 2, 3, 4],
+    profiles: profs,
+    rotation_mode: document.getElementById("cm-rot-mode")?.value || "auto_week",
+    active_profile_id: existingCm.active_profile_id || p0.id || "p1",
     wh_per_km: Number(document.getElementById("cm-whkm").value || 175),
     comfort_soc: Number(document.getElementById("cm-comfort")?.value || 35),
     preheat_enabled: document.getElementById("cm-preheat") ? document.getElementById("cm-preheat").checked : true,
-    days,
   };
   _commuteMapKey = ""; // force map re-fit on next render
   await api(`/api/vehicles/${vid}`, {

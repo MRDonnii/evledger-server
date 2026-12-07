@@ -231,84 +231,119 @@ function renderDashboard() {
                 </button>`;
             }).join("")}
           </div>
-          <div class="departure-box">
-            <div class="dep-card">
-              <div class="dep-head">
-                <span class="dep-label">🎯 Mål-batteri</span>
-                <span class="dep-val" style="color:#facc15">${Math.round(v.target_soc)} %</span>
-              </div>
-              <input type="range" min="30" max="100" step="5" value="${v.target_soc}" onchange="updateVehicleField('${v.id}', {target_soc: Number(this.value)})" />
-              <div class="dep-presets">
-                ${[60, 80, 90, 100].map((p) => `<button type="button" class="dep-chip ${Math.round(v.target_soc) === p ? "active" : ""}" onclick="updateVehicleField('${v.id}', {target_soc:${p}})">${p}%</button>`).join("")}
-              </div>
-              ${renderSocGuide(v)}
+          <div class="goal-section">
+            <div class="goal-sec-head">
+              <div class="goal-sec-title">🎯 1. Dagligt mål &amp; afgangstid</div>
+              <div class="goal-sec-desc">Vælg hvor fuldt batteriet skal lades op, og hvornår bilen normalt skal være klar til at køre.</div>
             </div>
-
-            <div class="dep-card">
-              <div class="dep-head">
-                <span class="dep-label">🕒 Klar senest</span>
-                <span class="dep-val" style="color:#38bdf8">${v.active_schedule_label ? v.active_schedule_label.split(" ")[2] || v.ready_by : v.ready_by}</span>
-              </div>
-              ${v.active_schedule_label ? `
-                <div class="muted small">📅 Styres af ugeskema: <strong style="color:#e0f2fe">${v.active_schedule_label}</strong></div>
-                <div class="dep-presets"><button type="button" class="dep-chip active" onclick="openWeekScheduleTab()">Redigér ugeskema</button></div>
-              ` : `
-                <input type="time" class="dep-time-input" value="${v.ready_by}" onchange="updateVehicleField('${v.id}', {ready_by: this.value})" />
+            <div class="departure-box">
+              <div class="dep-card">
+                <div class="dep-head">
+                  <span class="dep-label">🔋 Mål-batteri</span>
+                  <span class="dep-val" style="color:#facc15">${Math.round(v.target_soc)} %</span>
+                </div>
+                <div class="dep-help">Hvor mange procent bilen skal lades op til ved normal opladning.</div>
+                <input type="range" min="30" max="100" step="5" value="${v.target_soc}" onchange="updateVehicleField('${v.id}', {target_soc: Number(this.value)})" />
                 <div class="dep-presets">
-                  ${["06:30", "07:00", "08:00", "09:00"].map((t) => `<button type="button" class="dep-chip ${v.ready_by === t ? "active" : ""}" onclick="updateVehicleField('${v.id}', {ready_by:'${t}'})">${t}</button>`).join("")}
+                  ${[60, 80, 90, 100].map((p) => `<button type="button" class="dep-chip ${Math.round(v.target_soc) === p ? "active" : ""}" onclick="updateVehicleField('${v.id}', {target_soc:${p}})">${p}%</button>`).join("")}
                 </div>
-              `}
-            </div>
-            <div class="dep-card">
-              <div class="dep-head">
-                <span class="dep-label">🧠 Lade-strategi</span>
-                <span class="dep-val" style="color:#4ade80">${v.plan_strategy === "week_cheapest" ? "⭐ Uge-Billigst" : (v.plan_strategy === "week_safe" ? "🛡️ Uge-Tryg" : "🕒 Daglig")}</span>
+                ${renderSocGuide(v)}
               </div>
-              <div class="dep-presets" style="margin-top:6px">
-                <button type="button" class="dep-chip ${(v.plan_strategy || "daily") === "daily" ? "active" : ""}" onclick="updateVehicleField('${v.id}', {plan_strategy:'daily'})">🕒 Daglig</button>
-                <button type="button" class="dep-chip ${v.plan_strategy === "week_safe" ? "active" : ""}" onclick="updateVehicleField('${v.id}', {plan_strategy:'week_safe'})">🛡️ Uge-Tryg</button>
-                <button type="button" class="dep-chip ${v.plan_strategy === "week_cheapest" ? "active" : ""}" onclick="updateVehicleField('${v.id}', {plan_strategy:'week_cheapest'})">⭐ Uge-Billigst</button>
-              </div>
-              <div class="muted small" style="margin-top:6px">${v.deferred_reason ? escapeHtml(v.deferred_reason) : (v.plan_strategy === "week_cheapest" ? "Venter automatisk til ugens absolut billigste nat (ned til nød-minimum)." : (v.plan_strategy === "week_safe" ? "Venter automatisk til ugens billigste nat mens batteriet holder sig ≥ 35 %." : "Planlægger billigste blokke frem til næste klar-tid."))}</div>
-            </div>
 
-            <div class="dep-card">
-              <div class="dep-head">
-                <span class="dep-label">🚨 Nød-minimum &amp; 💸 Prisloft</span>
-                <span class="dep-val" style="color:#fbbf24">${Math.round(v.min_soc || 20)} % · ${v.cheap_price_limit != null ? Number(v.cheap_price_limit).toFixed(2).replace(".", ",") + " kr" : "Fra"}</span>
-              </div>
-              <div class="muted small" style="margin-top:4px">Nød-minimum (lader straks op til grænsen uanset pris):</div>
-              <div class="dep-presets" style="margin-top:4px">
-                ${[10, 15, 20, 25, 30].map((m) => `<button type="button" class="dep-chip ${Math.round(v.min_soc || 20) === m ? "active" : ""}" onclick="updateVehicleField('${v.id}', {min_soc:${m}})">${m} %</button>`).join("")}
-              </div>
-              <div class="muted small" style="margin-top:8px">Lad altid op til mål hvis elprisen er under:</div>
-              <div class="dep-presets" style="margin-top:4px">
-                <button type="button" class="dep-chip ${v.cheap_price_limit == null ? "active" : ""}" onclick="updateVehicleField('${v.id}', {cheap_price_limit:null})">Fra</button>
-                ${[0.0, 0.5, 0.8, 1.2].map((p) => `<button type="button" class="dep-chip ${v.cheap_price_limit != null && Math.abs(Number(v.cheap_price_limit) - p) < 0.01 ? "active" : ""}" onclick="updateVehicleField('${v.id}', {cheap_price_limit:${p}})">${p.toFixed(2).replace(".", ",")} kr</button>`).join("")}
+              <div class="dep-card">
+                <div class="dep-head">
+                  <span class="dep-label">🕒 Klar senest</span>
+                  <span class="dep-val" style="color:#38bdf8">${v.active_schedule_label ? v.active_schedule_label.split(" ")[2] || v.ready_by : v.ready_by}</span>
+                </div>
+                <div class="dep-help">Tidspunktet bilen skal være færdigladet til — EV Ledger finder de billigste timer inden da.</div>
+                ${v.active_schedule_label ? `
+                  <div class="muted small" style="margin-bottom:8px">📅 Styres af kalenderskema: <strong style="color:#e0f2fe">${v.active_schedule_label}</strong></div>
+                  <div class="dep-presets"><button type="button" class="dep-chip active" onclick="openWeekScheduleTab()">📅 Åbn kalenderskema</button></div>
+                ` : `
+                  <input type="time" class="dep-time-input" value="${v.ready_by}" onchange="updateVehicleField('${v.id}', {ready_by: this.value})" />
+                  <div class="dep-presets">
+                    ${["06:30", "07:00", "08:00", "09:00"].map((t) => `<button type="button" class="dep-chip ${v.ready_by === t ? "active" : ""}" onclick="updateVehicleField('${v.id}', {ready_by:'${t}'})">${t}</button>`).join("")}
+                    <button type="button" class="dep-chip" onclick="openWeekScheduleTab()">📅 Kalenderskema</button>
+                  </div>
+                `}
               </div>
             </div>
+          </div>
 
-            <div class="dep-card" style="grid-column:1 / -1">
-              <div class="dep-head">
-                <span class="dep-label">🚀 Engangs-langtur (overtrumfer ugeplanen)</span>
-                <span class="dep-val" style="color:#a78bfa">${v.one_time_active ? `${Math.round(v.one_time_target_soc || 100)} %` : "Ingen"}</span>
+          <div class="goal-section">
+            <div class="goal-sec-head">
+              <div class="goal-sec-title">🧠 2. Lade-strategi (hvornår skal den lade?)</div>
+              <div class="goal-sec-desc">Vælg om bilen skal lades op hver nat, eller automatisk vente til ugens billigste strøm ud fra din pendlerrute og vejrudsigten.</div>
+            </div>
+            <div class="strat-grid">
+              <button type="button" class="strat-card ${(v.plan_strategy || "daily") === "daily" ? "active" : ""}" onclick="updateVehicleField('${v.id}', {plan_strategy:'daily'})">
+                <div class="strat-card-top"><span>🕒 Daglig klar-tid</span>${(v.plan_strategy || "daily") === "daily" ? `<span class="strat-card-badge">Valgt</span>` : ""}</div>
+                <div class="strat-card-desc">Lader hver nat i de billigste timer, så bilen altid er klar til næste afgangstid.</div>
+              </button>
+              <button type="button" class="strat-card ${v.plan_strategy === "week_safe" ? "active" : ""}" onclick="updateVehicleField('${v.id}', {plan_strategy:'week_safe'})">
+                <div class="strat-card-top"><span>🛡️ Uge-Tryg</span>${v.plan_strategy === "week_safe" ? `<span class="strat-card-badge">Valgt</span>` : ""}</div>
+                <div class="strat-card-desc">Venter automatisk til ugens billigste nat, så længe batteriet holder sig over 35 % i reserve.</div>
+              </button>
+              <button type="button" class="strat-card ${v.plan_strategy === "week_cheapest" ? "active" : ""}" onclick="updateVehicleField('${v.id}', {plan_strategy:'week_cheapest'})">
+                <div class="strat-card-top"><span>⭐ Uge-Billigst</span>${v.plan_strategy === "week_cheapest" ? `<span class="strat-card-badge">Valgt</span>` : ""}</div>
+                <div class="strat-card-desc">Maksimer besparelsen — venter til ugens absolut billigste nat (ned til dit nød-minimum).</div>
+              </button>
+            </div>
+            ${v.deferred_reason ? `<div class="muted small" style="margin-top:8px;color:#7dd3fc">${escapeHtml(v.deferred_reason)}</div>` : ""}
+          </div>
+
+          <div class="goal-section">
+            <div class="goal-sec-head">
+              <div class="goal-sec-title">🛡️ 3. Sikkerhed &amp; særregler (valgfri)</div>
+              <div class="goal-sec-desc">Ekstra regler der kun griber ind ved lavt batteri, ekstremt billig strøm eller en enkeltstående langtur.</div>
+            </div>
+            <div class="rules-grid">
+              <div class="dep-card">
+                <div class="dep-head">
+                  <span class="dep-label">🚨 Nød-minimum</span>
+                  <span class="dep-val" style="color:#fbbf24">${Math.round(v.min_soc || 20)} %</span>
+                </div>
+                <div class="dep-help">Sikkerhedsnet: Er batteriet under denne grænse, lader bilen <strong>straks</strong> op hertil uanset elprisen.</div>
+                <div class="dep-presets">
+                  ${[10, 15, 20, 25, 30].map((m) => `<button type="button" class="dep-chip ${Math.round(v.min_soc || 20) === m ? "active" : ""}" onclick="updateVehicleField('${v.id}', {min_soc:${m}})">${m} %</button>`).join("")}
+                </div>
               </div>
-              ${v.one_time_active ? `
-                <div style="display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap;margin-top:6px">
-                  <div class="small" style="color:#e9d5ff"><strong>${escapeHtml(v.active_schedule_label || v.one_time_deadline)}</strong> — nulstilles automatisk bagefter.</div>
-                  <button type="button" class="dep-chip" style="border-color:rgba(248,113,113,.5);color:#fca5a5" onclick="updateVehicleField('${v.id}', {one_time_deadline:'', one_time_target_soc:null})">✕ Annullér langtur</button>
+
+              <div class="dep-card">
+                <div class="dep-head">
+                  <span class="dep-label">💸 Prisloft (billig strøm)</span>
+                  <span class="dep-val" style="color:#4ade80">${v.cheap_price_limit != null ? Number(v.cheap_price_limit).toFixed(2).replace(".", ",") + " kr" : "Fra"}</span>
                 </div>
-              ` : `
-                <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin-top:6px">
-                  <input type="datetime-local" id="ot-dt-${v.id}" class="dep-time-input" style="max-width:210px" value="${(() => { const d = new Date(Date.now() + 86400000); d.setHours(8, 0, 0, 0); return new Date(d.getTime() - d.getTimezoneOffset() * 60000).toISOString().slice(0, 16); })()}" />
-                  <select id="ot-soc-${v.id}" class="dep-time-input" style="max-width:95px">
-                    <option value="80">80 %</option>
-                    <option value="90">90 %</option>
-                    <option value="100" selected>100 %</option>
-                  </select>
-                  <button type="button" class="dep-chip active" onclick="(function(){ const dt=document.getElementById('ot-dt-${v.id}')?.value; const soc=Number(document.getElementById('ot-soc-${v.id}')?.value||100); if(dt) updateVehicleField('${v.id}', {one_time_deadline: dt, one_time_target_soc: soc}); })()">🚀 Sæt engangstur</button>
+                <div class="dep-help">Bonus-opladning: Falder elprisen under dette beløb (fx gratis/negativ strøm), fylder den straks op til dit mål.</div>
+                <div class="dep-presets">
+                  <button type="button" class="dep-chip ${v.cheap_price_limit == null ? "active" : ""}" onclick="updateVehicleField('${v.id}', {cheap_price_limit:null})">Fra</button>
+                  ${[0.0, 0.5, 0.8, 1.2].map((p) => `<button type="button" class="dep-chip ${v.cheap_price_limit != null && Math.abs(Number(v.cheap_price_limit) - p) < 0.01 ? "active" : ""}" onclick="updateVehicleField('${v.id}', {cheap_price_limit:${p}})">${p.toFixed(2).replace(".", ",")} kr</button>`).join("")}
                 </div>
-              `}
+              </div>
+
+              <div class="dep-card">
+                <div class="dep-head">
+                  <span class="dep-label">🚀 Engangs-langtur</span>
+                  <span class="dep-val" style="color:#a78bfa">${v.one_time_active ? `${Math.round(v.one_time_target_soc || 100)} %` : "Ingen"}</span>
+                </div>
+                <div class="dep-help">Skal du på tur en enkelt dag? Overtrumfer midlertidigt ugeplanen og nulstilles automatisk bagefter.</div>
+                ${v.one_time_active ? `
+                  <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap">
+                    <div class="small" style="color:#e9d5ff"><strong>${escapeHtml(v.active_schedule_label || v.one_time_deadline)}</strong></div>
+                    <button type="button" class="dep-chip" style="border-color:rgba(248,113,113,.5);color:#fca5a5" onclick="updateVehicleField('${v.id}', {one_time_deadline:'', one_time_target_soc:null})">✕ Annullér</button>
+                  </div>
+                ` : `
+                  <div style="display:flex;gap:6px;flex-wrap:wrap;align-items:center">
+                    <input type="datetime-local" id="ot-dt-${v.id}" class="dep-time-input" style="flex:1;min-width:165px" value="${(() => { const d = new Date(Date.now() + 86400000); d.setHours(8, 0, 0, 0); return new Date(d.getTime() - d.getTimezoneOffset() * 60000).toISOString().slice(0, 16); })()}" />
+                    <select id="ot-soc-${v.id}" class="dep-time-input" style="width:82px">
+                      <option value="80">80 %</option>
+                      <option value="90">90 %</option>
+                      <option value="100" selected>100 %</option>
+                    </select>
+                    <button type="button" class="dep-chip active" onclick="(function(){ const dt=document.getElementById('ot-dt-${v.id}')?.value; const soc=Number(document.getElementById('ot-soc-${v.id}')?.value||100); if(dt) updateVehicleField('${v.id}', {one_time_deadline: dt, one_time_target_soc: soc}); })()">Sæt tur</button>
+                  </div>
+                `}
+              </div>
             </div>
           </div>
           ${v.charge_mode === "price_cap" ? `

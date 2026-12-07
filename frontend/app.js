@@ -3080,7 +3080,10 @@ function loadWeekPlanEditor() {
   const curId = sel.value && state.vehicles[sel.value] ? sel.value : vehs[0].id;
   sel.innerHTML = vehs.map((v) => `<option value="${v.id}" ${v.id === curId ? "selected" : ""}>${v.name}</option>`).join("");
   const v = state.vehicles[curId];
-  document.getElementById("wp-enabled").checked = !!v.week_plan_enabled;
+  const isSmartAuto = String(v.charge_mode || "smart") === "smart" && !v.week_plan_enabled;
+  const wpChk = document.getElementById("wp-enabled");
+  wpChk.checked = !!v.week_plan_enabled;
+  wpChk.disabled = isSmartAuto;
   const wp = (v.week_plan && typeof v.week_plan === "object") ? v.week_plan : {};
   const defs = _wpDefaults();
   wpDraft = {};
@@ -3091,7 +3094,9 @@ function loadWeekPlanEditor() {
   });
   renderWeekPlanCards();
   const st = document.getElementById("wp-status");
-  if (st) st.textContent = v.active_schedule_label ? `Næste planlagte afgang fra kalenderskemaet: ${v.active_schedule_label}` : "Kalenderskemaet er inaktivt (tryk på en dag eller et preset for at aktivere).";
+  if (st) st.textContent = isSmartAuto
+    ? "🔒 Kalenderskema er slået fra, fordi bilen står i ⚡ Smart (billigst) / Auto-tilstand. Vælg 📅 Skema øverst på Overblik for at bruge kalenderskemaet."
+    : (v.active_schedule_label ? `Næste planlagte afgang fra kalenderskemaet: ${v.active_schedule_label}` : "Kalenderskemaet er inaktivt.");
 
   // Also populate Commute Advisor fields (multi-profile aware) for the selected vehicle
   const cm = (v.commute_config && typeof v.commute_config === "object") ? v.commute_config : {};

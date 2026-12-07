@@ -338,6 +338,13 @@ class Database:
             if isinstance(incoming_api_cfg, dict)
             else existing_api_cfg
         )
+        # Keep calendar schedule (week_plan_enabled) strictly separated from Smart/Auto mode:
+        # switching charge_mode to 'smart' without explicitly enabling week_plan turns week_plan off.
+        if "charge_mode" in data and data["charge_mode"] == "smart" and "week_plan_enabled" not in data:
+            wp_enabled_val = 0
+        else:
+            wp_enabled_val = int(bool(data.get("week_plan_enabled", existing.get("week_plan_enabled", False) if existing else False)))
+
         row = {
             "id": vid,
             "name": data.get("name") or (existing["name"] if existing else "Elbil"),
@@ -369,7 +376,7 @@ class Database:
             "color": data.get("color", existing.get("color", "#e2e8f0") if existing else "#e2e8f0"),
             "body_style": data.get("body_style", existing.get("body_style") if existing else self._guess_body_style(data.get("name", "") + " " + data.get("model_key", ""))),
             "image_url": data.get("image_url", existing.get("image_url", "") if existing else ""),
-            "week_plan_enabled": int(bool(data.get("week_plan_enabled", existing.get("week_plan_enabled", False) if existing else False))),
+            "week_plan_enabled": wp_enabled_val,
             "week_plan": json.dumps(data.get("week_plan", existing.get("week_plan", {}) if existing else {})),
             "commute_config": json.dumps(data.get("commute_config", existing.get("commute_config", {}) if existing else {})),
             "plan_strategy": (

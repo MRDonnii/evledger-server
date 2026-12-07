@@ -753,6 +753,7 @@ class TeslaOwnerReadOnlyDriver(VehicleDriver):
 
                 r = await client.get(
                     f"{self.BASE_URL}/api/1/vehicles/{vid}/vehicle_data",
+                    params={"endpoints": "charge_state;vehicle_state;climate_state;drive_state;location_data"},
                     headers=self._auth_headers(token),
                 )
                 if r.status_code == 408:
@@ -766,6 +767,7 @@ class TeslaOwnerReadOnlyDriver(VehicleDriver):
                     token = await self._refresh_if_needed(client, force=True)
                     r = await client.get(
                         f"{self.BASE_URL}/api/1/vehicles/{vid}/vehicle_data",
+                        params={"endpoints": "charge_state;vehicle_state;climate_state;drive_state;location_data"},
                         headers=self._auth_headers(token),
                     )
                 r.raise_for_status()

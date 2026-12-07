@@ -410,7 +410,7 @@ async def api_ha_solar_entities(_: dict = Depends(require_admin)) -> dict[str, A
         r = await client.get(f"{ha_url}/api/states", headers={"Authorization": f"Bearer {ha_token}"})
         r.raise_for_status()
         states = r.json()
-    kws = ("solar", "pv", "sol", "solax", "huawei", "fronius", "growatt", "enphase", "solaredge", "sungrow", "goodwe", "grid", "net", "elmast", "power", "watt", "battery", "batteri", "soc", "phase", "fase", "l1", "l2", "l3", "inverter")
+    kws = ("solar", "pv", "sol", "solax", "huawei", "fronius", "growatt", "enphase", "solaredge", "sungrow", "goodwe", "grid", "net", "elmast", "elmåler", "maler", "måler", "effekt", "energi", "strom", "strøm", "forbrug", "husforbrug", "power", "watt", "battery", "batteri", "soc", "phase", "fase", "l1", "l2", "l3", "inverter")
     items = []
     for st in states:
         eid = str(st.get("entity_id") or "")
@@ -418,9 +418,10 @@ async def api_ha_solar_entities(_: dict = Depends(require_admin)) -> dict[str, A
             continue
         attrs = st.get("attributes") or {}
         unit = str(attrs.get("unit_of_measurement") or "")
+        dclass = str(attrs.get("device_class") or "").lower()
         name = str(attrs.get("friendly_name") or eid)
         hay = f"{eid} {name}".lower()
-        if unit.lower() in ("w", "kw", "%", "a") and any(k in hay for k in kws):
+        if (unit.lower() in ("w", "kw", "%", "a") and any(k in hay for k in kws)) or dclass == "power":
             items.append({"entity_id": eid, "name": name, "state": st.get("state"), "unit": unit})
     items.sort(key=lambda x: x["entity_id"])
     return {"ok": True, "entities": items[:300]}

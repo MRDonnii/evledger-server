@@ -17,6 +17,7 @@ Denne mappe indeholder alt, hvad du skal bruge for at koble **EV Ledger Server**
    - Tilføj begge ressourcer i Home Assistant (*Indstillinger → Dashboards → ⋮ → Ressourcer*):
      - `/local/evledger-commute-card/evledger-commute-card.js` (`JavaScript-modul`)
      - `/local/ha-smart-home-cards/ha-smart-home-cards.js` (`JavaScript-modul`)
-   - Vælg én af de 2 færdige dashboard-skabeloner i rå konfigurationseditor (erstat `my_ev` / `my_charger` med dine egne entitetnavne):
+   - Vælg én af de 3 færdige dashboard-skabeloner i rå konfigurationseditor (erstat `my_ev` / `my_charger` med dine egne entitetnavne):
+     - [`tesla-front-card-example.yaml`](./tesla-front-card-example.yaml) — **Forsidekort + Pop-up** (`custom:th-tesla-front-card`)
      - [`tesla-premium-dashboard.yaml`](./tesla-premium-dashboard.yaml) — **Komplet Tesla Premium-side** (`custom:th-tesla-premium-card`, samme opsætning som min Tesla-side i HA)
      - [`dashboard-example.yaml`](./dashboard-example.yaml) — Standard EV Ledger-dashboard med pendlerkort, bilstyring, GPS-kort og 1-klik opdateringer.

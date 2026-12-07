@@ -265,8 +265,33 @@ class TeslaFleetDriver(VehicleDriver):
         "charge_stop": ("charge_stop", lambda p: {}),
     }
 
+    async def _send_signed_command(
+        self, token: str, vin: str, endpoint: str, body: dict[str, Any], key_path: str
+    ) -> dict[str, Any]:
+        import aiohttp
+        from tesla_fleet_api import TeslaFleetApi
+
+        region = str(self.cfg.get("region") or "EU").lower()
+        async with aiohttp.ClientSession() as aio_sess:
+            api = TeslaFleetApi(session=aio_sess, access_token=token, region=region)
+            await api.get_private_key(key_path)
+            veh = api.vehicles.createSigned(vin)
+            fn = getattr(veh, endpoint, None)
+            if not fn:
+                return {"ok": False, "error": f"Signed endpoint '{endpoint}' ikke fundet"}
+            data = await fn(**body)
+            resp = data.get("response") if isinstance(data, dict) else {}
+            reason = str(resp.get("reason", "") or "") if isinstance(resp, dict) else ""
+            ok = bool(resp.get("result", True)) if isinstance(resp, dict) else True
+            if not ok and reason.lower() in ("already_set", "already_locked", "already_unlocked", "already_on", "already_off"):
+                ok = True
+            if ok:
+                self._last_poll = 0.0
+            return {"ok": ok, "endpoint": endpoint, "signed": True, "reason": reason}
+
     async def send_command(self, command: str, params: dict[str, Any] | None = None) -> dict[str, Any]:
         import asyncio as _asyncio
+        import os as _os
         cmd = str(command or "").strip().lower()
         p = dict(params or {})
         if cmd == "wake_up":
@@ -280,6 +305,47 @@ class TeslaFleetDriver(VehicleDriver):
             return {"ok": False, "error": "VIN eller Tesla Fleet accessToken mangler"}
         endpoint, build_body = spec
         body = build_body(p)
+        # Prefer native Vehicle Command Protocol signing when private key is available (no external proxy needed!)
+        key_path = str(self.cfg.get("private_key_path") or "").strip()
+        if not key_path and _os.path.isfile("/data/tesla_fleet.key"):
+            key_path = "/data/tesla_fleet.key"
+        if key_path and _os.path.isfile(key_path) and not self.cfg.get("command_proxy_url"):
+            try:
+                from tesla_fleet_api.exceptions import TeslaFleetError
+                catch_types: tuple[type[BaseException], ...] = (Exception, TeslaFleetError)
+            except Exception:
+                catch_types = (Exception,)
+            try:
+                async with httpx.AsyncClient(timeout=15.0) as client:
+                    token = await self._refresh_if_needed(client)
+                try:
+                    res = await self._send_signed_command(token, vin, endpoint, body, key_path)
+                    res["command"] = cmd
+                    return res
+                except catch_types as first_err:
+                    err_s = f"{type(first_err).__name__} {first_err}".lower()
+                    if "401" in err_s or "unauthorized" in err_s or "invalidtoken" in err_s:
+                        async with httpx.AsyncClient(timeout=15.0) as client:
+                            token = await self._refresh_if_needed(client, force=True)
+                        res = await self._send_signed_command(token, vin, endpoint, body, key_path)
+                        res["command"] = cmd
+                        return res
+                    if any(k in err_s for k in ("408", "asleep", "unavailable", "offline", "not 'online'")):
+                        await self.wake_up()
+                        await _asyncio.sleep(7.0)
+                        try:
+                            res = await self._send_signed_command(token, vin, endpoint, body, key_path)
+                        except catch_types:
+                            await self.wake_up()
+                            await _asyncio.sleep(6.0)
+                            res = await self._send_signed_command(token, vin, endpoint, body, key_path)
+                        res["command"] = cmd
+                        return res
+                    _LOGGER.warning("Tesla Fleet signed command %s failed: %s", cmd, first_err)
+                    return {"ok": False, "command": cmd, "signed": True, "error": str(first_err)[:240]}
+            except catch_types as err:
+                _LOGGER.warning("Tesla Fleet signed command %s error: %s", cmd, err)
+                return {"ok": False, "command": cmd, "signed": True, "error": str(err)[:240]}
         url = f"{self.command_base_url}/api/1/vehicles/{vin}/command/{endpoint}"
         try:
             async with httpx.AsyncClient(timeout=20.0, verify=self.verify_ssl) as client:
@@ -546,6 +612,7 @@ class TeslaOwnerReadOnlyDriver(VehicleDriver):
                 "accessToken": self.cfg.get("fleetAccessToken") or "",
                 "refreshToken": self.cfg.get("fleetRefreshToken") or "",
                 "expires_at": self.cfg.get("fleet_expires_at") or 0,
+                "private_key_path": self.cfg.get("private_key_path") or "",
                 "command_proxy_url": self.cfg.get("command_proxy_url") or self.cfg.get("proxyUrl") or "",
                 "verify_ssl": self.cfg.get("verify_ssl", True),
             }

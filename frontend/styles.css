@@ -1088,7 +1088,7 @@ body {
   flex-direction: column;
   align-items: flex-end;
   justify-content: center;
-  gap: 14px;
+  gap: 10px;
 }
 .hc-ring-col {
   position: relative;
@@ -1127,7 +1127,7 @@ body {
 }
 .hc-car-wrap {
   position: relative;
-  width: min(500px, 100%);
+  width: min(440px, 100%);
   aspect-ratio: 1376 / 768;
   margin: 0 auto;
 }
@@ -1193,14 +1193,15 @@ body {
 .hc-flow-stage {
   position: relative;
   width: 100%;
-  margin-top: 8px;
+  margin-top: 2px;
 }
 .hc-dock {
   display: flex;
   align-items: center;
-  justify-content: center;
+  justify-content: flex-end;
   flex-wrap: wrap;
   gap: 0;
+  row-gap: 6px;
   width: 100%;
 }
 .hc-dock-wire {

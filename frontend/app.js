@@ -587,11 +587,24 @@ function renderHeroCockpit() {
             </svg>
           ` : ""}
         </div>
+      </div>
+
+      <div class="hc-ring-wrap">
+        <div class="hc-ring-col">
+          <svg class="hc-ring-svg" viewBox="0 0 130 130">
+            <circle cx="65" cy="65" r="54" fill="none" stroke="rgba(148,163,184,0.12)" stroke-width="5.5" />
+            <circle cx="65" cy="65" r="54" fill="none" stroke="${ringCol}" stroke-width="5.5" stroke-linecap="round"
+              stroke-dasharray="${dash.toFixed(1)} ${circ.toFixed(1)}" transform="rotate(-90 65 65)" />
+          </svg>
+          <div class="hc-ring-text">
+            <div class="hc-soc">${soc}<span>%</span></div>
+            <div class="muted small">${rangeKm != null ? `${rangeKm} km` : ""}</div>
+            <div class="hc-target">Mål ${targetSoc} %</div>
+          </div>
+        </div>
         ${(charging || plugged) ? `
           <div class="hc-flow-stage">
             <div class="hc-dock">
-              <div class="hc-car-pill ${charging ? "" : "idle"}">${charging ? "⚡ Modtager" : "Klar"}</div>
-              <div class="hc-dock-wire ${charging ? "on" : ""}" style="--wc:${cableCol};--wspd:${flowDur}"></div>
               <div class="hc-src-node wallbox ${charging ? (solActive && !gridActive ? "solar active" : "active") : ""}">
                 <span class="hc-src-ico">${wbIco}</span>
                 <div class="hc-node-txt"><strong>${charging ? "Ladestander" : "Ladeboks"}</strong><small>${wbSub}</small></div>
@@ -606,27 +619,6 @@ function renderHeroCockpit() {
             </div>
           </div>
         ` : ""}
-      </div>
-
-      <div class="hc-ring-wrap">
-        <div class="hc-energy-pills">
-          ${hasSolar ? `<span class="hc-epill solar">☀️ Sol <strong>${fmtW(pvW)}</strong></span>` : ""}
-          ${hasBattery ? `<span class="hc-epill" style="border-color:rgba(56,189,248,.4);color:#bae6fd">🔋 Batteri <strong>${battSoc != null ? `${battSoc}%` : fmtW(battW)}</strong></span>` : ""}
-          <span class="hc-epill grid">🔌 Elnet <strong>${fmtW(gridW)}</strong></span>
-          <span class="hc-epill house">🏠 Hus <strong>${fmtW(houseW)}</strong></span>
-        </div>
-        <div class="hc-ring-col">
-          <svg class="hc-ring-svg" viewBox="0 0 130 130">
-            <circle cx="65" cy="65" r="54" fill="none" stroke="rgba(148,163,184,0.12)" stroke-width="5.5" />
-            <circle cx="65" cy="65" r="54" fill="none" stroke="${ringCol}" stroke-width="5.5" stroke-linecap="round"
-              stroke-dasharray="${dash.toFixed(1)} ${circ.toFixed(1)}" transform="rotate(-90 65 65)" />
-          </svg>
-          <div class="hc-ring-text">
-            <div class="hc-soc">${soc}<span>%</span></div>
-            <div class="muted small">${rangeKm != null ? `${rangeKm} km` : ""}</div>
-            <div class="hc-target">Mål ${targetSoc} %</div>
-          </div>
-        </div>
       </div>
     </div>
     ${v.supports_commands ? (() => {

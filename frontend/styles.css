@@ -1164,6 +1164,69 @@ body {
 @keyframes hcLedPulse { 0%, 100% { opacity: 1; } 50% { opacity: 0.4; } }
 .hc-wb-led.pulse { animation: hcLedPulse 1.5s ease-in-out infinite; }
 #evl-main-map .leaflet-tile-pane { filter: invert(100%) hue-rotate(180deg) brightness(92%) contrast(90%) saturate(85%); }
+
+/* Tesla-style Vehicle Quick-Control Bar with 2-step confirmation countdown */
+.hc-cmd-bar {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 8px;
+  margin-top: 14px;
+  padding: 8px 12px;
+  border-radius: 18px;
+  background: linear-gradient(145deg, rgba(15, 23, 42, 0.82), rgba(9, 15, 29, 0.88));
+  border: 1px solid rgba(148, 163, 184, 0.2);
+  box-shadow: 0 10px 28px rgba(0, 0, 0, 0.35);
+  backdrop-filter: blur(12px);
+}
+.hc-cmd-btn {
+  position: relative;
+  overflow: hidden;
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  padding: 8px 13px;
+  border-radius: 12px;
+  border: 1px solid rgba(148, 163, 184, 0.2);
+  background: rgba(30, 41, 59, 0.58);
+  color: #cbd5e1;
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+  transition: transform 0.14s ease, border-color 0.2s, background 0.2s, color 0.2s, box-shadow 0.2s;
+}
+.hc-cmd-btn:hover {
+  background: rgba(51, 65, 85, 0.72);
+  border-color: rgba(148, 163, 184, 0.42);
+  color: #f8fafc;
+  transform: translateY(-1px);
+}
+.hc-cmd-btn:disabled { opacity: 0.6; cursor: wait; transform: none; }
+.hc-cmd-ico { display: grid; place-items: center; flex-shrink: 0; }
+.hc-cmd-btn.is-on.tone-blue { border-color: rgba(56, 189, 248, 0.65); background: rgba(14, 165, 233, 0.18); color: #bae6fd; box-shadow: 0 0 14px rgba(56, 189, 248, 0.22); }
+.hc-cmd-btn.is-on.tone-orange { border-color: rgba(251, 146, 60, 0.7); background: rgba(249, 115, 22, 0.2); color: #fed7aa; box-shadow: 0 0 14px rgba(249, 115, 22, 0.25); }
+.hc-cmd-btn.is-on.tone-red { border-color: rgba(248, 113, 113, 0.7); background: rgba(239, 68, 68, 0.2); color: #fecaca; box-shadow: 0 0 14px rgba(239, 68, 68, 0.25); }
+.hc-cmd-btn.is-on.tone-green { border-color: rgba(74, 222, 128, 0.7); background: rgba(34, 197, 94, 0.18); color: #bbf7d0; box-shadow: 0 0 14px rgba(34, 197, 94, 0.22); }
+.hc-cmd-btn.is-armed {
+  border-color: rgba(250, 204, 21, 0.92) !important;
+  background: rgba(234, 179, 8, 0.22) !important;
+  color: #fef08a !important;
+  box-shadow: 0 0 18px rgba(250, 204, 21, 0.35) !important;
+}
+.hc-cmd-prog {
+  position: absolute;
+  left: 0;
+  bottom: 0;
+  height: 2.5px;
+  width: 0%;
+  background: #facc15;
+  pointer-events: none;
+}
+.hc-cmd-btn.is-armed .hc-cmd-prog {
+  width: 100%;
+  animation: hcCmdCountdown 5s linear forwards;
+}
+@keyframes hcCmdCountdown { from { width: 100%; } to { width: 0%; } }
 .hc-facts {
   display: flex;
   flex-direction: column;

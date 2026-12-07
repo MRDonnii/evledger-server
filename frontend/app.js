@@ -666,15 +666,57 @@ function renderHeroCockpit() {
       const sent = tel.sentry_mode === true;
       const carLim = tel.charge_limit_soc != null ? Math.round(Number(tel.charge_limit_soc)) : null;
       const nextLim = carLim != null && carLim >= 95 ? 80 : 100;
+      const cmds = [
+        {
+          id: "lock", cmd: locked ? "door_unlock" : "door_lock", active: !locked, tone: "blue",
+          label: locked ? "Låst" : "Ulåst", confirm: locked ? "Lås op?" : "Lås bil?",
+          ico: locked
+            ? `<svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><rect x="5" y="11" width="14" height="10" rx="2.5"/><path d="M8 11V7.5a4 4 0 0 1 8 0V11"/></svg>`
+            : `<svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><rect x="5" y="11" width="14" height="10" rx="2.5"/><path d="M8 11V7.5a4 4 0 0 1 7.6-1.6"/></svg>`,
+        },
+        {
+          id: "climate", cmd: clim ? "climate_off" : "climate_on", active: clim, tone: "blue",
+          label: clim ? "Klima tændt" : "Klima", confirm: clim ? "Sluk klima?" : "Tænd klima?",
+          ico: `<svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M12 12c0-3 2.5-5 5-5 1.5 0 2.5 1 2.5 2.5S18 12 15 12h-3zm0 0c0 3-2.5 5-5 5-1.5 0-2.5-1-2.5-2.5S6 12 9 12h3zm0 0c-3 0-5-2.5-5-5 0-1.5 1-2.5 2.5-2.5S12 6 12 9v3zm0 0c3 0 5 2.5 5 5 0 1.5-1 2.5-2.5 2.5S12 18 12 15v-3z"/></svg>`,
+        },
+        {
+          id: "defrost", cmd: defr ? "defrost_off" : "defrost_on", active: defr, tone: "orange",
+          label: defr ? "Afrim aktiv" : "Afrimning", confirm: defr ? "Stop afrim?" : "Start afrim?",
+          ico: `<svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M4 17l3-9h10l3 9H4z"/><path d="M9 13c0-1.5 1-2 1-3.5M12 13c0-1.5 1-2 1-3.5M15 13c0-1.5 1-2 1-3.5"/></svg>`,
+        },
+        {
+          id: "sentry", cmd: sent ? "sentry_off" : "sentry_on", active: sent, tone: "red",
+          label: sent ? "Sentry til" : "Sentry", confirm: sent ? "Slå Sentry fra?" : "Slå Sentry til?",
+          ico: `<svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3l7 3v5c0 4.5-3 8.2-7 10-4-1.8-7-5.5-7-10V6l7-3z"/><circle cx="12" cy="11" r="2.2"/></svg>`,
+        },
+        {
+          id: "lights", cmd: "flash_lights", active: false, tone: "blue",
+          label: "Blink lys", confirm: "Blink lygter?",
+          ico: `<svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M13 6H9a6 6 0 0 0 0 12h4a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2z"/><path d="M18 8l3-1M18 12h3.5M18 16l3 1"/></svg>`,
+        },
+        {
+          id: "port", cmd: "open_charge_port", active: false, tone: "blue",
+          label: "Ladeport", confirm: "Åbn port?",
+          ico: `<svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M13 2L4 14h7l-1 8 9-12h-7l1-8z"/></svg>`,
+        },
+        {
+          id: "limit", cmd: "set_charge_limit", params: { percent: nextLim }, active: carLim != null && carLim >= 95, tone: "green",
+          label: `Grænse ${carLim != null ? `${carLim}%` : "–"}`, confirm: `Sæt til ${nextLim}%?`,
+          ico: `<svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="7" width="16" height="10" rx="2.5"/><path d="M21 10.5v3"/><rect x="5.5" y="9.5" width="${carLim != null && carLim >= 95 ? "11" : "8"}" height="5" rx="1" fill="currentColor" stroke="none"/></svg>`,
+        },
+      ];
       return `
-      <div class="hc-cmd-bar" style="display:flex;flex-wrap:wrap;justify-content:center;gap:6px;margin-top:12px;padding:7px 10px;border-radius:999px;background:rgba(15,23,42,.68);border:1px solid rgba(148,163,184,.2);backdrop-filter:blur(8px)">
-        <button type="button" class="dep-chip ${locked ? "" : "active"}" onclick="sendVehCmd('${v.id}','${locked ? "door_unlock" : "door_lock"}')" title="Lås / lås op">${locked ? "🔒 Låst" : "🔓 Ulåst"}</button>
-        <button type="button" class="dep-chip ${clim ? "active" : ""}" onclick="sendVehCmd('${v.id}','${clim ? "climate_off" : "climate_on"}')" title="Kabineklima">❄️ Klima</button>
-        <button type="button" class="dep-chip ${defr ? "active" : ""}" onclick="sendVehCmd('${v.id}','${defr ? "defrost_off" : "defrost_on"}')" title="Maks afrimning">🔥 Afrim</button>
-        <button type="button" class="dep-chip ${sent ? "active" : ""}" onclick="sendVehCmd('${v.id}','${sent ? "sentry_off" : "sentry_on"}')" title="Sentry Mode">🛡️ Sentry</button>
-        <button type="button" class="dep-chip" onclick="sendVehCmd('${v.id}','flash_lights')" title="Blink med lygter">💡 Lys</button>
-        <button type="button" class="dep-chip" onclick="sendVehCmd('${v.id}','open_charge_port')" title="Åbn ladeport">🔌 Ladeport</button>
-        <button type="button" class="dep-chip ${carLim >= 95 ? "active" : ""}" onclick="sendVehCmd('${v.id}','set_charge_limit',{percent:${nextLim}})" title="Skift bilens egen ladningsgrænse mellem 80% og 100%">🔋 Bil: ${carLim != null ? `${carLim}%` : "80/100%"} → ${nextLim}%</button>
+      <div class="hc-cmd-bar">
+        ${cmds.map((c) => `
+          <button type="button" class="hc-cmd-btn ${c.active ? `is-on tone-${c.tone}` : ""}"
+            data-vid="${v.id}" data-cmd="${c.cmd}" data-params='${JSON.stringify(c.params || {})}'
+            data-label="${escapeHtml(c.label)}" data-confirm="${escapeHtml(c.confirm)}"
+            onclick="armVehCmd(this)">
+            <span class="hc-cmd-ico">${c.ico}</span>
+            <span class="hc-cmd-lbl">${escapeHtml(c.label)}</span>
+            <span class="hc-cmd-prog"></span>
+          </button>
+        `).join("")}
       </div>`;
     })() : ""}
   `;
@@ -3517,6 +3559,53 @@ document.querySelectorAll("#settings-subnav .subtab").forEach((btn) => {
 window.addEventListener("resize", () => {
   if (pricesData) renderPriceChart();
 });
+
+let _armedVehBtn = null;
+let _armedVehInterval = null;
+
+function _disarmVehBtn() {
+  if (_armedVehInterval) {
+    clearInterval(_armedVehInterval);
+    _armedVehInterval = null;
+  }
+  if (_armedVehBtn) {
+    _armedVehBtn.classList.remove("is-armed");
+    const lbl = _armedVehBtn.querySelector(".hc-cmd-lbl");
+    if (lbl) lbl.textContent = _armedVehBtn.dataset.label || "";
+    _armedVehBtn = null;
+  }
+}
+
+window.armVehCmd = async (btn) => {
+  if (!btn || btn.disabled) return;
+  if (_armedVehBtn === btn) {
+    const vid = btn.dataset.vid;
+    const cmd = btn.dataset.cmd;
+    let params = {};
+    try { params = JSON.parse(btn.dataset.params || "{}"); } catch (_) {}
+    _disarmVehBtn();
+    btn.disabled = true;
+    const lbl = btn.querySelector(".hc-cmd-lbl");
+    if (lbl) lbl.textContent = "Sender…";
+    await window.sendVehCmd(vid, cmd, params);
+    return;
+  }
+  _disarmVehBtn();
+  _armedVehBtn = btn;
+  btn.classList.add("is-armed");
+  let secs = 5;
+  const lbl = btn.querySelector(".hc-cmd-lbl");
+  const confirmTxt = btn.dataset.confirm || "Bekræft?";
+  if (lbl) lbl.textContent = `${confirmTxt} (${secs}s)`;
+  _armedVehInterval = setInterval(() => {
+    secs -= 1;
+    if (secs <= 0 || !document.body.contains(btn)) {
+      _disarmVehBtn();
+    } else if (lbl) {
+      lbl.textContent = `${confirmTxt} (${secs}s)`;
+    }
+  }, 1000);
+};
 
 window.sendVehCmd = async (vid, command, params = {}) => {
   try {

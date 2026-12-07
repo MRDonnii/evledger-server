@@ -3277,6 +3277,7 @@ window.openDeviceWizard = (kind, tpl) => {
     </label>
   `).join("");
   const canDiscover = kind === "charger" && (tpl.driver === "zaptec" || tpl.driver === "easee");
+  const canHaSolar = kind !== "charger" && tpl.driver === "ha_bridge";
   const supports1p3p = (tpl.capabilities || []).includes("1p3p");
   box.innerHTML = `
     <div class="card-head">
@@ -3299,6 +3300,7 @@ window.openDeviceWizard = (kind, tpl) => {
       </div>
       <div class="form-row mt-sm">
         ${canDiscover ? `<button type="button" class="btn ghost" id="btn-dev-discover">🔍 Log ind & find mine ladere</button>` : ""}
+        ${canHaSolar ? `<button type="button" class="btn ghost" id="btn-ha-solar-discover">🏠 Hent sol/måler-sensorer fra HA</button>` : ""}
         <button type="button" class="btn ghost" id="btn-dev-test">🔌 Test forbindelse</button>
         <button type="submit" class="btn primary">🔒 Gem & krypter login</button>
       </div>
@@ -3318,6 +3320,39 @@ window.openDeviceWizard = (kind, tpl) => {
       alert(`❌ ${err.message}`);
     }
   };
+
+  if (canHaSolar) {
+    document.getElementById("btn-ha-solar-discover").onclick = async () => {
+      const out = document.getElementById("wiz-discover-out");
+      out.innerHTML = `<span class="muted small">Søger i Home Assistant-sensorer…</span>`;
+      try {
+        const res = await api("/api/ha/solar-entities");
+        const list = res.entities || [];
+        if (!list.length) {
+          out.innerHTML = `<span class="muted small">Ingen sol-, net- eller batterisensorer fundet i HA.</span>`;
+          return;
+        }
+        out.innerHTML = `
+          <div class="muted small" style="margin-bottom:6px">Fandt ${list.length} relevante sensorer. Klik på et felt-ikon for at sætte sensoren ind:</div>
+          <div style="max-height:220px;overflow-y:auto;display:grid;gap:5px">
+            ${list.slice(0, 60).map((e) => `
+              <div class="discover-item" style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap">
+                <div><strong>${escapeHtml(e.name)}</strong> <span class="muted small">(${escapeHtml(e.entity_id)} = ${escapeHtml(e.state)} ${escapeHtml(e.unit)})</span></div>
+                <div style="display:flex;gap:4px">
+                  <button type="button" class="btn ghost small" onclick="document.querySelector('[data-param=pv_entity]').value='${escapeHtml(e.entity_id)}'">☀️ Sol</button>
+                  <button type="button" class="btn ghost small" onclick="document.querySelector('[data-param=grid_entity]').value='${escapeHtml(e.entity_id)}'">⚡ Net</button>
+                  <button type="button" class="btn ghost small" onclick="document.querySelector('[data-param=battery_power_entity]').value='${escapeHtml(e.entity_id)}'">🔋 Bat W</button>
+                  <button type="button" class="btn ghost small" onclick="document.querySelector('[data-param=battery_soc_entity]').value='${escapeHtml(e.entity_id)}'">📊 Bat %</button>
+                </div>
+              </div>
+            `).join("")}
+          </div>
+        `;
+      } catch (err) {
+        out.innerHTML = `<span class="muted small" style="color:#f87171">${escapeHtml(err.message)}</span>`;
+      }
+    };
+  }
 
   if (canDiscover) {
     document.getElementById("btn-dev-discover").onclick = async () => {

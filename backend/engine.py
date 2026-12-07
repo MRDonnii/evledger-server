@@ -30,7 +30,9 @@ from .drivers.chargers import (
 from .drivers.ocpp_server import OcppCentralSystem
 from .drivers.prices import PriceProvider
 from .drivers.solar_meters import (
+    EnphaseLocalDriver,
     FroniusHttpDriver,
+    GrowattCloudDriver,
     HaBridgeSolarDriver,
     HomeWizardP1Driver,
     ModbusHuaweiDriver,
@@ -38,7 +40,9 @@ from .drivers.solar_meters import (
     Shelly3EMDriver,
     SimulatorSolarDriver,
     SiteTelemetry,
+    SolarEdgeCloudDriver,
     SolarMeterDriver,
+    SolaXCloudDriver,
 )
 from .drivers.vehicles import VehicleDriver, build_vehicle_driver
 
@@ -138,6 +142,14 @@ class ChargingEngine:
                 new_solar[sid] = ModbusHuaweiDriver(cfg)
             elif drv == "modbus_sunspec":
                 new_solar[sid] = ModbusSunSpecDriver(cfg)
+            elif drv == "solax_cloud":
+                new_solar[sid] = SolaXCloudDriver(cfg)
+            elif drv == "solaredge_cloud":
+                new_solar[sid] = SolarEdgeCloudDriver(cfg)
+            elif drv == "enphase_local":
+                new_solar[sid] = EnphaseLocalDriver(cfg)
+            elif drv == "growatt_cloud":
+                new_solar[sid] = GrowattCloudDriver(cfg)
             elif drv == "ha_bridge":
                 new_solar[sid] = HaBridgeSolarDriver(ha_url, ha_token, cfg)
             else:

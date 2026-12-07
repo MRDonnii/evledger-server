@@ -31,12 +31,17 @@ from .drivers.chargers import GoeChargerDriver, SimulatorChargerDriver, discover
 from .drivers.ocpp_server import OcppCentralSystem
 from .drivers.prices import discover_stromligning
 from .drivers.solar_meters import (
+    EnphaseLocalDriver,
     FroniusHttpDriver,
+    GrowattCloudDriver,
+    HaBridgeSolarDriver,
     HomeWizardP1Driver,
     ModbusHuaweiDriver,
     ModbusSunSpecDriver,
     Shelly3EMDriver,
     SimulatorSolarDriver,
+    SolarEdgeCloudDriver,
+    SolaXCloudDriver,
 )
 from .drivers.vehicles import TeslaFleetDriver, TeslaOwnerReadOnlyDriver
 from .engine import ChargingEngine
@@ -353,6 +358,32 @@ async def api_test_device(payload: dict[str, Any], _: dict = Depends(require_adm
             if not tel.online:
                 raise ValueError("SunSpec Modbus TCP svarede ikke")
             return {"ok": True, "summary": f"Forbundet! Sol: {tel.pv_w} W · Net: {tel.grid_w} W"}
+        if driver == "solax_cloud":
+            tel = await SolaXCloudDriver(cfg).poll()
+            if not tel.online:
+                raise ValueError("SolaX Cloud afviste Token ID / Dongle SN")
+            return {"ok": True, "summary": f"Forbundet til SolaX Cloud! Sol: {tel.pv_w} W · Net: {tel.grid_w} W · Batteri: {tel.battery_soc}%"}
+        if driver == "solaredge_cloud":
+            tel = await SolarEdgeCloudDriver(cfg).poll()
+            if not tel.online:
+                raise ValueError("SolarEdge Cloud afviste Site ID / API-nøgle")
+            return {"ok": True, "summary": f"Forbundet til SolarEdge! Sol: {tel.pv_w} W · Net: {tel.grid_w} W · Batteri: {tel.battery_soc}%"}
+        if driver == "enphase_local":
+            tel = await EnphaseLocalDriver(cfg).poll()
+            if not tel.online:
+                raise ValueError("Enphase IQ Gateway svarede ikke")
+            return {"ok": True, "summary": f"Forbundet til Enphase! Sol: {tel.pv_w} W · Net: {tel.grid_w} W"}
+        if driver == "growatt_cloud":
+            tel = await GrowattCloudDriver(cfg).poll()
+            if not tel.online:
+                raise ValueError("Growatt Cloud afviste API Token / Serie-nr")
+            return {"ok": True, "summary": f"Forbundet til Growatt Cloud! Sol: {tel.pv_w} W · Net: {tel.grid_w} W · Batteri: {tel.battery_soc}%"}
+        if driver == "ha_bridge":
+            s = db.get_settings()
+            tel = await HaBridgeSolarDriver(str(s.get("ha_url") or ""), str(s.get("ha_token") or ""), cfg).poll()
+            if not tel.online:
+                raise ValueError("Ingen gyldig aflæsning fra Home Assistant-sensorerne (tjek HA URL/Token og entity-ID)")
+            return {"ok": True, "summary": f"Forbundet via HA! Sol: {tel.pv_w} W · Net: {tel.grid_w} W · Batteri: {tel.battery_soc}%"}
         if driver == "goe":
             tel = await GoeChargerDriver(str(cfg.get("host") or "")).poll()
             if not tel.online:
@@ -364,6 +395,35 @@ async def api_test_device(payload: dict[str, Any], _: dict = Depends(require_adm
         return {"ok": True, "summary": f"Konfiguration for '{driver}' ser gyldig ud."}
     except Exception as err:
         raise HTTPException(status_code=400, detail=f"Test fejlede: {err}")
+
+
+@app.get("/api/ha/solar-entities")
+async def api_ha_solar_entities(_: dict = Depends(require_admin)) -> dict[str, Any]:
+    """List power/solar/battery/phase sensors from Home Assistant for easy solar site setup."""
+    import httpx
+    s = db.get_settings()
+    ha_url = str(s.get("ha_url") or "").strip().rstrip("/")
+    ha_token = str(s.get("ha_token") or "").strip()
+    if not ha_url or not ha_token:
+        raise HTTPException(400, "Home Assistant URL og Token er ikke konfigureret under Indstillinger.")
+    async with httpx.AsyncClient(timeout=8.0) as client:
+        r = await client.get(f"{ha_url}/api/states", headers={"Authorization": f"Bearer {ha_token}"})
+        r.raise_for_status()
+        states = r.json()
+    kws = ("solar", "pv", "sol", "solax", "huawei", "fronius", "growatt", "enphase", "solaredge", "sungrow", "goodwe", "grid", "net", "elmast", "power", "watt", "battery", "batteri", "soc", "phase", "fase", "l1", "l2", "l3", "inverter")
+    items = []
+    for st in states:
+        eid = str(st.get("entity_id") or "")
+        if not eid.startswith("sensor."):
+            continue
+        attrs = st.get("attributes") or {}
+        unit = str(attrs.get("unit_of_measurement") or "")
+        name = str(attrs.get("friendly_name") or eid)
+        hay = f"{eid} {name}".lower()
+        if unit.lower() in ("w", "kw", "%", "a") and any(k in hay for k in kws):
+            items.append({"entity_id": eid, "name": name, "state": st.get("state"), "unit": unit})
+    items.sort(key=lambda x: x["entity_id"])
+    return {"ok": True, "entities": items[:300]}
 
 
 # --- Custom Vehicle Photo Upload ---

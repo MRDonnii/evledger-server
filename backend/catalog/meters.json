@@ -1,5 +1,265 @@
 [
  {
+  "template": "ha-solar-bridge",
+  "brands": [
+   "Home Assistant",
+   "Alle solcelleanlæg"
+  ],
+  "products": [
+   {
+    "brand": "Home Assistant",
+    "model": "Solceller, Netmåler & Husbatteri (HA Sensorer)"
+   }
+  ],
+  "driver": "ha_bridge",
+  "support_tier": "native",
+  "capabilities": [
+   "pv",
+   "grid",
+   "battery",
+   "phases"
+  ],
+  "usages": [
+   "pv",
+   "grid",
+   "battery"
+  ],
+  "auth_type": "ha",
+  "notes": "Henter live solproduktion, neteffekt, husbatteri og fasesensorer direkte fra din Home Assistant. Klik på 'Hent sol/måler-sensorer fra HA' for at vælge sensorer.",
+  "params": [
+   {
+    "name": "pv_entity",
+    "label": "Solceller effekt (W/kW)",
+    "type": "string",
+    "required": false,
+    "secret": false,
+    "example": "sensor.solax_inverter_pv_power"
+   },
+   {
+    "name": "grid_entity",
+    "label": "Netmåler / Elmast (W/kW, +import / -eksport)",
+    "type": "string",
+    "required": false,
+    "secret": false,
+    "example": "sensor.grid_power"
+   },
+   {
+    "name": "battery_power_entity",
+    "label": "Husbatteri effekt (W/kW)",
+    "type": "string",
+    "required": false,
+    "secret": false,
+    "example": "sensor.battery_power"
+   },
+   {
+    "name": "battery_soc_entity",
+    "label": "Husbatteri SoC (%)",
+    "type": "string",
+    "required": false,
+    "secret": false,
+    "example": "sensor.battery_soc"
+   },
+   {
+    "name": "l1_entity",
+    "label": "Fase L1 strøm (A, valgfri)",
+    "type": "string",
+    "required": false,
+    "secret": false,
+    "example": "sensor.l1_current"
+   },
+   {
+    "name": "l2_entity",
+    "label": "Fase L2 strøm (A, valgfri)",
+    "type": "string",
+    "required": false,
+    "secret": false,
+    "example": "sensor.l2_current"
+   },
+   {
+    "name": "l3_entity",
+    "label": "Fase L3 strøm (A, valgfri)",
+    "type": "string",
+    "required": false,
+    "secret": false,
+    "example": "sensor.l3_current"
+   }
+  ]
+ },
+ {
+  "template": "solax-cloud",
+  "brands": [
+   "SolaX"
+  ],
+  "products": [
+   {
+    "brand": "SolaX",
+    "model": "SolaX Cloud API (X1 / X3 Hybrid & Mini)"
+   }
+  ],
+  "driver": "solax_cloud",
+  "support_tier": "native",
+  "capabilities": [
+   "pv",
+   "grid",
+   "battery"
+  ],
+  "usages": [
+   "pv",
+   "grid",
+   "battery"
+  ],
+  "auth_type": "cloud",
+  "notes": "Log ind med Token ID og Wi-Fi Dongle SN fra solaxcloud.com (Service -> API).",
+  "params": [
+   {
+    "name": "token_id",
+    "label": "SolaX Cloud Token ID",
+    "type": "string",
+    "required": true,
+    "secret": true,
+    "example": "20240101123456..."
+   },
+   {
+    "name": "sn",
+    "label": "Wi-Fi Dongle Registration No (SN)",
+    "type": "string",
+    "required": true,
+    "secret": false,
+    "example": "SW12345678"
+   }
+  ]
+ },
+ {
+  "template": "solaredge-cloud",
+  "brands": [
+   "SolarEdge"
+  ],
+  "products": [
+   {
+    "brand": "SolarEdge",
+    "model": "SolarEdge Monitoring Cloud API"
+   }
+  ],
+  "driver": "solaredge_cloud",
+  "support_tier": "native",
+  "capabilities": [
+   "pv",
+   "grid",
+   "battery"
+  ],
+  "usages": [
+   "pv",
+   "grid",
+   "battery"
+  ],
+  "auth_type": "cloud",
+  "notes": "Henter live flow direkte fra SolarEdge Monitoring (Site Details -> API Access).",
+  "params": [
+   {
+    "name": "site_id",
+    "label": "SolarEdge Site ID",
+    "type": "string",
+    "required": true,
+    "secret": false,
+    "example": "1234567"
+   },
+   {
+    "name": "api_key",
+    "label": "SolarEdge API Key",
+    "type": "string",
+    "required": true,
+    "secret": true,
+    "example": "ABC123..."
+   }
+  ]
+ },
+ {
+  "template": "growatt-cloud",
+  "brands": [
+   "Growatt"
+  ],
+  "products": [
+   {
+    "brand": "Growatt",
+    "model": "Growatt Shine / OpenAPI Cloud"
+   }
+  ],
+  "driver": "growatt_cloud",
+  "support_tier": "native",
+  "capabilities": [
+   "pv",
+   "grid",
+   "battery"
+  ],
+  "usages": [
+   "pv",
+   "grid",
+   "battery"
+  ],
+  "auth_type": "cloud",
+  "notes": "Log ind med Growatt API Token og inverter/MIX serienummer fra server.growatt.com.",
+  "params": [
+   {
+    "name": "token",
+    "label": "Growatt API Token",
+    "type": "string",
+    "required": true,
+    "secret": true,
+    "example": "6a8f..."
+   },
+   {
+    "name": "sn",
+    "label": "Inverter / MIX Serienummer",
+    "type": "string",
+    "required": true,
+    "secret": false,
+    "example": "JZK1234567"
+   }
+  ]
+ },
+ {
+  "template": "enphase-iq-local",
+  "brands": [
+   "Enphase"
+  ],
+  "products": [
+   {
+    "brand": "Enphase",
+    "model": "IQ Gateway / Envoy (Lokal HTTP + Token)"
+   }
+  ],
+  "driver": "enphase_local",
+  "support_tier": "native",
+  "capabilities": [
+   "pv",
+   "grid"
+  ],
+  "usages": [
+   "pv",
+   "grid"
+  ],
+  "auth_type": "local",
+  "notes": "Læser direkte fra lokal IQ Gateway på netværket. Ved firmware D7+ indsættes Enphase Bearer Token.",
+  "params": [
+   {
+    "name": "host",
+    "label": "IQ Gateway IP-adresse",
+    "type": "string",
+    "required": true,
+    "secret": false,
+    "example": "192.168.1.50"
+   },
+   {
+    "name": "token",
+    "label": "Enphase Token (ved firmware D7+)",
+    "type": "string",
+    "required": false,
+    "secret": true,
+    "example": ""
+   }
+  ]
+ },
+ {
   "template": "abb-ab",
   "brands": [
    "ABB"

@@ -129,7 +129,8 @@ class HaBridgeSolarDriver(SolarMeterDriver):
                 grid_w = await self._num(client, self.cfg.get("grid_entity"))
                 if grid_w is not None and self.cfg.get("grid_invert"):
                     grid_w = -grid_w
-                pv_w = (await self._num(client, self.cfg.get("pv_entity"))) or 0.0
+                pv_raw = await self._num(client, self.cfg.get("pv_entity"))
+                pv_w = pv_raw or 0.0
                 batt_w = await self._num(client, self.cfg.get("battery_power_entity"))
                 if batt_w is not None and self.cfg.get("battery_invert"):
                     batt_w = -batt_w
@@ -146,7 +147,7 @@ class HaBridgeSolarDriver(SolarMeterDriver):
                 battery_w=batt_w,
                 battery_soc=batt_soc,
                 phase_a=phases,
-                online=grid_w is not None,
+                online=(grid_w is not None) or (pv_raw is not None) or (batt_soc is not None),
             )
         except Exception as err:
             _LOGGER.debug("HA bridge solar poll failed: %s", err)
@@ -328,3 +329,135 @@ class ModbusSunSpecDriver(SolarMeterDriver):
             return SiteTelemetry(online=False)
         finally:
             client.close()
+
+
+class SolaXCloudDriver(SolarMeterDriver):
+    """SolaX Cloud API v2 driver (Token ID + Wi-Fi dongle registration number)."""
+
+    def __init__(self, cfg: dict[str, Any]) -> None:
+        self.token_id = str(cfg.get("token_id") or cfg.get("api_token") or "").strip()
+        self.sn = str(cfg.get("sn") or cfg.get("wifi_sn") or cfg.get("serial") or "").strip()
+        self.base = str(cfg.get("base_url") or "https://www.solaxcloud.com/proxyApp/proxy/api/getRealtimeInfo.do").strip()
+
+    async def poll(self, charger_power_w: float = 0.0) -> SiteTelemetry:
+        if not self.token_id or not self.sn:
+            return SiteTelemetry(online=False)
+        try:
+            async with httpx.AsyncClient(timeout=10.0) as client:
+                r = await client.get(self.base, params={"tokenId": self.token_id, "sn": self.sn})
+                r.raise_for_status()
+                d = r.json()
+            if not d.get("success") or not isinstance(d.get("result"), dict):
+                return SiteTelemetry(online=False)
+            res = d["result"]
+            pv_w = max(0.0, float(res.get("powerdc1") or 0.0) + float(res.get("powerdc2") or 0.0) + float(res.get("powerdc3") or 0.0) + float(res.get("powerdc4") or 0.0))
+            if pv_w <= 0.1 and res.get("acpower") is not None:
+                pv_w = max(0.0, float(res.get("acpower") or 0.0))
+            feedin = res.get("feedinpower")
+            grid_w = -float(feedin) if feedin is not None else None  # SolaX +feedin = export -> EV Ledger +import/-export
+            batt_w = float(res["batPower"]) if res.get("batPower") is not None else None
+            batt_soc = float(res["soc"]) if res.get("soc") is not None else None
+            house_w = max(0.0, (grid_w or 0.0) + pv_w - charger_power_w - (batt_w or 0.0))
+            return SiteTelemetry(grid_w=grid_w, pv_w=round(pv_w, 1), house_w=round(house_w, 1), battery_w=batt_w, battery_soc=batt_soc, online=True)
+        except Exception as err:
+            _LOGGER.debug("SolaX Cloud poll failed: %s", err)
+            return SiteTelemetry(online=False)
+
+
+class SolarEdgeCloudDriver(SolarMeterDriver):
+    """SolarEdge Monitoring Cloud API driver (Site ID + API Key)."""
+
+    def __init__(self, cfg: dict[str, Any]) -> None:
+        self.site_id = str(cfg.get("site_id") or cfg.get("site") or "").strip()
+        self.api_key = str(cfg.get("api_key") or cfg.get("token") or "").strip()
+
+    async def poll(self, charger_power_w: float = 0.0) -> SiteTelemetry:
+        if not self.site_id or not self.api_key:
+            return SiteTelemetry(online=False)
+        try:
+            url = f"https://monitoringapi.solaredge.com/site/{self.site_id}/currentPowerFlow.json"
+            async with httpx.AsyncClient(timeout=10.0) as client:
+                r = await client.get(url, params={"api_key": self.api_key})
+                r.raise_for_status()
+                flow = (r.json() or {}).get("siteCurrentPowerFlow") or {}
+            if not flow:
+                return SiteTelemetry(online=False)
+            mult = 1000.0 if str(flow.get("unit") or "kW").lower() == "kw" else 1.0
+            pv_w = float((flow.get("PV") or {}).get("currentPower") or 0.0) * mult
+            grid_p = float((flow.get("GRID") or {}).get("currentPower") or 0.0) * mult
+            conns = flow.get("connections") or []
+            exporting = any(c.get("from") == "LOAD" and c.get("to") == "GRID" for c in conns)
+            grid_w = -grid_p if exporting else grid_p
+            st_obj = flow.get("STORAGE") or {}
+            batt_soc = float(st_obj["chargeLevel"]) if st_obj.get("chargeLevel") is not None else None
+            batt_p = float(st_obj.get("currentPower") or 0.0) * mult if st_obj else None
+            if batt_p is not None and str(st_obj.get("status") or "").lower() == "discharging":
+                batt_p = -abs(batt_p)
+            house_w = float((flow.get("LOAD") or {}).get("currentPower") or 0.0) * mult
+            return SiteTelemetry(grid_w=round(grid_w, 1), pv_w=round(pv_w, 1), house_w=round(max(0.0, house_w - charger_power_w), 1), battery_w=batt_p, battery_soc=batt_soc, online=True)
+        except Exception as err:
+            _LOGGER.debug("SolarEdge Cloud poll failed: %s", err)
+            return SiteTelemetry(online=False)
+
+
+class EnphaseLocalDriver(SolarMeterDriver):
+    """Enphase IQ Gateway / Envoy local HTTP driver (supports D7+ Bearer token)."""
+
+    def __init__(self, cfg: dict[str, Any]) -> None:
+        host = str(cfg.get("host") or cfg.get("uri") or "").strip().rstrip("/")
+        self.base = host if host.startswith("http") else (f"https://{host}" if cfg.get("token") else f"http://{host}")
+        self.token = str(cfg.get("token") or "").strip()
+
+    async def poll(self, charger_power_w: float = 0.0) -> SiteTelemetry:
+        if not self.base or self.base in ("http://", "https://"):
+            return SiteTelemetry(online=False)
+        headers = {"Authorization": f"Bearer {self.token}"} if self.token else {}
+        try:
+            async with httpx.AsyncClient(timeout=8.0, verify=False, headers=headers) as client:
+                r = await client.get(f"{self.base}/production.json")
+                r.raise_for_status()
+                d = r.json()
+            prod = d.get("production") or []
+            cons = d.get("consumption") or []
+            pv_w = max(0.0, float((prod[-1] if prod else {}).get("wNow") or 0.0))
+            net_obj = next((c for c in cons if c.get("measurementType") == "net-consumption"), None)
+            tot_obj = next((c for c in cons if c.get("measurementType") == "total-consumption"), None)
+            grid_w = float(net_obj["wNow"]) if net_obj and net_obj.get("wNow") is not None else None
+            house_w = float(tot_obj["wNow"]) if tot_obj and tot_obj.get("wNow") is not None else max(0.0, (grid_w or 0.0) + pv_w - charger_power_w)
+            return SiteTelemetry(grid_w=grid_w, pv_w=round(pv_w, 1), house_w=round(max(0.0, house_w), 1), online=True)
+        except Exception as err:
+            _LOGGER.debug("Enphase poll failed: %s", err)
+            return SiteTelemetry(online=False)
+
+
+class GrowattCloudDriver(SolarMeterDriver):
+    """Growatt OpenAPI Cloud driver (API Token + Device Serial)."""
+
+    def __init__(self, cfg: dict[str, Any]) -> None:
+        self.token = str(cfg.get("token") or cfg.get("api_token") or "").strip()
+        self.sn = str(cfg.get("sn") or cfg.get("device_sn") or "").strip()
+        self.base = str(cfg.get("base_url") or "https://openapi.growatt.com/v1").strip().rstrip("/")
+
+    async def poll(self, charger_power_w: float = 0.0) -> SiteTelemetry:
+        if not self.token or not self.sn:
+            return SiteTelemetry(online=False)
+        try:
+            async with httpx.AsyncClient(timeout=10.0, headers={"token": self.token}) as client:
+                r = await client.get(f"{self.base}/device/mix/mix_last_data", params={"mix_sn": self.sn})
+                if r.status_code != 200 or (r.json() or {}).get("error_code") != 0:
+                    r = await client.get(f"{self.base}/device/inverter/last_new_data", params={"inverter_sn": self.sn})
+                r.raise_for_status()
+                d = (r.json() or {}).get("data") or {}
+            if not d:
+                return SiteTelemetry(online=False)
+            pv_w = max(0.0, float(d.get("ppv") or d.get("pac") or 0.0))
+            pac_to_user = float(d.get("pactouser") or 0.0)
+            pac_to_grid = float(d.get("pactogrid") or 0.0)
+            grid_w = round(pac_to_user - pac_to_grid, 1) if ("pactouser" in d or "pactogrid" in d) else None
+            batt_soc = float(d["soc"]) if d.get("soc") is not None else None
+            batt_w = float(d["pcharge1"] or 0.0) - float(d["pdischarge1"] or 0.0) if ("pcharge1" in d or "pdischarge1" in d) else None
+            house_w = max(0.0, float(d.get("plocalLoad") or ((grid_w or 0.0) + pv_w - charger_power_w - (batt_w or 0.0))))
+            return SiteTelemetry(grid_w=grid_w, pv_w=round(pv_w, 1), house_w=round(house_w, 1), battery_w=batt_w, battery_soc=batt_soc, online=True)
+        except Exception as err:
+            _LOGGER.debug("Growatt Cloud poll failed: %s", err)
+            return SiteTelemetry(online=False)

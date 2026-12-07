@@ -432,7 +432,11 @@ class TeslaFleetDriver(VehicleDriver):
                     "longitude": float(ds["longitude"]) if ds.get("longitude") is not None else (float(ds["native_longitude"]) if ds.get("native_longitude") is not None else None),
                 }
                 tel = VehicleTelemetry(
-                    soc=float(cs["battery_level"]) if cs.get("battery_level") is not None else None,
+                    soc=(
+                        float(cs["usable_battery_level"])
+                        if cs.get("usable_battery_level") is not None
+                        else (float(cs["battery_level"]) if cs.get("battery_level") is not None else None)
+                    ),
                     range_km=round(float(miles) * 1.60934, 1) if miles is not None else None,
                     plugged=state_s not in ("", "Disconnected"),
                     charging=state_s == "Charging",
@@ -801,7 +805,11 @@ class TeslaOwnerReadOnlyDriver(VehicleDriver):
                     "longitude": float(ds["longitude"]) if ds.get("longitude") is not None else (float(ds["native_longitude"]) if ds.get("native_longitude") is not None else None),
                 }
                 tel = VehicleTelemetry(
-                    soc=float(cs["battery_level"]) if cs.get("battery_level") is not None else None,
+                    soc=(
+                        float(cs["usable_battery_level"])
+                        if cs.get("usable_battery_level") is not None
+                        else (float(cs["battery_level"]) if cs.get("battery_level") is not None else None)
+                    ),
                     range_km=round(float(miles) * 1.60934, 1) if miles is not None else None,
                     plugged=state_s not in ("", "Disconnected"),
                     charging=state_s == "Charging",

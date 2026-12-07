@@ -1712,11 +1712,12 @@ body {
   .hc-cmd-btn.is-on { border-color: transparent; background: rgba(56, 189, 248, 0.14); }
   .hc-cmd-btn.is-on.tone-green { background: rgba(34, 197, 94, 0.16); }
 
-  /* Home Assistant-stil ladeplan-knapper: 3 kolonner (3x2) */
+  /* Home Assistant-stil ladeplan-knapper: 3 kolonner (3x2), ingen tomme felter */
   .hc-mode-bar {
     grid-template-columns: repeat(3, minmax(0, 1fr));
     gap: 7px;
   }
+  .hc-mode-btn:last-child:nth-child(3n+1) { grid-column: 1 / -1; }
   .hc-mode-btn {
     padding: 9px 4px;
     border-radius: 12px;

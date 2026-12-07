@@ -257,10 +257,14 @@
               <a id="btn-biz-csv" href="api/reports/business.csv" class="btn ghost small">⬇️ CSV</a>
             </div>
           </div>
-          <div class="form-row mt-sm" style="align-items:end;gap:10px;flex-wrap:wrap">
-            <label style="max-width:150px">Måned<select id="biz-month-sel"></select></label>
-            <label style="max-width:220px">Skæringsdato i måneden
-              <select id="biz-cutoff-sel">
+          <div style="display:flex;gap:14px;flex-wrap:wrap;align-items:flex-end;margin:12px 0 16px;padding:12px;border-radius:12px;background:rgba(15,23,42,.55);border:1px solid rgba(148,163,184,.16)">
+            <label style="display:flex;flex-direction:column;gap:5px;min-width:140px;margin:0">
+              <span class="muted small">Måned</span>
+              <select id="biz-month-sel" style="width:100%"></select>
+            </label>
+            <label style="display:flex;flex-direction:column;gap:5px;min-width:260px;margin:0">
+              <span class="muted small">Skæringsdato i måneden</span>
+              <select id="biz-cutoff-sel" style="width:100%">
                 <option value="0">Fuld kalendermåned (1.–sidste)</option>
                 <option value="15">Til d. 15. (16. forrige – 15.)</option>
                 <option value="20">Til d. 20. (21. forrige – 20.)</option>
@@ -268,9 +272,15 @@
                 <option value="custom">Valgfri fra / til dato…</option>
               </select>
             </label>
-            <label id="biz-from-wrap" class="hidden" style="max-width:155px">Fra dato<input type="date" id="biz-from-date" /></label>
-            <label id="biz-to-wrap" class="hidden" style="max-width:155px">Til dato<input type="date" id="biz-to-date" /></label>
-            <span class="muted small" id="biz-period-badge" style="padding-bottom:8px"></span>
+            <label id="biz-from-wrap" class="hidden" style="display:flex;flex-direction:column;gap:5px;min-width:160px;margin:0">
+              <span class="muted small">Fra dato</span>
+              <input type="date" id="biz-from-date" style="width:100%" />
+            </label>
+            <label id="biz-to-wrap" class="hidden" style="display:flex;flex-direction:column;gap:5px;min-width:160px;margin:0">
+              <span class="muted small">Til dato</span>
+              <input type="date" id="biz-to-date" style="width:100%" />
+            </label>
+            <div class="pill" id="biz-period-badge" style="margin-left:auto;align-self:center"></div>
           </div>
           <div id="biz-report-body" class="mt-sm muted small">Indlæser firmakørsel…</div>
         </div>
@@ -310,7 +320,7 @@
           <div class="card-head">
             <h2>🛣️ Køreture (Historik)</h2>
             <div style="display:flex;gap:8px;flex-wrap:wrap">
-              <button type="button" class="btn ghost small" onclick="openBizModal()">+ Tilføj firmakørsel</button>
+              <button type="button" class="btn ghost small" onclick="openBizModal('', false)">+ Tilføj manuel tur</button>
               <a href="api/export/trips.csv" class="btn primary small">Eksportér ture CSV</a>
             </div>
           </div>
@@ -644,34 +654,34 @@
         <h2 id="biz-modal-title">💼 Firmakørsel</h2>
         <button type="button" class="btn ghost small" onclick="closeBizModal()">✕ Luk</button>
       </div>
-      <form id="biz-modal-form" class="form-grid mt-sm">
+      <form id="biz-modal-form" style="display:flex;flex-direction:column;gap:12px;margin-top:12px">
         <input type="hidden" id="bm-id" />
-        <label class="inline-check" style="grid-column:1 / -1"><input type="checkbox" id="bm-is-biz" checked /> Markér som firmakørsel (indgår i kørselsregnskab)</label>
-        <div class="form-row">
-          <label>Bil<select id="bm-vehicle"></select></label>
-          <label>Dato &amp; tid<input type="datetime-local" id="bm-date" required /></label>
+        <label class="inline-check" style="margin:0"><input type="checkbox" id="bm-is-biz" checked /> Markér som firmakørsel (indgår i kørselsregnskab)</label>
+        <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(200px,1fr));gap:10px">
+          <label style="display:flex;flex-direction:column;gap:4px;margin:0"><span class="muted small">Bil</span><select id="bm-vehicle" style="width:100%"></select></label>
+          <label style="display:flex;flex-direction:column;gap:4px;margin:0"><span class="muted small">Dato &amp; tid</span><input type="datetime-local" id="bm-date" required style="width:100%" /></label>
         </div>
-        <div class="form-row">
-          <label>Distance (km)<input type="number" step="0.1" min="0" id="bm-km" required oninput="recalcBizModal()" /></label>
-          <label>Sats (kr/km)<input type="number" step="0.01" min="0" id="bm-rate" oninput="recalcBizModal()" /></label>
+        <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(200px,1fr));gap:10px">
+          <label style="display:flex;flex-direction:column;gap:4px;margin:0"><span class="muted small">Distance (km)</span><input type="number" step="0.1" min="0" id="bm-km" required oninput="recalcBizModal()" style="width:100%" /></label>
+          <label style="display:flex;flex-direction:column;gap:4px;margin:0"><span class="muted small">Sats (kr/km)</span><input type="number" step="0.01" min="0" id="bm-rate" oninput="recalcBizModal()" style="width:100%" /></label>
         </div>
-        <div class="form-row">
-          <label>Fået retur (kr)<input type="number" step="0.01" min="0" id="bm-ret" /></label>
-          <label>Strømudgift (kr)<input type="number" step="0.01" min="0" id="bm-cost" placeholder="Auto-estimeres" /></label>
+        <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(200px,1fr));gap:10px">
+          <label style="display:flex;flex-direction:column;gap:4px;margin:0"><span class="muted small">Fået retur (kr)</span><input type="number" step="0.01" min="0" id="bm-ret" style="width:100%" /></label>
+          <label style="display:flex;flex-direction:column;gap:4px;margin:0"><span class="muted small">Strømudgift (kr)</span><input type="number" step="0.01" min="0" id="bm-cost" placeholder="Auto-estimeres" style="width:100%" /></label>
         </div>
-        <div class="form-row">
-          <label>Arbejdsgiver / Firma<input id="bm-employer" placeholder="fx Mit Firma A/S" /></label>
-          <label>Formål / Ærinde<input id="bm-purpose" placeholder="fx Kundemøde i Aarhus" /></label>
+        <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(200px,1fr));gap:10px">
+          <label style="display:flex;flex-direction:column;gap:4px;margin:0"><span class="muted small">Arbejdsgiver / Firma</span><input id="bm-employer" placeholder="fx Mit Firma A/S" style="width:100%" /></label>
+          <label style="display:flex;flex-direction:column;gap:4px;margin:0"><span class="muted small">Formål / Ærinde</span><input id="bm-purpose" placeholder="fx Kundemøde i Aarhus" style="width:100%" /></label>
         </div>
-        <div class="form-row">
-          <label>Startsted<input id="bm-start" placeholder="fx Hjem" /></label>
-          <label>Slutsted<input id="bm-end" placeholder="fx Kunde / Kontor" /></label>
+        <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(200px,1fr));gap:10px">
+          <label style="display:flex;flex-direction:column;gap:4px;margin:0"><span class="muted small">Startsted</span><input id="bm-start" placeholder="fx Hjem" style="width:100%" /></label>
+          <label style="display:flex;flex-direction:column;gap:4px;margin:0"><span class="muted small">Slutsted</span><input id="bm-end" placeholder="fx Kunde / Kontor" style="width:100%" /></label>
         </div>
-        <label>Note (valgfri)<input id="bm-note" placeholder="fx Projektnummer eller kommentar" /></label>
-        <div style="display:flex;gap:8px;justify-content:flex-end;margin-top:8px">
+        <label style="display:flex;flex-direction:column;gap:4px;margin:0"><span class="muted small">Note (valgfri)</span><input id="bm-note" placeholder="fx Projektnummer eller kommentar" style="width:100%" /></label>
+        <div style="display:flex;gap:8px;justify-content:flex-end;margin-top:4px">
           <button type="button" class="btn danger small hidden" id="bm-delete-btn" onclick="deleteBizModalTrip()">🗑️ Slet tur</button>
           <button type="button" class="btn ghost small" onclick="closeBizModal()">Annuller</button>
-          <button type="submit" class="btn primary small">💾 Gem</button>
+          <button type="submit" class="btn primary small">💾 Gem tur</button>
         </div>
       </form>
     </div>

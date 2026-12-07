@@ -2306,7 +2306,7 @@ async function loadBusinessReport(keepSel = true) {
   if (el) el.onchange = () => loadBusinessReport(true);
 });
 
-function openBizModal(tripId = "") {
+function openBizModal(tripId = "", defaultBiz = true) {
   const modal = document.getElementById("biz-trip-modal");
   if (!modal) return;
   const vSel = document.getElementById("bm-vehicle");
@@ -2316,9 +2316,9 @@ function openBizModal(tripId = "") {
   }
   const defRate = Number(state?.settings?.business_rate_kr || 3.81);
   const t = tripId ? (histCache.trips || []).find((x) => x.id === tripId) : null;
-  document.getElementById("biz-modal-title").textContent = t ? "💼 Redigér firmakørsel" : "💼 Tilføj firmakørsel";
+  document.getElementById("biz-modal-title").textContent = t ? "✏️ Redigér køretur" : (defaultBiz ? "💼 Tilføj firmakørsel" : "🛣️ Tilføj manuel køretur");
   document.getElementById("bm-id").value = t ? t.id : "";
-  document.getElementById("bm-is-biz").checked = t ? Boolean(t.is_business) : true;
+  document.getElementById("bm-is-biz").checked = t ? Boolean(t.is_business) : Boolean(defaultBiz);
   if (t && t.vehicle_id && vSel) vSel.value = t.vehicle_id;
   const dtStr = t?.started_at ? new Date(t.started_at).toISOString().slice(0, 16) : new Date(Date.now() - new Date().getTimezoneOffset() * 60000).toISOString().slice(0, 16);
   document.getElementById("bm-date").value = dtStr;

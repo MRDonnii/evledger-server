@@ -980,7 +980,7 @@ function renderCommuteAdvisor() {
       <div class="cm-day-card ${isBest ? "best" : ""} ${isSafe && !isBest ? "safe-pick" : ""} ${d.below_reserve ? "low" : ""}">
         <div class="cm-day-name">${d.day_name}</div>
         ${weatherLine}
-        <div class="cm-day-soc" style="color:${socCol}">${Math.round(d.soc_end)} %</div>
+        <div class="cm-day-soc" style="color:${socCol}">${adv.planned_charge_applied ? "≈ " : ""}${Math.round(d.soc_end)} %</div>
         <div class="muted" style="font-size:10.5px">${d.is_commute ? `−${d.km} km · ${String(d.kwh_day).replace(".", ",")} kWh` : "Ingen pendling"}</div>
         ${preheatPill}
         <div class="cm-day-price">${d.best_price != null ? `${d.best_price.toFixed(2).replace(".", ",")} kr · ${d.best_hour}` : "Pris ej ude"}</div>
@@ -1064,7 +1064,13 @@ function renderCommuteAdvisor() {
         ${assistantActions ? `<div style="display:flex;gap:6px;flex-wrap:wrap;margin-top:2px">${assistantActions}</div>` : ""}
       </div>
     `;
-    stripEl.innerHTML = `${assistantHtml}<div class="commute-days-grid">${daysHtml}</div>`;
+    const estBanner = adv.planned_charge_applied ? `
+      <div style="margin-bottom:8px;padding:8px 11px;border-radius:10px;background:rgba(56,189,248,.12);border:1px solid rgba(56,189,248,.35);font-size:12px;color:#e0f2fe;display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap">
+        <span>⚡ <strong>Estimat efter planlagt ladning i nat</strong> (${adv.planned_from_soc} % → <strong>${adv.planned_to_soc} %</strong> · +${String(adv.planned_kwh).replace(".", ",")} kWh · ca. ${Math.round(adv.planned_cost)} kr)</span>
+        <span class="muted small">Før ladning (${adv.planned_from_soc} %): tryg ${adv.baseline_comfort_wait_days ?? "–"} dage${adv.baseline_tomorrow_soc != null ? ` · i morgen ${adv.baseline_tomorrow_soc} %` : ""}</span>
+      </div>
+    ` : "";
+    stripEl.innerHTML = `${estBanner}${assistantHtml}<div class="commute-days-grid">${daysHtml}</div>`;
   }
   if (foldSum) {
     foldSum.textContent = safeOpt?.day_name

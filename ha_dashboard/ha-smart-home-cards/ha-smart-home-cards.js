@@ -5647,7 +5647,12 @@ function collectPlans(hass, cfg = {}, carFallback = false) {
   const ps = cfg.power_save === false ? null : typeof cfg.power_save === "string" ? cfg.power_save : "sensor.sparetilstand_plan";
   const psOn = ps && st[ps]?.attributes?.perioder && !(Array.isArray(P3) && P3.some((x) => x?.entity === ps));
   if (!P3 && !psOn) return [];
-  const c2 = cfg.charge;
+  const c2 = cfg.charge || (P3 === true ? (() => {
+    const hit = Object.keys(st).find((k) => /^sensor\..+_next_charge_start$/.test(k) && Array.isArray(st[k]?.attributes?.blocks));
+    if (!hit) return null;
+    const p = hit.replace(/^sensor\./, "").replace(/_next_charge_start$/, "");
+    return { plan: hit, mode: `select.${p}_charge_mode`, cable: `binary_sensor.${p}_plugged_in`, charging: `binary_sensor.${p}_charging` };
+  })() : null);
   if (P3 && c2?.plan) {
     const mode = c2.mode && st[c2.mode]?.state || st[c2.plan]?.attributes?.mode;
     const live3 = plugOn(hass, c2, carFallback);
@@ -82370,7 +82375,7 @@ function hourBars(values, classes, caption) {
   return `<div class="sbars">${values.map((v, i) => `<i class="${classes[i] || ""}" data-gr="y" style="height:${Number.isFinite(v) ? Math.max(3, (v - min) / (max - min) * 100).toFixed(0) : 2}%"></i>`).join("")}</div><div class="sax"><span>0</span><span>6</span><span>12</span><span>18</span></div><div class="scap">${caption}</div>`;
 }
 function stripPlans(card) {
-  return collectPlans(card?.hass, { power_save: card?.config?.power_save, planned: card?.config?.planned });
+  return collectPlans(card?.hass, { power_save: card?.config?.power_save, planned: card?.config?.planned ?? true, charge: card?.config?.charge });
 }
 function stripPlanKey(card) {
   const st = card?.hass?.states || {}, ps = card?.config?.power_save, P3 = card?.config?.planned;

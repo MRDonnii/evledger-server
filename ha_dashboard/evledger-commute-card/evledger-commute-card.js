@@ -217,7 +217,7 @@
           <div class="day-card ${isBest ? "best" : ""} ${isSafe && !isBest ? "safe-pick" : ""} ${d.below_reserve ? "low" : ""}">
             <div class="day-name">${esc(d.day_name)}</div>
             ${weatherLine}
-            <div class="day-soc" style="color:${socCol}">${Math.round(d.soc_end)} %</div>
+            <div class="day-soc" style="color:${socCol}">${a.planned_charge_applied ? "≈ " : ""}${Math.round(d.soc_end)} %</div>
             <div class="muted xxs">${d.is_commute ? `−${d.km} km · ${String(d.kwh_day).replace(".", ",")} kWh` : "Ingen pendling"}</div>
             ${preheatPill}
             <div class="day-price">${d.best_price != null ? `${Number(d.best_price).toFixed(2).replace(".", ",")} kr · ${esc(d.best_hour)}` : "Pris ej ude"}</div>
@@ -562,6 +562,12 @@
                 ${stretchAdv ? `<div style="font-size:11.5px;color:${stretchAdv.recommended ? "#bbf7d0" : "#cbd5e1"};line-height:1.38">${esc(stretchAdv.text)}</div>` : ""}
                 ${acts ? `<div style="display:flex;gap:6px;flex-wrap:wrap;margin-top:2px">${acts}</div>` : ""}
               </div>
+              ${a.planned_charge_applied ? `
+                <div style="padding:8px 10px;border-radius:9px;background:rgba(56,189,248,.12);border:1px solid rgba(56,189,248,.35);font-size:11.5px;color:#e0f2fe;display:grid;gap:3px">
+                  <div>⚡ <strong>Estimat efter planlagt ladning</strong> (${a.planned_from_soc} % → <strong>${a.planned_to_soc} %</strong> · +${String(a.planned_kwh || 0).replace(".", ",")} kWh · ca. ${Math.round(a.planned_cost || 0)} kr)</div>
+                  <div class="muted xxs">Gammelt estimat før ladning (${a.planned_from_soc} %): tryg ${a.baseline_comfort_wait_days ?? "–"} dage${a.baseline_tomorrow_soc != null ? ` · i morgen ${a.baseline_tomorrow_soc} %` : ""}</div>
+                </div>
+              ` : ""}
               <div class="days-grid">${daysHtml}</div>
             `;
           })() : ""}

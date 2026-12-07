@@ -394,6 +394,30 @@ class ChargingEngine:
                 v, self.prices.slots, now_local, recent_trips=v_trips, weather_by_date=weather_by_date
             )
             plan_info = self._plan_vehicle(v, now_local, commute_advice=commute_advice)
+            if (
+                commute_advice
+                and v.get("plugged")
+                and str(v.get("charge_mode") or "") not in ("off", "manual")
+                and float(plan_info.get("planned_kwh") or 0.0) > 0.3
+                and float(plan_info.get("effective_target_soc") or 0.0) > float(v.get("soc") or 0.0) + 0.5
+            ):
+                baseline_adv = commute_advice
+                proj_advice = compute_commute_advice(
+                    v,
+                    self.prices.slots,
+                    now_local,
+                    recent_trips=v_trips,
+                    weather_by_date=weather_by_date,
+                    projected_start_soc=float(plan_info["effective_target_soc"]),
+                    planned_info=plan_info,
+                )
+                if proj_advice:
+                    b_days = baseline_adv.get("days") or []
+                    proj_advice["baseline_can_wait_days"] = baseline_adv.get("can_wait_days")
+                    proj_advice["baseline_comfort_wait_days"] = baseline_adv.get("comfort_wait_days")
+                    proj_advice["baseline_must_charge_day"] = baseline_adv.get("must_charge_day")
+                    proj_advice["baseline_tomorrow_soc"] = round(float(b_days[1]["soc_end"])) if len(b_days) > 1 else None
+                    commute_advice = proj_advice
             default_img = resolve_default_car_image(v.get("model_key", ""), v.get("name", ""), v.get("body_style", "sedan"))
             v_tel_now = self.db.get_archive(f"veh_tel_{v['id']}") or {}
             # Track live driving trips with GPS coordinates & route trail

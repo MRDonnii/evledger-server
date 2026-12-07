@@ -524,6 +524,8 @@ def compute_commute_advice(
     now_local: datetime,
     recent_trips: list[dict[str, Any]] | None = None,
     weather_by_date: dict[str, dict[str, Any]] | None = None,
+    projected_start_soc: float | None = None,
+    planned_info: dict[str, Any] | None = None,
 ) -> dict[str, Any] | None:
     """Project 7-day battery SoC from commute config (with multi-profile rotation), weather & find cheapest charge day."""
     comm = vehicle.get("commute_config") or {}
@@ -573,7 +575,8 @@ def compute_commute_advice(
     learned = _learn_consumption_model(recent_trips, cap_kwh, wh_per_km, round_trip_km / 2.0, now_local)
 
     # Day-by-day 7-day weather-adjusted battery projection
-    sim_soc = soc_now
+    planned_applied = projected_start_soc is not None and float(projected_start_soc) > soc_now + 0.5
+    sim_soc = min(100.0, float(projected_start_soc)) if planned_applied else soc_now
     days_out: list[dict[str, Any]] = []
     can_wait_days = 0
     comfort_wait_days = 0
@@ -897,6 +900,11 @@ def compute_commute_advice(
         "stretch_advice": stretch_advice,
         "action": action,
         "headline": headline,
+        "planned_charge_applied": planned_applied,
+        "planned_from_soc": round(soc_now),
+        "planned_to_soc": round(min(100.0, float(projected_start_soc)) if planned_applied else soc_now),
+        "planned_kwh": round(float((planned_info or {}).get("planned_kwh") or 0.0), 1),
+        "planned_cost": round(float((planned_info or {}).get("planned_cost") or 0.0), 1),
         "days": days_out,
         "recent_actual_days": recent_days_actual,
     }

@@ -1163,6 +1163,7 @@ body {
 .hc-src-node.battery.active .hc-node-txt small { color: #bae6fd; }
 @keyframes hcLedPulse { 0%, 100% { opacity: 1; } 50% { opacity: 0.4; } }
 .hc-wb-led.pulse { animation: hcLedPulse 1.5s ease-in-out infinite; }
+#evl-main-map .leaflet-tile-pane { filter: invert(100%) hue-rotate(180deg) brightness(92%) contrast(90%) saturate(85%); }
 .hc-facts {
   display: flex;
   flex-direction: column;

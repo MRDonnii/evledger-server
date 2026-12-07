@@ -428,6 +428,8 @@ class TeslaFleetDriver(VehicleDriver):
                     "locked": bool(vs.get("locked")) if vs.get("locked") is not None else None,
                     "sentry_mode": bool(vs.get("sentry_mode")) if vs.get("sentry_mode") is not None else None,
                     "shift_state": str(ds.get("shift_state") or "P"),
+                    "latitude": float(ds["latitude"]) if ds.get("latitude") is not None else (float(ds["native_latitude"]) if ds.get("native_latitude") is not None else None),
+                    "longitude": float(ds["longitude"]) if ds.get("longitude") is not None else (float(ds["native_longitude"]) if ds.get("native_longitude") is not None else None),
                 }
                 tel = VehicleTelemetry(
                     soc=float(cs["battery_level"]) if cs.get("battery_level") is not None else None,
@@ -793,6 +795,8 @@ class TeslaOwnerReadOnlyDriver(VehicleDriver):
                     "locked": bool(vs.get("locked")) if vs.get("locked") is not None else None,
                     "sentry_mode": bool(vs.get("sentry_mode")) if vs.get("sentry_mode") is not None else None,
                     "shift_state": str(ds.get("shift_state") or "P"),
+                    "latitude": float(ds["latitude"]) if ds.get("latitude") is not None else (float(ds["native_latitude"]) if ds.get("native_latitude") is not None else None),
+                    "longitude": float(ds["longitude"]) if ds.get("longitude") is not None else (float(ds["native_longitude"]) if ds.get("native_longitude") is not None else None),
                 }
                 tel = VehicleTelemetry(
                     soc=float(cs["battery_level"]) if cs.get("battery_level") is not None else None,

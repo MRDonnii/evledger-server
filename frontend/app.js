@@ -3703,8 +3703,8 @@ window.loadMapTab = async () => {
 
   if (!evlMap) {
     evlMap = L.map(el, { zoomControl: true }).setView([startLat, startLon], 12);
-    L.tileLayer("https://{s}.basemaps.cartocdn.com/dark_all/{z}/{x}/{y}{r}.png", {
-      attribution: "&copy; OpenStreetMap &copy; CARTO · EU AFIR",
+    L.tileLayer("https://tile.openstreetmap.org/{z}/{x}/{y}.png", {
+      attribution: "&copy; OpenStreetMap · EU AFIR",
       maxZoom: 19,
     }).addTo(evlMap);
     evlMapTripLayer = L.layerGroup().addTo(evlMap);

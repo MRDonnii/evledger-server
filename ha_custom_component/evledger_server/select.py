@@ -24,7 +24,15 @@ class EvLedgerModeSelect(CoordinatorEntity[EvLedgerServerCoordinator], SelectEnt
     _attr_has_entity_name = True
     _attr_name = "Charge mode"
     _attr_icon = "mdi:ev-station"
-    _attr_options = CHARGE_MODES
+
+    @property
+    def options(self) -> list[str]:
+        data = self.coordinator.data or {}
+        site = data.get("site") or {}
+        has_solar = bool(site.get("has_solar")) or bool(data.get("solar_sites"))
+        if has_solar:
+            return CHARGE_MODES
+        return [m for m in CHARGE_MODES if m not in ("solar", "solar_cheapest")]
 
     def __init__(self, coordinator: EvLedgerServerCoordinator, vehicle_id: str, vehicle_name: str) -> None:
         super().__init__(coordinator)

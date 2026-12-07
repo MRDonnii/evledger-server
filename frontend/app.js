@@ -2720,6 +2720,8 @@ async function loadSettings() {
   document.getElementById("s-phase-delay").value = s.phase_switch_delay_s || "180";
   document.getElementById("s-batt-lock").checked = (s.battery_grid_lock || "1") === "1";
   document.getElementById("s-cloud-buf").value = s.solar_cloud_buffer_s || "180";
+  const hasSolarOrBatt = !!(state?.site?.has_solar || state?.site?.has_battery);
+  document.getElementById("s-solar-ctrl-row")?.classList.toggle("hidden", !hasSolarOrBatt);
   if (document.getElementById("s-dry-run")) document.getElementById("s-dry-run").checked = String(s.dry_run || "").toLowerCase() === "true" || s.dry_run === "1";
   if (document.getElementById("s-refund-enabled")) document.getElementById("s-refund-enabled").checked = String(s.refund_enabled || "0").toLowerCase() === "true" || s.refund_enabled === "1";
   if (document.getElementById("s-refund-rate")) document.getElementById("s-refund-rate").value = s.refund_rate_kr || "0.89";

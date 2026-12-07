@@ -454,7 +454,8 @@ function renderHeroCockpit() {
   // Auto-switch car photo: custom uploaded photo (with _charging.webp if present), otherwise built-in model SVG or neutral fallback
   const fallbackImg = v.default_image_url || "/static/cars/generic_sedan.svg";
   const baseImg = v.resolved_image_url || v.image_url || fallbackImg;
-  const carImg = (charging || plugged) && baseImg.endsWith(".webp") ? baseImg.replace(/\.webp$/, "_charging.webp") : baseImg;
+  const rawCarImg = (charging || plugged) && baseImg.endsWith(".webp") ? baseImg.replace(/\.webp$/, "_charging.webp") : baseImg;
+  const carImg = rawCarImg.startsWith("/static/cars/") ? `${rawCarImg}?v=20261207-2158` : rawCarImg;
 
   // Ring stroke calculation (r = 54, circumference = 339.3)
   const circ = 2 * Math.PI * 54;
@@ -612,51 +613,21 @@ function renderHeroCockpit() {
         </div>
         ${(charging || plugged) ? `
           <div class="hc-flow-stage">
-            <svg viewBox="0 0 440 116" class="hc-flow-svg" preserveAspectRatio="none" aria-hidden="true">
-              <defs>
-                <filter id="hc-glow" x="-40%" y="-40%" width="180%" height="180%">
-                  <feGaussianBlur stdDeviation="2.8" result="b" />
-                  <feMerge><feMergeNode in="b" /><feMergeNode in="SourceGraphic" /></feMerge>
-                </filter>
-              </defs>
-              <path d="${carToWbPath}" fill="none" stroke="rgba(9,15,29,0.85)" stroke-width="8" stroke-linecap="round" />
-              <path id="hc-path-car" d="${carToWbPath}" fill="none" stroke="${cableCol}" stroke-width="${charging ? "3.6" : "2.4"}" stroke-linecap="round" stroke-dasharray="${charging ? "none" : "5 6"}" ${charging ? 'filter="url(#hc-glow)"' : ""} />
-              ${charging ? `
-                <circle r="4.5" fill="#ffffff" filter="url(#hc-glow)">
-                  <animateMotion dur="${flowDur}" repeatCount="indefinite" keyPoints="0;1" keyTimes="0;1" calcMode="linear"><mpath href="#hc-path-car" /></animateMotion>
-                </circle>
-                <circle r="3.2" fill="${cableCol}">
-                  <animateMotion dur="${flowDur}" begin="${(parseFloat(flowDur) / 2).toFixed(2)}s" repeatCount="indefinite" keyPoints="0;1" keyTimes="0;1" calcMode="linear"><mpath href="#hc-path-car" /></animateMotion>
-                </circle>
-              ` : ""}
-              ${hcSources.map((s, idx) => {
-                const sy = srcYs[idx];
-                const d = `M ${srcX - 58},${sy} C ${srcX - 105},${sy} ${wbX + 102},${wbY} ${wbX + 64},${wbY}`;
-                const pid = `hc-path-${s.key}`;
-                return `
-                  <path d="${d}" fill="none" stroke="rgba(9,15,29,0.82)" stroke-width="7.5" stroke-linecap="round" />
-                  <path id="${pid}" d="${d}" fill="none" stroke="${s.active ? s.col : "rgba(148,163,184,0.34)"}" stroke-width="${s.active ? "3.2" : "2.2"}" stroke-linecap="round" stroke-dasharray="${s.active ? "none" : "5 6"}" ${s.active ? 'filter="url(#hc-glow)"' : ""} />
-                  ${s.active ? `
-                    <circle r="4.4" fill="${s.glow}" filter="url(#hc-glow)">
-                      <animateMotion dur="${flowDur}" repeatCount="indefinite" keyPoints="0;1" keyTimes="0;1" calcMode="linear"><mpath href="#${pid}" /></animateMotion>
-                    </circle>
-                    <circle r="2.8" fill="#ffffff" opacity="0.9">
-                      <animateMotion dur="${flowDur}" begin="${(parseFloat(flowDur) / 2).toFixed(2)}s" repeatCount="indefinite" keyPoints="0;1" keyTimes="0;1" calcMode="linear"><mpath href="#${pid}" /></animateMotion>
-                    </circle>
-                  ` : ""}
-                `;
-              }).join("")}
-            </svg>
-            <div class="hc-src-node wallbox ${charging ? (solActive && !gridActive ? "solar active" : "active") : ""}" style="left:${(wbX / 4.4).toFixed(1)}%;top:${wbY}px">
-              <span class="hc-src-ico">${wbIco}</span>
-              <div class="hc-node-txt"><strong>Ladeboks</strong><small>${wbSub}</small></div>
-            </div>
-            ${hcSources.map((s, idx) => `
-              <div class="hc-src-node ${s.key} ${s.active ? "active" : ""}" style="left:${(srcX / 4.4).toFixed(1)}%;top:${srcYs[idx]}px">
-                <span class="hc-src-ico">${s.ico}</span>
-                <div class="hc-node-txt"><strong>${s.label}</strong><small>${s.sub}</small></div>
+            <div class="hc-dock">
+              <div class="hc-car-pill ${charging ? "" : "idle"}">${charging ? "⚡ Modtager" : "Klar"}</div>
+              <div class="hc-dock-wire ${charging ? "on" : ""}" style="--wc:${cableCol};--wspd:${flowDur}"></div>
+              <div class="hc-src-node wallbox ${charging ? (solActive && !gridActive ? "solar active" : "active") : ""}">
+                <span class="hc-src-ico">${wbIco}</span>
+                <div class="hc-node-txt"><strong>${charging ? "Ladestander" : "Ladeboks"}</strong><small>${wbSub}</small></div>
               </div>
-            `).join("")}
+              ${hcSources.map((s) => `
+                <div class="hc-dock-wire ${s.active ? "on" : ""}" style="--wc:${s.col};--wspd:${flowDur}"></div>
+                <div class="hc-src-node ${s.key} ${s.active ? "active" : ""}">
+                  <span class="hc-src-ico">${s.ico}</span>
+                  <div class="hc-node-txt"><strong>${s.label}</strong><small>${s.sub}</small></div>
+                </div>
+              `).join("")}
+            </div>
           </div>
         ` : ""}
       </div>

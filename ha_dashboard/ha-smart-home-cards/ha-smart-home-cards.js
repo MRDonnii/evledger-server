@@ -12991,7 +12991,9 @@ function sheetIds(mode) {
     targetSoc: `number.${p}_target_soc`,
     readyBy: `time.${p}_ready_by`,
     weekPlan: `switch.${p}_week_plan`,
-    trip: `datetime.${p}_temporary_departure`
+    trip: `datetime.${p}_temporary_departure`,
+    sesTarget: `number.${p}_session_target_soc`,
+    charge100: `button.${p}_charge_to_100_once`
   };
 }
 var num3 = (v) => {
@@ -13453,6 +13455,8 @@ var HaEvChargeSheet = class extends HTMLElement {
         <div class="tl rv" style="--i:3" data-r="tTgt"><span class="tk">Ladegr\xE6nse</span><div class="st"><button type="button" data-step="-1" aria-label="Lavere ladegr\xE6nse">\u2212</button><b data-r="tgtV"></b><button type="button" data-step="1" aria-label="H\xF8jere ladegr\xE6nse">+</button></div></div>
       </div>
       <div class="ok" data-r="tgtOk" hidden role="group" aria-label="Bekr\xE6ft ny ladegr\xE6nse"><span data-r="tgtOkT"></span><button type="button" class="no" data-tgt="undo">Fortryd</button><button type="button" class="go" data-tgt="save">Gem</button></div>
+      <div class="cd rv" style="--i:4" data-r="ses100" hidden>${ICON.bolt}<span class="cdt"><b>Lad til 100 % denne gang</b><small data-r="ses100S">Billigst til morgentid · nulstilles ved afgang</small></span>
+        <button type="button" class="sb" data-ses100 data-r="ses100B">💯 100 % i nat</button></div>
       <div class="cd rv" style="--i:4" data-r="cd" hidden>${ICON.cal}<span class="cdt"><b>Vent p\xE5 billigere dag</b><small data-r="cdS"></small></span>
         <span class="okc" data-r="cdOk" hidden>${ICON.check}<span data-r="cdOkT"></span></span>
         <button type="button" class="sb" data-back data-cheapback data-r="cdBack" hidden>Lad som f\xF8r</button>
@@ -13519,6 +13523,10 @@ var HaEvChargeSheet = class extends HTMLElement {
     if (tgt) {
       if (tgt.dataset.tgt === "save") this.saveTarget();
       else this.undoTarget();
+      return;
+    }
+    if (hit("[data-ses100]")) {
+      this.pressCharge100Once();
       return;
     }
     if (hit("[data-cheap]") || hit("[data-cheapback]")) {
@@ -13640,6 +13648,18 @@ var HaEvChargeSheet = class extends HTMLElement {
     this._tgtPending = null;
     clearTimeout(this._tgtTimer);
     this._render();
+  }
+  pressCharge100Once() {
+    const ids = this._ids;
+    if (!ids || this._sending) return;
+    if (this._armed !== "ses100") { this._arm("ses100"); return; }
+    this._disarm();
+    const btnId = this._st(ids.charge100) ? ids.charge100 : null;
+    if (btnId) {
+      this._send("ses100", () => num3(this._val(ids.target)) >= 99.5, "button", "press", { entity_id: btnId });
+    } else if (ids.sesTarget && this._st(ids.sesTarget)) {
+      this._send("ses100", () => num3(this._val(ids.sesTarget)) >= 99.5, "number", "set_value", { entity_id: ids.sesTarget, value: 100 });
+    }
   }
   /** Klar kl.: the one time in Home Assistant's own dialog; with the week plan on, the whole plan instead. */
   openReady() {
@@ -14030,6 +14050,20 @@ var HaEvChargeSheet = class extends HTMLElement {
     r.gl.hidden = !shown2.length;
     r.tgtOk.hidden = this._tgtPending == null;
     if (this._tgtPending != null) this._set("tgtOkT", `Ny ladegr\xE6nse ${Math.round(this._tgtPending)} %`);
+    if (r.ses100) {
+      const sesVal = num3(this._val(this._ids?.sesTarget));
+      const hasBtn = !!(this._st(this._ids?.charge100) || this._st(this._ids?.sesTarget));
+      const showSes100 = hasBtn && !!m.tgt && m.tgt.v < 99.5 && m.status !== "disconnected";
+      r.ses100.hidden = !showSes100;
+      if (showSes100 && r.ses100B) {
+        const active100 = Number.isFinite(sesVal) && sesVal >= 99.5;
+        const armed100 = this._armed === "ses100";
+        const secs100 = armed100 ? this._armSecs() : 0;
+        r.ses100B.toggleAttribute("data-armed", armed100);
+        r.ses100B.disabled = active100;
+        r.ses100B.textContent = this._sending?.key === "ses100" ? "Sender …" : active100 ? "✅ 100 % valgt i nat" : armed100 ? `Tryk igen (${secs100}s)` : "💯 100 % denne gang";
+      }
+    }
     const cd = m.mode === "smart" && !!m.cheapDay && m.status !== "disconnected";
     r.cd.hidden = !cd;
     if (cd) {

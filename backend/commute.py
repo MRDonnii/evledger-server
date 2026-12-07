@@ -606,6 +606,97 @@ def compute_commute_advice(
         "savings_vs_today_dkk": savings_dkk,
     }
 
+    # Smart bridge-charging ("lad kun det nødvendige i nat for at nå frem til en meget billigere dag")
+    bridge_option = None
+    future_priced = [(i, d) for i, d in enumerate(days_out) if i > 0 and d["best_price"] is not None]
+    if today_price is not None and future_priced:
+        fut_idx, fut_day = min(future_priced, key=lambda x: x[1]["best_price"])
+        price_diff = today_price - fut_day["best_price"]
+        if price_diff >= 0.35 and must_charge_by_idx is not None and must_charge_by_idx < fut_idx:
+            # Energy needed from today up to (and including) the day before the cheap night
+            need_kwh_until_cheap = sum(d["kwh_day"] for d in days_out[:fut_idx])
+            need_soc_until_cheap = (need_kwh_until_cheap / cap_kwh) * 100.0
+            raw_bridge_soc = need_soc_until_cheap + min_soc + 5.0
+            bridge_target_soc = min(target_soc - 10.0, max(soc_now + 5.0, math.ceil(raw_bridge_soc / 5.0) * 5.0))
+            if bridge_target_soc < target_soc - 5.0 and bridge_target_soc > soc_now + 2.0:
+                bridge_kwh = round(((bridge_target_soc - soc_now) / 100.0) * cap_kwh / 0.90, 1)
+                shifted_kwh = round(((target_soc - bridge_target_soc) / 100.0) * cap_kwh / 0.90, 1)
+                bridge_savings = round(max(0.0, shifted_kwh * price_diff), 1)
+                if bridge_savings >= 5.0:
+                    bridge_option = {
+                        "active": True,
+                        "bridge_target_soc": round(bridge_target_soc),
+                        "bridge_kwh": bridge_kwh,
+                        "shifted_kwh": shifted_kwh,
+                        "wait_for_day": fut_day["day_name"],
+                        "wait_for_date": fut_day["date"],
+                        "wait_for_hour": fut_day["best_hour"],
+                        "wait_for_price": fut_day["best_price"],
+                        "today_price": today_price,
+                        "savings_dkk": bridge_savings,
+                        "text": (
+                            f"🌉 Bro-ladning: I nat er dyr ({today_price:.2f} kr/kWh). "
+                            f"Lad KUN til {round(bridge_target_soc)} % ({bridge_kwh:.0f} kWh) for at nå frem til "
+                            f"{fut_day['day_name'].lower()} kl. {fut_day['best_hour']} ({fut_day['best_price']:.2f} kr/kWh) "
+                            f"— og fyld resten der. Sparer ca. {bridge_savings:.0f} kr."
+                        ),
+                    }
+
+    # Battery chemistry-aware 90-100% stretch advice (LFP vs. NMC/NCA)
+    chemistry = str(vehicle.get("chemistry") or "nmc").lower()
+    nmc_top_up = bool(vehicle.get("nmc_top_up"))
+    extra_pct = max(0.0, 100.0 - target_soc)
+    extra_kwh_wall = (extra_pct / 100.0) * cap_kwh / 0.90
+    extra_days = round((extra_pct / max(soc_per_commute, 1.0)), 1) if soc_per_commute > 0 else 0.0
+    after_prices = [d["best_price"] for i, d in enumerate(days_out) if i > best_day_idx and d["best_price"] is not None]
+    avg_after_price = (sum(after_prices) / len(after_prices)) if after_prices else (today_price or 0.0)
+    best_p = best_day["best_price"] if best_day["best_price"] is not None else avg_after_price
+    stretch_diff = max(0.0, avg_after_price - best_p)
+    stretch_savings = round(extra_kwh_wall * stretch_diff, 1)
+    next_day_commute = bool(days_out[min(best_day_idx + 1, len(days_out) - 1)]["is_commute"])
+
+    if chemistry == "lfp":
+        stretch_advice = {
+            "chemistry": "lfp",
+            "recommended": extra_pct >= 5.0 and (stretch_savings >= 3.0 or extra_days >= 1.0),
+            "suggested_soc": 100,
+            "extra_days": extra_days,
+            "extra_savings_dkk": stretch_savings,
+            "text": (
+                f"🔋 LFP-batteri: 100 % er sundt og anbefalet! Ved at fylde til 100 % {best_day['day_name'].lower()} "
+                f"får du +{extra_days:.1f} ekstra pendlerdage"
+                + (f" og sparer ca. {stretch_savings:.0f} kr over dyrere dage." if stretch_savings >= 2 else " uden batterislid.")
+            ),
+        }
+    else:
+        # NMC/NCA: only recommend stretching above 80% when savings justify it AND car drives next day (not sitting at 100%)
+        worth_90 = stretch_diff >= 0.70 and stretch_savings >= 12.0 and next_day_commute
+        worth_100 = stretch_diff >= 1.15 and stretch_savings >= 20.0 and next_day_commute and nmc_top_up
+        sug = 100 if worth_100 else (90 if worth_90 else round(min(target_soc, 80.0)))
+        if worth_100:
+            stxt = (
+                f"🔋 NMC-batteri: Usædvanligt billig strøm ({best_p:.2f} kr → {avg_after_price:.2f} kr)! "
+                f"Med Top-off lige før afgang kan 100 % give +{extra_days:.1f} ekstra dage (~{stretch_savings:.0f} kr sparet) uden at bilen står stille fuldt opladet."
+            )
+        elif worth_90:
+            stxt = (
+                f"🔋 NMC-batteri: Stor prisforskel ({best_p:.2f} kr → {avg_after_price:.2f} kr) — "
+                f"et midlertidigt stræk til 90 % giver +{(extra_days * 0.5):.1f} ekstra dage (~{(stretch_savings * 0.5):.0f} kr sparet) og skåner stadig batteriet."
+            )
+        else:
+            stxt = (
+                f"🛡️ NMC-batteri: 100 % giver kun ca. {stretch_savings:.0f} kr ekstra besparelse (+{extra_days:.1f} dage) — "
+                f"bliv på {round(min(target_soc, 80))} % for at skåne batteriets levetid (gem 100 % til langtur)."
+            )
+        stretch_advice = {
+            "chemistry": chemistry,
+            "recommended": worth_90 or worth_100,
+            "suggested_soc": sug,
+            "extra_days": extra_days,
+            "extra_savings_dkk": stretch_savings,
+            "text": stxt,
+        }
+
     if must_charge_by_idx == 0:
         action = "charge_now"
         headline = f"⚡ Lad i dag! Batteriet ({round(soc_now)} %) falder under {round(min_soc)} % efter næste pendlertur."
@@ -692,6 +783,8 @@ def compute_commute_advice(
         "savings_dkk": savings_dkk,
         "safe_option": safe_option,
         "cheapest_option": cheapest_option,
+        "bridge_option": bridge_option,
+        "stretch_advice": stretch_advice,
         "action": action,
         "headline": headline,
         "days": days_out,

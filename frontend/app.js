@@ -753,6 +753,25 @@ function renderCommuteAdvisor() {
     </div>
   ` : "";
 
+  const bridgeOpt = adv.bridge_option || null;
+  const stretchAdv = adv.stretch_advice || null;
+  const smartTipsHtml = (bridgeOpt || stretchAdv) ? `
+    <div style="display:grid;gap:8px;margin-top:8px">
+      ${bridgeOpt ? `
+        <div style="padding:10px 12px;border-radius:12px;background:rgba(245,158,11,.13);border:1px solid rgba(251,191,36,.42);display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap;font-size:12px;color:#fde68a">
+          <span>${escapeHtml(bridgeOpt.text)}</span>
+          <button type="button" class="dep-chip active" onclick="updateVehicleField('${v.id}', {target_soc:${bridgeOpt.bridge_target_soc}})">🌉 Sæt mål til ${bridgeOpt.bridge_target_soc} %</button>
+        </div>
+      ` : ""}
+      ${stretchAdv ? `
+        <div style="padding:10px 12px;border-radius:12px;background:${stretchAdv.recommended ? "rgba(34,197,94,.12)" : "rgba(56,189,248,.1)"};border:1px solid ${stretchAdv.recommended ? "rgba(74,222,128,.35)" : "rgba(148,163,184,.25)"};display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap;font-size:12px;color:${stretchAdv.recommended ? "#bbf7d0" : "#cbd5e1"}">
+          <span>${escapeHtml(stretchAdv.text)}</span>
+          ${stretchAdv.recommended && Math.round(v.target_soc || 80) !== stretchAdv.suggested_soc ? `<button type="button" class="dep-chip active" onclick="updateVehicleField('${v.id}', {target_soc:${stretchAdv.suggested_soc}})">🔋 Sæt til ${stretchAdv.suggested_soc} %</button>` : ""}
+        </div>
+      ` : ""}
+    </div>
+  ` : "";
+
   const daysHtml = (adv.days || []).map((d) => {
     const isBest = cheapOpt && d.date === cheapOpt.date && d.best_price != null;
     const isSafe = safeOpt && d.date === safeOpt.date && d.best_price != null;
@@ -824,6 +843,7 @@ function renderCommuteAdvisor() {
       <span>${adv.headline}</span>
     </div>
     ${optionsHtml}
+    ${smartTipsHtml}
     <div class="commute-map-grid">
       <div id="commute-map" class="commute-map-box">
         ${hasCoords ? "" : `<div class="muted small" style="padding:16px">Klik <strong>Redigér → 🔍 Beregn rute</strong> for at tegne din køretur på kortet.</div>`}

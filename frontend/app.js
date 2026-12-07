@@ -460,26 +460,90 @@ function renderHeroCockpit() {
 
   const fmtW = (w) => Math.abs(w) >= 1000 ? `${(w / 1000).toFixed(1).replace(".", ",")} kW` : `${Math.round(w)} W`;
 
+  // High-craft illustrated SVG icons (3D-shaded, multi-tone)
+  const mkWallboxSvg = (col, active) => `
+    <svg viewBox="0 0 36 44" width="32" height="38" fill="none" aria-hidden="true">
+      <defs>
+        <linearGradient id="wb-body" x1="0" y1="0" x2="1" y2="1">
+          <stop offset="0%" stop-color="#334155"/><stop offset="50%" stop-color="#1e293b"/><stop offset="100%" stop-color="#0f172a"/>
+        </linearGradient>
+        <linearGradient id="wb-face" x1="0" y1="0" x2="0" y2="1">
+          <stop offset="0%" stop-color="#1e293b"/><stop offset="100%" stop-color="#090f1d"/>
+        </linearGradient>
+      </defs>
+      <rect x="4" y="2" width="28" height="40" rx="7" fill="url(#wb-body)" stroke="${active ? col : "rgba(148,163,184,.38)"}" stroke-width="1.4"/>
+      <rect x="7" y="5" width="22" height="34" rx="5" fill="url(#wb-face)"/>
+      <rect class="hc-wb-led ${active ? "pulse" : ""}" x="16.2" y="9" width="3.6" height="10" rx="1.8" fill="${col}"/>
+      ${active ? `<rect x="14.5" y="7.5" width="7" height="13" rx="3.5" fill="${col}" opacity="0.22"/>` : ""}
+      <circle cx="18" cy="28.5" r="5.2" fill="#0b1324" stroke="${active ? col : "rgba(148,163,184,.45)"}" stroke-width="1.3"/>
+      <circle cx="16.2" cy="27.3" r="0.9" fill="${col}"/><circle cx="19.8" cy="27.3" r="0.9" fill="${col}"/>
+      <circle cx="18" cy="30.2" r="0.9" fill="${col}"/>
+    </svg>`;
+
+  const mkGridTowerSvg = (active) => {
+    const c = active ? "#4ade80" : "#94a3b8";
+    const glow = active ? "#86efac" : "#64748b";
+    return `
+    <svg viewBox="0 0 38 42" width="32" height="36" fill="none" aria-hidden="true">
+      ${active ? `<circle cx="19" cy="18" r="15" fill="rgba(74,222,128,.12)"/>` : ""}
+      <path d="M19 3L13.5 38M19 3L24.5 38" stroke="${c}" stroke-width="1.9" stroke-linecap="round"/>
+      <path d="M7 12H31M5 20H33M11.5 29H26.5M8 38H30" stroke="${c}" stroke-width="1.7" stroke-linecap="round"/>
+      <path d="M15.5 12L23 20M22.5 12L15 20M14.5 20L24 29M23.5 20L14 29M13.5 29L24.5 38M24.5 29L13.5 38" stroke="${c}" stroke-width="1.15" opacity="0.78"/>
+      <circle cx="7" cy="14" r="1.5" fill="${glow}"/><circle cx="31" cy="14" r="1.5" fill="${glow}"/>
+      <circle cx="5" cy="22" r="1.5" fill="${glow}"/><circle cx="33" cy="22" r="1.5" fill="${glow}"/>
+    </svg>`;
+  };
+
+  const mkSolarSvg = (active) => `
+    <svg viewBox="0 0 40 38" width="34" height="32" fill="none" aria-hidden="true">
+      <defs>
+        <linearGradient id="sol-glass" x1="0" y1="0" x2="1" y2="1">
+          <stop offset="0%" stop-color="${active ? "#0284c7" : "#334155"}"/><stop offset="100%" stop-color="${active ? "#0c4a6e" : "#1e293b"}"/>
+        </linearGradient>
+      </defs>
+      <circle cx="30" cy="9" r="5" fill="${active ? "#facc15" : "#64748b"}" opacity="${active ? "0.95" : "0.5"}"/>
+      ${active ? `<circle cx="30" cy="9" r="8.5" fill="#facc15" opacity="0.22"/>` : ""}
+      <path d="M4 31L9.5 16.5H29.5L35 31H4Z" fill="url(#sol-glass)" stroke="${active ? "#fde047" : "#94a3b8"}" stroke-width="1.4" stroke-linejoin="round"/>
+      <path d="M14.5 16.5L11.5 31M19.5 16.5V31M24.5 16.5L27.5 31M6.8 23.8H32.2" stroke="${active ? "rgba(254,240,138,.55)" : "rgba(148,163,184,.4)"}" stroke-width="1.1"/>
+      <path d="M19.5 31V35.5M14.5 35.5H24.5" stroke="#94a3b8" stroke-width="1.6" stroke-linecap="round"/>
+    </svg>`;
+
+  const mkBatterySvg = (socVal, active) => {
+    const pct = Math.max(8, Math.min(100, socVal ?? 65));
+    const barH = (pct / 100) * 20;
+    const barY = 30 - barH;
+    const c = active ? "#38bdf8" : "#94a3b8";
+    return `
+    <svg viewBox="0 0 34 40" width="28" height="34" fill="none" aria-hidden="true">
+      <defs>
+        <linearGradient id="bat-ch" x1="0" y1="0" x2="1" y2="1">
+          <stop offset="0%" stop-color="#334155"/><stop offset="100%" stop-color="#0f172a"/>
+        </linearGradient>
+      </defs>
+      <rect x="11" y="2" width="12" height="3.2" rx="1.4" fill="${c}"/>
+      <rect x="5" y="5.5" width="24" height="31" rx="5" fill="url(#bat-ch)" stroke="${c}" stroke-width="1.4"/>
+      <rect x="9.5" y="10" width="15" height="20" rx="2.5" fill="rgba(15,23,42,.85)"/>
+      <rect x="9.5" y="${barY.toFixed(1)}" width="15" height="${barH.toFixed(1)}" rx="2.2" fill="${active ? "#38bdf8" : "rgba(56,189,248,.45)"}"/>
+      ${active ? `<rect x="9.5" y="${barY.toFixed(1)}" width="15" height="${barH.toFixed(1)}" rx="2.2" fill="#bae6fd" opacity="0.25"/>` : ""}
+    </svg>`;
+  };
+
   const hcSources = [];
-  if (hasSolar) {
-    hcSources.push({
-      key: "solar", label: "Solceller", sub: fmtW(pvW), active: solActive, col: "#facc15", glow: "#fef08a",
-      ico: `<svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="${solActive ? "#facc15" : "#94a3b8"}" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><circle cx="17.5" cy="6.5" r="2.5" fill="${solActive ? "rgba(250,204,21,.28)" : "none"}"/><path d="M17.5 1.8v1.2M22.2 6.5h-1.2M20.8 3.2l-.9.9M3 19l2.4-7.5h11.2L19 19H3zM7.2 11.5L5.8 19M11 11.5v7.5M14.8 11.5L16.2 19M4.2 15.2h13.6M11 19v2.5M8.2 21.5h5.6"/></svg>`,
-    });
-  }
-  hcSources.push({
-    key: "grid", label: "Elnet", sub: fmtW(gridW), active: gridActive, col: "#4ade80", glow: "#86efac",
-    ico: `<svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="${gridActive ? "#4ade80" : "#94a3b8"}" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M12 2L9 22M12 2l3 20M6 7h12M4.5 12h15M8 17h8M9.5 7L14.5 12M14.5 7L9.5 12M8.5 12L15.5 17M15.5 12L8.5 17M5 22h14"/></svg>`,
-  });
-  if (hasBattery) {
-    hcSources.push({
-      key: "battery", label: "Batteri", sub: [battSoc != null ? `${battSoc}%` : "", fmtW(battW)].filter(Boolean).join(" · "), active: battActive, col: "#38bdf8", glow: "#bae6fd",
-      ico: `<svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="${battActive ? "#38bdf8" : "#94a3b8"}" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><rect x="6" y="4" width="12" height="17" rx="2.5"/><path d="M9.5 2.5h5"/><rect x="8.5" y="${Math.max(6.5, 18.5 - ((battSoc ?? 65) / 100) * 12)}" width="7" height="${Math.max(1.5, ((battSoc ?? 65) / 100) * 12)}" rx="1" fill="${battActive ? "rgba(56,189,248,.55)" : "rgba(148,163,184,.3)"}" stroke="none"/></svg>`,
-    });
-  }
-  const srcYs = hcSources.length === 1 ? [54] : (hcSources.length === 2 ? [28, 80] : [18, 54, 90]);
-  const wbIco = `<svg viewBox="0 0 24 24" width="22" height="22" fill="none"><rect x="6" y="2.5" width="12" height="19" rx="3.2" fill="rgba(15,23,42,.9)" stroke="${cableCol}" stroke-width="1.6"/><rect class="hc-wb-led ${charging ? "pulse" : ""}" x="10.8" y="6.2" width="2.4" height="6.2" rx="1.2" fill="${cableCol}"/><circle cx="12" cy="16.2" r="2.1" stroke="${cableCol}" stroke-width="1.3"/><path d="M12 14.9v2.6" stroke="${cableCol}" stroke-width="1.1" stroke-linecap="round"/></svg>`;
+  if (hasSolar) hcSources.push({ key: "solar", label: "Solceller", sub: fmtW(pvW), active: solActive, col: "#facc15", glow: "#fef08a", ico: mkSolarSvg(solActive) });
+  hcSources.push({ key: "grid", label: "Elnet", sub: fmtW(gridW), active: gridActive, col: "#4ade80", glow: "#86efac", ico: mkGridTowerSvg(gridActive) });
+  if (hasBattery) hcSources.push({ key: "battery", label: "Batteri", sub: [battSoc != null ? `${battSoc}%` : "", fmtW(battW)].filter(Boolean).join(" · "), active: battActive, col: "#38bdf8", glow: "#bae6fd", ico: mkBatterySvg(battSoc, battActive) });
+
+  const wbIco = mkWallboxSvg(cableCol, charging);
   const wbSub = charging ? `${fmtW(chPowerW)}${ch?.current_a >= 1 ? ` · ${Math.round(ch.current_a)} A` : ""}` : (plugged ? "Tilsluttet" : "Klar");
+  const carCablePath = "M524.0 252.0 L519.0 258.0 L513.2 264.0 L507.9 270.0 L503.6 276.0 L500.4 282.0 L498.0 288.0 L496.0 294.0 L494.1 300.0 L492.4 306.0 L490.5 312.0 L488.8 318.0 L487.4 324.0 L486.0 330.0 L484.5 336.0 L483.0 342.0 L481.6 348.0 L480.5 354.0 L479.5 360.0 L478.2 366.0 L476.8 372.0 L475.5 378.0 L474.2 384.0 L472.8 390.0 L471.5 396.0 L470.2 402.0 L468.8 408.0 L467.2 414.0 L465.8 420.0 L464.2 426.0 L462.4 432.0 L460.1 438.0 L457.6 444.0 L453.8 450.5 L448.1 457.4 L442.0 463.1 L436.0 467.2 L430.0 470.5 L424.0 473.4 L418.0 476.0 L412.0 478.2 L406.0 480.1 L400.0 482.0 L394.0 483.8 L388.0 485.1 L382.0 486.4 L376.0 487.6 L370.0 488.9 L364.0 490.0";
+  // Stage coordinates (viewBox 440 x 116): car image (310px wide, centered in 440px -> left=65px)
+  // Cable tip in car image is at 364/889 = 40.94% -> x = 65 + 310*0.4094 = 192
+  const dropX = 192;
+  const wbX = 128;
+  const wbY = 64;
+  const srcX = 352;
+  const srcYs = hcSources.length === 1 ? [64] : (hcSources.length === 2 ? [30, 92] : [22, 60, 98]);
+  const carToWbPath = `M ${wbX},${wbY - 26} C ${wbX},22 ${dropX},26 ${dropX},0`;
 
   heroEl.className = `card hero-cockpit ${statusCls}`;
   heroEl.innerHTML = `
@@ -515,55 +579,76 @@ function renderHeroCockpit() {
       </div>
 
       <div class="hc-car-stage">
-        <img src="${carImg}" onerror="this.src='${baseImg}'" alt="${v.name}" class="hc-car-img ${charging ? "is-charging" : ""}" />
-        <div class="hc-flow-cable">
-          <svg viewBox="0 0 110 108" class="hc-cable-svg hc-cable-car" aria-hidden="true">
-            <defs>
-              <filter id="hc-glow" x="-40%" y="-40%" width="180%" height="180%">
-                <feGaussianBlur stdDeviation="2.4" result="b" />
-                <feMerge><feMergeNode in="b" /><feMergeNode in="SourceGraphic" /></feMerge>
-              </filter>
-            </defs>
-            <path d="M 4,54 C 38,54 68,54 106,54" fill="none" stroke="rgba(15,23,42,0.78)" stroke-width="7" stroke-linecap="round" />
-            <path id="hc-path-car" d="M 4,54 C 38,54 68,54 106,54" fill="none" stroke="${cableCol}" stroke-width="${charging ? "3.4" : "2.4"}" stroke-linecap="round" stroke-dasharray="${charging ? "none" : "6 6"}" ${charging ? 'filter="url(#hc-glow)"' : ""} />
-            ${charging ? `
-              <circle r="4.4" fill="#ffffff" filter="url(#hc-glow)">
-                <animateMotion dur="${flowDur}" repeatCount="indefinite" keyPoints="1;0" keyTimes="0;1" calcMode="linear"><mpath href="#hc-path-car" /></animateMotion>
-              </circle>
-              <circle r="3.2" fill="${cableCol}">
-                <animateMotion dur="${flowDur}" begin="${(parseFloat(flowDur) / 2).toFixed(2)}s" repeatCount="indefinite" keyPoints="1;0" keyTimes="0;1" calcMode="linear"><mpath href="#hc-path-car" /></animateMotion>
-              </circle>
-            ` : ""}
-          </svg>
-          <div class="hc-src-node wallbox ${charging ? (solActive && !gridActive ? "solar active" : "active") : ""}">
-            <span class="hc-src-ico">${wbIco}</span>
-            <div><strong>Ladeboks</strong><small>${wbSub}</small></div>
-          </div>
-          <svg viewBox="0 0 100 108" class="hc-cable-svg hc-cable-src" aria-hidden="true">
-            ${hcSources.map((s, idx) => {
-              const sy = srcYs[idx];
-              const d = `M 96,${sy} C 56,${sy} 44,54 4,54`;
-              const pid = `hc-path-${s.key}`;
-              return `
-                <path d="${d}" fill="none" stroke="rgba(15,23,42,0.72)" stroke-width="6.5" stroke-linecap="round" />
-                <path id="${pid}" d="${d}" fill="none" stroke="${s.active ? s.col : "rgba(148,163,184,0.3)"}" stroke-width="${s.active ? "3" : "2.2"}" stroke-linecap="round" stroke-dasharray="${s.active ? "none" : "5 5"}" ${s.active ? 'filter="url(#hc-glow)"' : ""} />
-                ${s.active ? `
-                  <circle r="4" fill="${s.glow}" filter="url(#hc-glow)">
-                    <animateMotion dur="${flowDur}" repeatCount="indefinite" keyPoints="0;1" keyTimes="0;1" calcMode="linear"><mpath href="#${pid}" /></animateMotion>
-                  </circle>
-                ` : ""}
-              `;
-            }).join("")}
-          </svg>
-          <div class="hc-source-nodes">
-            ${hcSources.map((s) => `
-              <div class="hc-src-node ${s.key} ${s.active ? "active" : ""}">
+        <div class="hc-car-wrap">
+          <img src="${carImg}" onerror="this.src='${baseImg}'" alt="${v.name}" class="hc-car-img ${charging ? "is-charging" : ""}" />
+          ${(charging || plugged) && carImg.endsWith("_charging.webp") ? `
+            <svg class="hc-car-cable-overlay" viewBox="0 0 889 504" aria-hidden="true">
+              <defs>
+                <filter id="hc-car-glow" x="-30%" y="-30%" width="160%" height="160%">
+                  <feGaussianBlur stdDeviation="4" result="b"/><feMerge><feMergeNode in="b"/><feMergeNode in="SourceGraphic"/></feMerge>
+                </filter>
+              </defs>
+              <path id="hc-car-cpath" d="${carCablePath}" fill="none" stroke="${cableCol}" stroke-width="${charging ? "7" : "4.5"}" stroke-linecap="round" opacity="${charging ? "0.9" : "0.45"}" ${charging ? 'filter="url(#hc-car-glow)"' : ""}/>
+              ${charging ? `
+                <circle r="11" fill="#ffffff" filter="url(#hc-car-glow)">
+                  <animateMotion dur="${flowDur}" repeatCount="indefinite" keyPoints="1;0" keyTimes="0;1" calcMode="linear"><mpath href="#hc-car-cpath"/></animateMotion>
+                </circle>
+                <circle r="8" fill="${cableCol}">
+                  <animateMotion dur="${flowDur}" begin="${(parseFloat(flowDur) / 2).toFixed(2)}s" repeatCount="indefinite" keyPoints="1;0" keyTimes="0;1" calcMode="linear"><mpath href="#hc-car-cpath"/></animateMotion>
+                </circle>
+              ` : ""}
+            </svg>
+          ` : ""}
+        </div>
+        ${(charging || plugged) ? `
+          <div class="hc-flow-stage">
+            <svg viewBox="0 0 440 116" class="hc-flow-svg" preserveAspectRatio="none" aria-hidden="true">
+              <defs>
+                <filter id="hc-glow" x="-40%" y="-40%" width="180%" height="180%">
+                  <feGaussianBlur stdDeviation="2.8" result="b" />
+                  <feMerge><feMergeNode in="b" /><feMergeNode in="SourceGraphic" /></feMerge>
+                </filter>
+              </defs>
+              <path d="${carToWbPath}" fill="none" stroke="rgba(9,15,29,0.85)" stroke-width="8" stroke-linecap="round" />
+              <path id="hc-path-car" d="${carToWbPath}" fill="none" stroke="${cableCol}" stroke-width="${charging ? "3.6" : "2.4"}" stroke-linecap="round" stroke-dasharray="${charging ? "none" : "5 6"}" ${charging ? 'filter="url(#hc-glow)"' : ""} />
+              ${charging ? `
+                <circle r="4.5" fill="#ffffff" filter="url(#hc-glow)">
+                  <animateMotion dur="${flowDur}" repeatCount="indefinite" keyPoints="0;1" keyTimes="0;1" calcMode="linear"><mpath href="#hc-path-car" /></animateMotion>
+                </circle>
+                <circle r="3.2" fill="${cableCol}">
+                  <animateMotion dur="${flowDur}" begin="${(parseFloat(flowDur) / 2).toFixed(2)}s" repeatCount="indefinite" keyPoints="0;1" keyTimes="0;1" calcMode="linear"><mpath href="#hc-path-car" /></animateMotion>
+                </circle>
+              ` : ""}
+              ${hcSources.map((s, idx) => {
+                const sy = srcYs[idx];
+                const d = `M ${srcX - 58},${sy} C ${srcX - 105},${sy} ${wbX + 102},${wbY} ${wbX + 64},${wbY}`;
+                const pid = `hc-path-${s.key}`;
+                return `
+                  <path d="${d}" fill="none" stroke="rgba(9,15,29,0.82)" stroke-width="7.5" stroke-linecap="round" />
+                  <path id="${pid}" d="${d}" fill="none" stroke="${s.active ? s.col : "rgba(148,163,184,0.34)"}" stroke-width="${s.active ? "3.2" : "2.2"}" stroke-linecap="round" stroke-dasharray="${s.active ? "none" : "5 6"}" ${s.active ? 'filter="url(#hc-glow)"' : ""} />
+                  ${s.active ? `
+                    <circle r="4.4" fill="${s.glow}" filter="url(#hc-glow)">
+                      <animateMotion dur="${flowDur}" repeatCount="indefinite" keyPoints="0;1" keyTimes="0;1" calcMode="linear"><mpath href="#${pid}" /></animateMotion>
+                    </circle>
+                    <circle r="2.8" fill="#ffffff" opacity="0.9">
+                      <animateMotion dur="${flowDur}" begin="${(parseFloat(flowDur) / 2).toFixed(2)}s" repeatCount="indefinite" keyPoints="0;1" keyTimes="0;1" calcMode="linear"><mpath href="#${pid}" /></animateMotion>
+                    </circle>
+                  ` : ""}
+                `;
+              }).join("")}
+            </svg>
+            <div class="hc-src-node wallbox ${charging ? (solActive && !gridActive ? "solar active" : "active") : ""}" style="left:${(wbX / 4.4).toFixed(1)}%;top:${wbY}px">
+              <span class="hc-src-ico">${wbIco}</span>
+              <div class="hc-node-txt"><strong>Ladeboks</strong><small>${wbSub}</small></div>
+            </div>
+            ${hcSources.map((s, idx) => `
+              <div class="hc-src-node ${s.key} ${s.active ? "active" : ""}" style="left:${(srcX / 4.4).toFixed(1)}%;top:${srcYs[idx]}px">
                 <span class="hc-src-ico">${s.ico}</span>
-                <div><strong>${s.label}</strong><small>${s.sub}</small></div>
+                <div class="hc-node-txt"><strong>${s.label}</strong><small>${s.sub}</small></div>
               </div>
             `).join("")}
           </div>
-        </div>
+        ` : ""}
       </div>
 
       <div class="hc-facts">

@@ -1030,12 +1030,12 @@ body {
 .hc-epill.solar { border-color: rgba(250, 204, 21, 0.45); color: #fef08a; }
 .hc-grid {
   display: grid;
-  grid-template-columns: 145px minmax(260px, 1.4fr) minmax(190px, 0.85fr);
+  grid-template-columns: 145px minmax(300px, 1.55fr) minmax(195px, 0.85fr);
   align-items: center;
-  gap: 18px;
+  gap: 20px;
   margin-top: 14px;
 }
-@media (max-width: 860px) {
+@media (max-width: 920px) {
   .hc-grid { grid-template-columns: 1fr; text-align: center; }
   .hc-ring-col { margin: 0 auto; }
 }
@@ -1058,88 +1058,111 @@ body {
 .hc-target { font-size: 10.5px; color: #7dd3fc; margin-top: 2px; font-weight: 600; }
 .hc-car-stage {
   display: flex;
+  flex-direction: column;
   align-items: center;
   justify-content: center;
-  gap: 0;
+  min-width: 0;
   position: relative;
 }
+.hc-car-wrap {
+  position: relative;
+  width: min(310px, 100%);
+  aspect-ratio: 889 / 504;
+  margin: 0 auto;
+}
 .hc-car-img {
-  max-width: 290px;
-  width: 62%;
-  height: auto;
-  filter: drop-shadow(0 16px 24px rgba(0, 0, 0, 0.65));
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
+  display: block;
+  filter: drop-shadow(0 18px 26px rgba(0, 0, 0, 0.68));
   transition: transform 0.35s ease;
 }
 .hc-car-img.is-charging {
-  filter: drop-shadow(0 16px 28px rgba(34, 197, 94, 0.32));
+  filter: drop-shadow(0 18px 30px rgba(34, 197, 94, 0.36));
 }
-.hc-flow-cable {
-  display: flex;
-  align-items: center;
-  flex: 1;
-  min-width: 220px;
+.hc-car-cable-overlay {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  pointer-events: none;
 }
-.hc-cable-svg {
-  width: 72px;
-  height: 108px;
-  flex-shrink: 0;
+.hc-flow-stage {
+  position: relative;
+  width: min(440px, 100%);
+  height: 116px;
+  margin-top: -6px;
+}
+.hc-flow-svg {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
   overflow: visible;
 }
-.hc-cable-car {
-  margin-left: -12px;
-}
-.hc-cable-src {
-  width: 68px;
-}
-.hc-source-nodes {
-  display: flex;
-  flex-direction: column;
-  gap: 7px;
-}
 .hc-src-node {
+  position: absolute;
+  transform: translate(-50%, -50%);
   display: flex;
   align-items: center;
-  gap: 7px;
-  padding: 6px 10px;
-  border-radius: 12px;
-  background: rgba(15, 23, 42, 0.78);
-  border: 1px solid rgba(148, 163, 184, 0.22);
-  font-size: 11.5px;
+  gap: 9px;
+  padding: 7px 13px;
+  border-radius: 14px;
+  background: linear-gradient(145deg, rgba(17, 26, 46, 0.92), rgba(9, 15, 29, 0.92));
+  border: 1px solid rgba(148, 163, 184, 0.24);
+  box-shadow: 0 10px 26px rgba(0, 0, 0, 0.44);
+  backdrop-filter: blur(10px);
+  font-size: 12px;
   text-align: left;
   white-space: nowrap;
 }
 .hc-src-ico {
   display: grid;
   place-items: center;
-  width: 22px;
-  height: 22px;
   flex-shrink: 0;
 }
+.hc-node-txt {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  line-height: 1.15;
+}
+.hc-node-txt strong {
+  display: block;
+  color: #f8fafc;
+  font-size: 12px;
+  font-weight: 700;
+}
+.hc-node-txt small {
+  display: block;
+  color: #94a3b8;
+  font-size: 10.5px;
+  font-weight: 500;
+}
 .hc-src-node.wallbox {
-  border-color: rgba(56, 189, 248, 0.42);
+  border-color: rgba(56, 189, 248, 0.45);
 }
 .hc-src-node.active {
-  border-color: rgba(74, 222, 128, 0.75);
-  background: rgba(34, 197, 94, 0.16);
-  box-shadow: 0 0 16px rgba(34, 197, 94, 0.26);
+  border-color: rgba(74, 222, 128, 0.78);
+  background: linear-gradient(145deg, rgba(16, 46, 35, 0.92), rgba(9, 25, 22, 0.92));
+  box-shadow: 0 0 22px rgba(74, 222, 128, 0.26), 0 10px 24px rgba(0, 0, 0, 0.45);
 }
+.hc-src-node.active .hc-node-txt small { color: #bbf7d0; }
 .hc-src-node.solar.active {
-  border-color: rgba(250, 204, 21, 0.78);
-  background: rgba(250, 204, 21, 0.16);
-  box-shadow: 0 0 16px rgba(250, 204, 21, 0.26);
+  border-color: rgba(250, 204, 21, 0.82);
+  background: linear-gradient(145deg, rgba(50, 40, 12, 0.92), rgba(26, 20, 8, 0.92));
+  box-shadow: 0 0 22px rgba(250, 204, 21, 0.28), 0 10px 24px rgba(0, 0, 0, 0.45);
 }
+.hc-src-node.solar.active .hc-node-txt small { color: #fef08a; }
 .hc-src-node.battery.active {
-  border-color: rgba(56, 189, 248, 0.78);
-  background: rgba(56, 189, 248, 0.16);
-  box-shadow: 0 0 16px rgba(56, 189, 248, 0.26);
+  border-color: rgba(56, 189, 248, 0.82);
+  background: linear-gradient(145deg, rgba(12, 42, 62, 0.92), rgba(8, 24, 38, 0.92));
+  box-shadow: 0 0 22px rgba(56, 189, 248, 0.28), 0 10px 24px rgba(0, 0, 0, 0.45);
 }
-@keyframes hcLedPulse { 0%, 100% { opacity: 1; } 50% { opacity: 0.42; } }
+.hc-src-node.battery.active .hc-node-txt small { color: #bae6fd; }
+@keyframes hcLedPulse { 0%, 100% { opacity: 1; } 50% { opacity: 0.4; } }
 .hc-wb-led.pulse { animation: hcLedPulse 1.5s ease-in-out infinite; }
-  background: rgba(250, 204, 21, 0.14);
-}
-.hc-src-node strong { display: block; color: #f8fafc; font-size: 11.5px; }
-.hc-src-node small { color: #94a3b8; font-size: 10.5px; }
-.hc-src-ico { font-size: 16px; }
 .hc-facts {
   display: flex;
   flex-direction: column;

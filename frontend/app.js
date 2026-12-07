@@ -822,19 +822,32 @@ function renderCommuteAdvisor() {
 
   if (stripEl) {
     const stratNow = v.plan_strategy || "daily";
+    const todayKey = new Date().toISOString().slice(0, 10);
+    const dismissed = localStorage.getItem("evl_skip_prompt_dismissed") === todayKey;
+    const showAskSkip = adv.action === "wait" && stratNow === "daily" && !dismissed && cheapOpt?.day_name;
+    const askSkipHtml = showAskSkip ? `
+      <div style="padding:10px 12px;border-radius:11px;background:rgba(15,23,42,.65);border:1px solid rgba(56,189,248,.45);display:grid;gap:7px">
+        <div style="font-size:12.5px;color:#f8fafc"><strong>💬 Vil du springe i nat over og vente til ${escapeHtml(cheapOpt.day_name.toLowerCase())} kl. ${escapeHtml(cheapOpt.hour || "")}?</strong></div>
+        <div class="muted small">Standardplanen gør bilen klar i morgen kl. <strong>${escapeHtml(v.ready_by || "06:15")}</strong> i de billigste timer. Venter du til ${escapeHtml(cheapOpt.day_name.toLowerCase())} (${cheapOpt.price != null ? cheapOpt.price.toFixed(2).replace(".", ",") : "?"} kr/kWh), sparer du ca. <strong>${Math.round(cheapOpt.savings_vs_today_dkk || adv.savings_dkk || 0)} kr</strong>.</div>
+        <div style="display:flex;gap:7px;flex-wrap:wrap">
+          <button type="button" class="dep-chip active" onclick="updateVehicleField('${v.id}', {plan_strategy:'week_cheapest'})">✅ Ja, vent til ${escapeHtml(cheapOpt.day_name.toLowerCase())}</button>
+          <button type="button" class="dep-chip" onclick="localStorage.setItem('evl_skip_prompt_dismissed','${todayKey}'); renderCommuteAdvisor();">⚡ Nej, gør klar til i morgen kl. ${escapeHtml(v.ready_by || "06:15")}</button>
+        </div>
+      </div>
+    ` : "";
     const assistantActions = [
       bridgeOpt ? `<button type="button" class="dep-chip active" onclick="updateVehicleField('${v.id}', {target_soc:${bridgeOpt.bridge_target_soc}})">🌉 Sæt bro-mål (${bridgeOpt.bridge_target_soc} %)</button>` : "",
       (stretchAdv && stretchAdv.recommended && Math.round(v.target_soc || 80) !== stretchAdv.suggested_soc) ? `<button type="button" class="dep-chip active" onclick="updateVehicleField('${v.id}', {target_soc:${stretchAdv.suggested_soc}})">🔋 Sæt mål til ${stretchAdv.suggested_soc} %</button>` : "",
-      (adv.action === "wait" && stratNow === "daily") ? `<button type="button" class="dep-chip" onclick="updateVehicleField('${v.id}', {plan_strategy:'week_safe'})">🛡️ Aktivér Uge-Tryg</button>` : "",
-      (adv.action === "wait" && stratNow === "daily") ? `<button type="button" class="dep-chip" onclick="updateVehicleField('${v.id}', {plan_strategy:'week_cheapest'})">⭐ Aktivér Uge-Billigst</button>` : "",
+      stratNow !== "daily" ? `<button type="button" class="dep-chip active" onclick="updateVehicleField('${v.id}', {plan_strategy:'daily'})">⚡ Skift tilbage til i morgen kl. ${escapeHtml(v.ready_by || "06:15")}</button>` : "",
     ].filter(Boolean).join("");
     const assistantHtml = `
       <div style="margin-bottom:10px;padding:12px 14px;border-radius:14px;background:linear-gradient(135deg,rgba(14,165,233,.14),rgba(34,197,94,.10));border:1px solid rgba(56,189,248,.34);display:grid;gap:7px">
         <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap">
           <strong style="font-size:13px;color:#f8fafc">🧭 Din Lade-assistent</strong>
-          <span class="muted small">Kan vente op til <strong style="color:#e0f2fe">${adv.can_wait_days} dage</strong> · ${adv.round_trip_km} km/dag</span>
+          <span class="muted small">${stratNow === "daily" ? `Standard: klar i morgen kl. ${escapeHtml(v.ready_by || "06:15")}` : `Aktiv strategi: ${stratNow === "week_cheapest" ? "⭐ Uge-Billigst" : "🛡️ Uge-Tryg"}`} · Kan vente ${adv.can_wait_days} dage</span>
         </div>
         <div style="font-size:13px;color:#e2e8f0;line-height:1.45">${escapeHtml(adv.headline)}</div>
+        ${askSkipHtml}
         ${bridgeOpt ? `<div style="font-size:12px;color:#fde68a;line-height:1.4">${escapeHtml(bridgeOpt.text)}</div>` : ""}
         ${stretchAdv ? `<div style="font-size:12px;color:${stretchAdv.recommended ? "#bbf7d0" : "#cbd5e1"};line-height:1.4">${escapeHtml(stretchAdv.text)}</div>` : ""}
         ${assistantActions ? `<div style="display:flex;gap:6px;flex-wrap:wrap;margin-top:2px">${assistantActions}</div>` : ""}

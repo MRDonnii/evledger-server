@@ -984,7 +984,7 @@ async def system_update_check(_: dict = Depends(current_user)) -> dict[str, Any]
         return {
             "ok": True,
             "repo": GITHUB_REPO,
-            "current_version": __version__,
+            "current_version": app.version,
             "installed_commit": installed or "ukendt",
             "latest_commit": latest,
             "latest_date": commits[0]["date"] if commits else "",
@@ -995,7 +995,7 @@ async def system_update_check(_: dict = Depends(current_user)) -> dict[str, Any]
         return {
             "ok": False,
             "repo": GITHUB_REPO,
-            "current_version": __version__,
+            "current_version": app.version,
             "installed_commit": installed or "ukendt",
             "update_available": False,
             "commits": [],

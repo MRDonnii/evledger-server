@@ -17,6 +17,16 @@ let ws = null;
 
 const BASE_PATH = location.pathname.replace(/\/+$/, "");
 
+// Ensure all collapsible sections start closed on every page load
+function closeAllFolds() {
+  document.querySelectorAll("details.evl-fold").forEach((d) => {
+    d.open = false;
+    d.removeAttribute("open");
+  });
+}
+closeAllFolds();
+window.addEventListener("pageshow", closeAllFolds);
+
 function escapeHtml(str) {
   return String(str ?? "")
     .replace(/&/g, "&amp;")

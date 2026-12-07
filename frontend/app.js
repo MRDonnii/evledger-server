@@ -664,7 +664,7 @@ function renderHeroCockpit() {
         },
         {
           id: "limit", cmd: "set_charge_limit", params: { percent: nextLim }, active: carLim != null && carLim >= 95, tone: "green",
-          label: `Grænse ${carLim != null ? `${carLim}%` : "–"}`, confirm: `Sæt til ${nextLim}%?`,
+          label: `${carLim != null ? `${carLim}%` : "–"}`, confirm: `Sæt til ${nextLim}%?`,
           ico: `<svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="7" width="16" height="10" rx="2.5"/><path d="M21 10.5v3"/><rect x="5.5" y="9.5" width="${carLim != null && carLim >= 95 ? "11" : "8"}" height="5" rx="1" fill="currentColor" stroke="none"/></svg>`,
         },
       ];

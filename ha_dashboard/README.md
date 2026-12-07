@@ -13,10 +13,10 @@ Denne mappe indeholder alt, hvad du skal bruge for at koble **EV Ledger Server**
    - Opretter automatisk sensorer, ladetilstande, GPS `device_tracker`, Tesla Fleet-styring (`lock`, `climate`, `switch`, `number`, `button`) og **native HA-opdateringer** for både Docker og HA-integrationen.
 3. **Home Assistant Dashboard & Kort** (`ha_dashboard/`):
    - Kopiér `ha_dashboard/evledger-commute-card/` til `/config/www/evledger-commute-card/`.
-   - Tilføj ressourcen i Home Assistant (*Indstillinger → Dashboards → ⋮ → Ressourcer*):
-     - **URL:** `/local/evledger-commute-card/evledger-commute-card.js`
-     - **Type:** `JavaScript-modul`
-   - Kopiér indholdet af [`dashboard-example.yaml`](./dashboard-example.yaml) ind i et nyt dashboard i Home Assistant (rå konfigurationseditor), og erstat `my_ev` / `my_charger` med dine egne entitetnavne.
-
-## Valgfri Tesla Premium-visning
-Hvis du bruger pakken `ha-smart-home-cards` (`custom:th-tesla-premium-card`), understøtter den også direkte alle `evledger_server`-entiteter (inkl. `evledger-commute-card`, live strømflow Bil ← Ladeboks ← Elnet/Solceller/Batteri og bilstyring).
+   - Kopiér `ha_dashboard/ha-smart-home-cards/` til `/config/www/ha-smart-home-cards/` (indeholder `custom:th-tesla-premium-card` med bilvisning, strømflow og styring).
+   - Tilføj begge ressourcer i Home Assistant (*Indstillinger → Dashboards → ⋮ → Ressourcer*):
+     - `/local/evledger-commute-card/evledger-commute-card.js` (`JavaScript-modul`)
+     - `/local/ha-smart-home-cards/ha-smart-home-cards.js` (`JavaScript-modul`)
+   - Vælg én af de 2 færdige dashboard-skabeloner i rå konfigurationseditor (erstat `my_ev` / `my_charger` med dine egne entitetnavne):
+     - [`tesla-premium-dashboard.yaml`](./tesla-premium-dashboard.yaml) — **Komplet Tesla Premium-side** (`custom:th-tesla-premium-card`, samme opsætning som min Tesla-side i HA)
+     - [`dashboard-example.yaml`](./dashboard-example.yaml) — Standard EV Ledger-dashboard med pendlerkort, bilstyring, GPS-kort og 1-klik opdateringer.

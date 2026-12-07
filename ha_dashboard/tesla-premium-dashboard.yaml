@@ -1,0 +1,116 @@
+# Komplet Tesla Premium Dashboard (samme opsætning som på Tesla-siden i HA)
+# Udskift `my_ev` med dit eget bil-slug, `my_charger` med din lader, og `my_solar` (hvis du har solceller).
+# Kræver:
+#   1. EV Ledger Server (Docker, port 8780) + HA-integration (ha_custom_component/evledger_server)
+#   2. JavaScript-modul: /local/ha-smart-home-cards/ha-smart-home-cards.js
+#   3. JavaScript-modul: /local/evledger-commute-card/evledger-commute-card.js
+
+title: Tesla & EV Ledger
+views:
+- title: Tesla
+  path: tesla
+  icon: mdi:ev-plug-ccs1
+  cards:
+  - type: custom:th-tesla-premium-card
+    name: Min Elbil
+    vehicle:
+      model: auto
+      image: /local/tesla/dashboard/model-3-rwd-charcoal.webp
+      photos:
+        charging: /local/tesla/modelgray/lader.webp
+        parked: /local/tesla/modelgray/parked.webp
+        top: /local/tesla/modelgray/top.webp
+        top_wheels:
+          fl:
+          - 12.8
+          - 18.9
+          fr:
+          - 87.1
+          - 18.9
+          rl:
+          - 12.5
+          - 79.2
+          rr:
+          - 87.4
+          - 79.1
+        cable:
+          path: M524.0 252.0 L519.0 258.0 L513.2 264.0 L507.9 270.0 L503.6 276.0 L500.4 282.0 L498.0 288.0 L496.0 294.0 L494.1 300.0 L492.4 306.0 L490.5 312.0 L488.8 318.0 L487.4 324.0 L486.0 330.0 L484.5 336.0 L483.0 342.0 L481.6 348.0 L480.5 354.0 L479.5 360.0 L478.2 366.0 L476.8 372.0 L475.5 378.0 L474.2 384.0 L472.8 390.0 L471.5 396.0 L470.2 402.0 L468.8 408.0 L467.2 414.0 L465.8 420.0 L464.2 426.0 L462.4 432.0 L460.1 438.0 L457.6 444.0 L453.8 450.5 L448.1 457.4 L442.0 463.1 L436.0 467.2 L430.0 470.5 L424.0 473.4 L418.0 476.0 L412.0 478.2 L406.0 480.1 L400.0 482.0 L394.0 483.8 L388.0 485.1 L382.0 486.4 L376.0 487.6 L370.0 488.9 L364.0 490.0
+          width: 889
+          height: 504
+    location_entity: device_tracker.my_ev_location_2
+    entities:
+      battery: sensor.my_ev_battery_level_2
+      range: sensor.my_ev_range_2
+      odometer: sensor.my_ev_evl_odometer
+      temperature_inside: sensor.my_ev_evl_inside_temperature
+      temperature_outside: sensor.my_ev_evl_outside_temperature
+      online: binary_sensor.my_ev_evl_online
+      charger: binary_sensor.my_ev_plugged_in
+      charging: binary_sensor.my_ev_charging_2
+      charging_rate: sensor.my_ev_evl_charge_rate
+      tpms_front_left: sensor.my_ev_evl_tpms_front_left
+      tpms_front_right: sensor.my_ev_evl_tpms_front_right
+      tpms_rear_left: sensor.my_ev_evl_tpms_rear_left
+      tpms_rear_right: sensor.my_ev_evl_tpms_rear_right
+      daily_energy: sensor.my_ev_distance_today
+      charger_power: sensor.my_ev_home_charging_power
+      charger_mode: sensor.my_charger_charger_mode
+      efficiency_score: sensor.my_ev_battery_efficiency_score
+      trips: sensor.my_ev_trips
+      last_trip: sensor.my_ev_last_trip
+      total_distance: sensor.my_ev_total_distance
+      cost_per_km: sensor.my_ev_cost_per_km
+      monthly_performance: sensor.my_ev_monthly_performance
+      charges: sensor.my_ev_charges
+      last_charge: sensor.my_ev_last_charge
+      charges_needing_price: sensor.my_ev_charges_needing_price
+      last_update: sensor.my_ev_evl_last_update
+    controls: {}
+    tpms:
+      unit: bar
+    chart:
+      energy_entity: sensor.my_charger_energy_meter
+    map:
+      theme_mode: dark
+      style: satellite
+      driving_entity: sensor.my_ev_evl_shift_state
+    smart_charge: select.my_ev_charge_mode
+    charger_label: Zaptec
+    car_controls:
+      lock:
+      - lock.tesla_557806_doors
+      - lock.my_ev_doors_2
+      climate:
+      - climate.tesla_557806_climate
+      - climate.my_ev_climate_2
+      charge_port:
+      - cover.tesla_557806_charge_port_door
+      - button.my_ev_open_charge_port
+      sentry:
+      - switch.tesla_557806_sentry_mode
+      - switch.my_ev_sentry_mode_3
+      flash:
+      - button.tesla_557806_flash_lights
+      - button.my_ev_flash_lights_3
+      charge_limit:
+      - number.tesla_557806_charge_limit
+      - number.my_ev_car_charge_limit
+      charge_current:
+      - number.tesla_557806_charging_amps
+      - number.my_charger_charging_current
+    ready_schedule:
+      weekly: input_boolean.my_ev_klar_kl_aktiv
+      time: input_datetime.my_ev_klar_kl_tid
+      days: input_text.my_ev_klar_kl_dage
+      once: input_text.my_ev_klar_kl_engang
+      temperature: input_number.my_ev_klar_kl_temperatur
+      lead: input_number.my_ev_klar_kl_forvarmning
+      stop_after: input_number.my_ev_klar_kl_stop_efter
+      min_battery: input_number.my_ev_klar_kl_min_batteri
+      allow_away: input_boolean.my_ev_klar_kl_ude
+      last_goal: input_text.my_ev_klar_kl_sidste_maal
+      stop_at: input_text.my_ev_klar_kl_stop_ved
+      status: input_text.my_ev_klar_kl_status
+      route: input_text.my_ev_klar_kl_rute
+      schedules: input_text.my_ev_klar_kl_skema
+      hold_battery: input_boolean.my_ev_klar_kl_hold_batteri

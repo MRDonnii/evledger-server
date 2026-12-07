@@ -839,6 +839,7 @@ function renderCommuteAdvisor() {
       bridgeOpt ? `<button type="button" class="dep-chip active" onclick="updateVehicleField('${v.id}', {target_soc:${bridgeOpt.bridge_target_soc}})">🌉 Sæt bro-mål (${bridgeOpt.bridge_target_soc} %)</button>` : "",
       (stretchAdv && stretchAdv.recommended && Math.round(v.target_soc || 80) !== stretchAdv.suggested_soc) ? `<button type="button" class="dep-chip active" onclick="updateVehicleField('${v.id}', {target_soc:${stretchAdv.suggested_soc}})">🔋 Sæt mål til ${stretchAdv.suggested_soc} %</button>` : "",
       stratNow !== "daily" ? `<button type="button" class="dep-chip active" onclick="updateVehicleField('${v.id}', {plan_strategy:'daily'})">⚡ Skift tilbage til i morgen kl. ${escapeHtml(v.ready_by || "06:15")}</button>` : "",
+      `<button type="button" class="dep-chip" onclick="openWeekScheduleTab(); setTimeout(()=>document.getElementById('cm-profiles-bar')?.scrollIntoView({behavior:'smooth'}),120)">⚙️ Opsæt Skema 1 / 2 (lige/ulige uger)</button>`,
     ].filter(Boolean).join("");
     const profs = Array.isArray(adv.profiles) ? adv.profiles : [];
     const rotMode = adv.rotation_mode || "auto_week";

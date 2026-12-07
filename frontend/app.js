@@ -433,6 +433,9 @@ function renderHeroCockpit() {
   const gridW = Math.round(Number(site.grid_w || 0));
   const houseW = Math.round(Number(site.house_w || 0));
   const sunToCarW = Math.round(Number(site.sun_to_car_w || 0));
+  const hasBattery = !!site.has_battery || site.battery_soc != null || (site.battery_w != null && Math.abs(Number(site.battery_w)) > 10);
+  const battW = Math.round(Number(site.battery_w || 0));
+  const battSoc = site.battery_soc != null ? Math.round(Number(site.battery_soc)) : null;
   const priceNow = state?.price_now != null ? `${Number(state.price_now).toFixed(2).replace(".", ",")} kr/kWh` : "–";
   const lastSync = v.last_api_sync ? new Date(v.last_api_sync).toLocaleTimeString("da-DK", { hour: "2-digit", minute: "2-digit" }) : "–";
 
@@ -448,12 +451,35 @@ function renderHeroCockpit() {
   const dash = circ * (Math.max(0, Math.min(100, soc)) / 100);
   const ringCol = soc <= 20 ? "#f87171" : (soc <= 35 ? "#facc15" : (charging ? "#4ade80" : "#38bdf8"));
 
-  // Animated cable color & flow speed
-  const useSolarFlow = hasSolar && sunToCarW > 300;
-  const cableCol = charging ? (useSolarFlow ? "#facc15" : "#4ade80") : (plugged ? "#38bdf8" : "rgba(148,163,184,0.28)");
-  const flowDur = charging ? (chPowerW > 7000 ? "1.1s" : "1.8s") : "3.5s";
+  // Multi-source energy flow: Car <- Wallbox <- [Solar / Grid Tower / Home Battery]
+  const solActive = charging && hasSolar && (sunToCarW > 150 || pvW > 200);
+  const battActive = charging && hasBattery && battW > 100;
+  const gridActive = charging && (!solActive || chPowerW > (sunToCarW || pvW) + (battActive ? battW : 0) + 150);
+  const cableCol = charging ? (solActive && !gridActive ? "#facc15" : (battActive && !gridActive && !solActive ? "#38bdf8" : "#4ade80")) : (plugged ? "#38bdf8" : "rgba(148,163,184,0.28)");
+  const flowDur = charging ? (chPowerW > 8000 ? "1.05s" : (chPowerW > 3500 ? "1.45s" : "1.95s")) : "3.5s";
 
   const fmtW = (w) => Math.abs(w) >= 1000 ? `${(w / 1000).toFixed(1).replace(".", ",")} kW` : `${Math.round(w)} W`;
+
+  const hcSources = [];
+  if (hasSolar) {
+    hcSources.push({
+      key: "solar", label: "Solceller", sub: fmtW(pvW), active: solActive, col: "#facc15", glow: "#fef08a",
+      ico: `<svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="${solActive ? "#facc15" : "#94a3b8"}" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><circle cx="17.5" cy="6.5" r="2.5" fill="${solActive ? "rgba(250,204,21,.28)" : "none"}"/><path d="M17.5 1.8v1.2M22.2 6.5h-1.2M20.8 3.2l-.9.9M3 19l2.4-7.5h11.2L19 19H3zM7.2 11.5L5.8 19M11 11.5v7.5M14.8 11.5L16.2 19M4.2 15.2h13.6M11 19v2.5M8.2 21.5h5.6"/></svg>`,
+    });
+  }
+  hcSources.push({
+    key: "grid", label: "Elnet", sub: fmtW(gridW), active: gridActive, col: "#4ade80", glow: "#86efac",
+    ico: `<svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="${gridActive ? "#4ade80" : "#94a3b8"}" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M12 2L9 22M12 2l3 20M6 7h12M4.5 12h15M8 17h8M9.5 7L14.5 12M14.5 7L9.5 12M8.5 12L15.5 17M15.5 12L8.5 17M5 22h14"/></svg>`,
+  });
+  if (hasBattery) {
+    hcSources.push({
+      key: "battery", label: "Batteri", sub: [battSoc != null ? `${battSoc}%` : "", fmtW(battW)].filter(Boolean).join(" · "), active: battActive, col: "#38bdf8", glow: "#bae6fd",
+      ico: `<svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="${battActive ? "#38bdf8" : "#94a3b8"}" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><rect x="6" y="4" width="12" height="17" rx="2.5"/><path d="M9.5 2.5h5"/><rect x="8.5" y="${Math.max(6.5, 18.5 - ((battSoc ?? 65) / 100) * 12)}" width="7" height="${Math.max(1.5, ((battSoc ?? 65) / 100) * 12)}" rx="1" fill="${battActive ? "rgba(56,189,248,.55)" : "rgba(148,163,184,.3)"}" stroke="none"/></svg>`,
+    });
+  }
+  const srcYs = hcSources.length === 1 ? [54] : (hcSources.length === 2 ? [28, 80] : [18, 54, 90]);
+  const wbIco = `<svg viewBox="0 0 24 24" width="22" height="22" fill="none"><rect x="6" y="2.5" width="12" height="19" rx="3.2" fill="rgba(15,23,42,.9)" stroke="${cableCol}" stroke-width="1.6"/><rect class="hc-wb-led ${charging ? "pulse" : ""}" x="10.8" y="6.2" width="2.4" height="6.2" rx="1.2" fill="${cableCol}"/><circle cx="12" cy="16.2" r="2.1" stroke="${cableCol}" stroke-width="1.3"/><path d="M12 14.9v2.6" stroke="${cableCol}" stroke-width="1.1" stroke-linecap="round"/></svg>`;
+  const wbSub = charging ? `${fmtW(chPowerW)}${ch?.current_a >= 1 ? ` · ${Math.round(ch.current_a)} A` : ""}` : (plugged ? "Tilsluttet" : "Klar");
 
   heroEl.className = `card hero-cockpit ${statusCls}`;
   heroEl.innerHTML = `
@@ -468,6 +494,7 @@ function renderHeroCockpit() {
       </div>
       <div class="hc-energy-pills">
         ${hasSolar ? `<span class="hc-epill solar">☀️ Sol <strong>${fmtW(pvW)}</strong></span>` : ""}
+        ${hasBattery ? `<span class="hc-epill" style="border-color:rgba(56,189,248,.4);color:#bae6fd">🔋 Batteri <strong>${battSoc != null ? `${battSoc}%` : fmtW(battW)}</strong></span>` : ""}
         <span class="hc-epill grid">🔌 Elnet <strong>${fmtW(gridW)}</strong></span>
         <span class="hc-epill house">🏠 Hus <strong>${fmtW(houseW)}</strong></span>
       </div>
@@ -490,48 +517,51 @@ function renderHeroCockpit() {
       <div class="hc-car-stage">
         <img src="${carImg}" onerror="this.src='${baseImg}'" alt="${v.name}" class="hc-car-img ${charging ? "is-charging" : ""}" />
         <div class="hc-flow-cable">
-          <svg viewBox="0 0 210 92" class="hc-cable-svg" aria-hidden="true">
-            <path id="hc-path-grid" d="M 8,54 C 70,54 115,32 188,32" fill="none" stroke="rgba(15,23,42,0.75)" stroke-width="7" stroke-linecap="round" />
-            <path d="M 8,54 C 70,54 115,32 188,32" fill="none" stroke="${cableCol}" stroke-width="3.5" stroke-linecap="round" stroke-dasharray="${charging ? "none" : "6 6"}" />
+          <svg viewBox="0 0 110 108" class="hc-cable-svg hc-cable-car" aria-hidden="true">
+            <defs>
+              <filter id="hc-glow" x="-40%" y="-40%" width="180%" height="180%">
+                <feGaussianBlur stdDeviation="2.4" result="b" />
+                <feMerge><feMergeNode in="b" /><feMergeNode in="SourceGraphic" /></feMerge>
+              </filter>
+            </defs>
+            <path d="M 4,54 C 38,54 68,54 106,54" fill="none" stroke="rgba(15,23,42,0.78)" stroke-width="7" stroke-linecap="round" />
+            <path id="hc-path-car" d="M 4,54 C 38,54 68,54 106,54" fill="none" stroke="${cableCol}" stroke-width="${charging ? "3.4" : "2.4"}" stroke-linecap="round" stroke-dasharray="${charging ? "none" : "6 6"}" ${charging ? 'filter="url(#hc-glow)"' : ""} />
             ${charging ? `
-              <circle r="4.5" fill="${useSolarFlow ? "#fde047" : "#86efac"}">
-                <animateMotion dur="${flowDur}" repeatCount="indefinite" keyPoints="1;0" keyTimes="0;1" calcMode="linear">
-                  <mpath href="#hc-path-grid" />
-                </animateMotion>
+              <circle r="4.4" fill="#ffffff" filter="url(#hc-glow)">
+                <animateMotion dur="${flowDur}" repeatCount="indefinite" keyPoints="1;0" keyTimes="0;1" calcMode="linear"><mpath href="#hc-path-car" /></animateMotion>
               </circle>
-              <circle r="3.5" fill="#ffffff" opacity="0.85">
-                <animateMotion dur="${flowDur}" begin="0.55s" repeatCount="indefinite" keyPoints="1;0" keyTimes="0;1" calcMode="linear">
-                  <mpath href="#hc-path-grid" />
-                </animateMotion>
+              <circle r="3.2" fill="${cableCol}">
+                <animateMotion dur="${flowDur}" begin="${(parseFloat(flowDur) / 2).toFixed(2)}s" repeatCount="indefinite" keyPoints="1;0" keyTimes="0;1" calcMode="linear"><mpath href="#hc-path-car" /></animateMotion>
               </circle>
-            ` : ""}
-            ${hasSolar ? `
-              <path id="hc-path-solar" d="M 8,54 C 70,54 115,76 188,76" fill="none" stroke="${useSolarFlow ? "#facc15" : "rgba(250,204,21,0.28)"}" stroke-width="3" stroke-linecap="round" stroke-dasharray="${useSolarFlow ? "none" : "5 5"}" />
-              ${useSolarFlow ? `
-                <circle r="4" fill="#fef08a">
-                  <animateMotion dur="1.3s" repeatCount="indefinite" keyPoints="1;0" keyTimes="0;1" calcMode="linear">
-                    <mpath href="#hc-path-solar" />
-                  </animateMotion>
-                </circle>
-              ` : ""}
             ` : ""}
           </svg>
+          <div class="hc-src-node wallbox ${charging ? (solActive && !gridActive ? "solar active" : "active") : ""}">
+            <span class="hc-src-ico">${wbIco}</span>
+            <div><strong>Ladeboks</strong><small>${wbSub}</small></div>
+          </div>
+          <svg viewBox="0 0 100 108" class="hc-cable-svg hc-cable-src" aria-hidden="true">
+            ${hcSources.map((s, idx) => {
+              const sy = srcYs[idx];
+              const d = `M 96,${sy} C 56,${sy} 44,54 4,54`;
+              const pid = `hc-path-${s.key}`;
+              return `
+                <path d="${d}" fill="none" stroke="rgba(15,23,42,0.72)" stroke-width="6.5" stroke-linecap="round" />
+                <path id="${pid}" d="${d}" fill="none" stroke="${s.active ? s.col : "rgba(148,163,184,0.3)"}" stroke-width="${s.active ? "3" : "2.2"}" stroke-linecap="round" stroke-dasharray="${s.active ? "none" : "5 5"}" ${s.active ? 'filter="url(#hc-glow)"' : ""} />
+                ${s.active ? `
+                  <circle r="4" fill="${s.glow}" filter="url(#hc-glow)">
+                    <animateMotion dur="${flowDur}" repeatCount="indefinite" keyPoints="0;1" keyTimes="0;1" calcMode="linear"><mpath href="#${pid}" /></animateMotion>
+                  </circle>
+                ` : ""}
+              `;
+            }).join("")}
+          </svg>
           <div class="hc-source-nodes">
-            <div class="hc-src-node ${charging && !useSolarFlow ? "active" : ""}">
-              <span class="hc-src-ico">🔌</span>
-              <div><strong>Elnet</strong><small>${fmtW(gridW)}</small></div>
-            </div>
-            ${hasSolar ? `
-              <div class="hc-src-node solar ${useSolarFlow ? "active" : ""}">
-                <span class="hc-src-ico">☀️</span>
-                <div><strong>Solceller</strong><small>${fmtW(pvW)}</small></div>
+            ${hcSources.map((s) => `
+              <div class="hc-src-node ${s.key} ${s.active ? "active" : ""}">
+                <span class="hc-src-ico">${s.ico}</span>
+                <div><strong>${s.label}</strong><small>${s.sub}</small></div>
               </div>
-            ` : `
-              <div class="hc-src-node house">
-                <span class="hc-src-ico">🏠</span>
-                <div><strong>Husforbrug</strong><small>${fmtW(houseW)}</small></div>
-              </div>
-            `}
+            `).join("")}
           </div>
         </div>
       </div>

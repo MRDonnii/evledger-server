@@ -348,7 +348,12 @@ class ZaptecChargerDriver(ChargerDriver):
             c1 = float(obs.get(507) or 0.0)
             c2 = float(obs.get(508) or 0.0)
             c3 = float(obs.get(509) or 0.0)
-            cur_a = max(c1, c2, c3) or float(obs.get(510) or 16.0)
+            max_phase_a = max(c1, c2, c3)
+            # Zaptec Cloud can keep mode=3 (Connected_Charging) with 0 W / <0.5 A after StopChargingFinal (502)
+            # or while waiting for the car. Treat zero-power mode=3 as PAUSED so the controller reliably restarts.
+            if st == ChargerState.CHARGING and power_w < 50.0 and max_phase_a < 0.5:
+                st = ChargerState.PAUSED
+            cur_a = max_phase_a if max_phase_a >= 0.5 else (0.0 if st != ChargerState.CHARGING else float(obs.get(510) or 16.0))
             rfid = obs.get(809) or None
             return ChargerTelemetry(
                 state=st,
@@ -371,7 +376,10 @@ class ZaptecChargerDriver(ChargerDriver):
         return await self._authorize_charge()
 
     async def stop(self) -> bool:
-        return await self._send_command(502)
+        if await self._send_command(502):
+            return True
+        # Fallback: DeauthorizeAndStop (10001) if StopChargingFinal (502) is rejected in current state.
+        return await self._send_command(10001)
 
     async def _authorize_charge(self) -> bool:
         if not self.charger_id:

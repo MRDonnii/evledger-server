@@ -10,6 +10,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
+import httpx
 from fastapi import Depends, FastAPI, File, HTTPException, Request, Response, UploadFile, WebSocket, WebSocketDisconnect
 from fastapi.responses import FileResponse, PlainTextResponse
 from fastapi.staticfiles import StaticFiles
@@ -70,7 +71,7 @@ async def lifespan(app: FastAPI):
         await ocpp_server.stop()
 
 
-app = FastAPI(title="EV Ledger Server", version="0.25.1", lifespan=lifespan)
+app = FastAPI(title="EV Ledger Server", version="0.25.2", lifespan=lifespan)
 
 
 # --- Models ---
@@ -103,7 +104,7 @@ class ApiKeyRequest(BaseModel):
 def health() -> dict[str, Any]:
     return {
         "status": "ok",
-        "version": "0.25.1",
+        "version": "0.25.2",
         "setup_required": not auth.has_users(),
         "ocpp_port": ocpp_port,
         "ocpp_connected": len(ocpp_server.points),

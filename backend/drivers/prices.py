@@ -349,8 +349,10 @@ class PriceProvider:
 
     async def _fetch_co2(self, client: httpx.AsyncClient, area: str) -> None:
         try:
+            start_iso = (datetime.now(UTC) - timedelta(hours=1)).strftime("%Y-%m-%dT%H:%M")
             r = await client.get(
-                EDS_CO2_URL, params={"filter": f'{{"PriceArea":["{area}"]}}', "limit": 200, "sort": "Minutes5UTC DESC"}
+                EDS_CO2_URL,
+                params={"start": start_iso, "filter": f'{{"PriceArea":["{area}"]}}', "limit": 400, "sort": "Minutes5UTC ASC"},
             )
             r.raise_for_status()
             buckets: dict[datetime, list[float]] = {}
@@ -378,4 +380,9 @@ class PriceProvider:
     def current_co2(self, now: datetime | None = None) -> float | None:
         now = (now or datetime.now(UTC)).astimezone(UTC)
         q = now.replace(minute=(now.minute // 15) * 15, second=0, microsecond=0)
-        return self.co2.get(q)
+        if q in self.co2:
+            return self.co2[q]
+        if not self.co2:
+            return None
+        nearest = min(self.co2.keys(), key=lambda k: abs((k - q).total_seconds()))
+        return self.co2[nearest] if abs((nearest - q).total_seconds()) <= 7200 else None

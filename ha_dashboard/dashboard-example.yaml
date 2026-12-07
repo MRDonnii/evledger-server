@@ -1,0 +1,102 @@
+# Komplet Home Assistant Dashboard-eksempel til EV Ledger Server
+# Udskift blot `my_ev` med dit eget bil-slug og `my_charger` med din egen lader.
+# Kræver:
+#   1. EV Ledger Server kørende i Docker (port 8780)
+#   2. Home Assistant-integrationen: ha_custom_component/evledger_server
+#   3. Kort-ressourcen: /local/evledger-commute-card/evledger-commute-card.js (type: module)
+
+title: Elbil & EV Ledger
+views:
+  - title: Elbil
+    path: elbil
+    icon: mdi:car-electric
+    type: sections
+    max_columns: 2
+    sections:
+      - type: grid
+        column_span: 2
+        cards:
+          # 1) Komplet EV Ledger Lade- & Pendlerkort (tilstandsknapper, 7-dages pendlerplan, prisgraf, batterizoner & ugeskema)
+          - type: custom:evledger-commute-card
+            entity: sensor.my_ev_commute_advisor
+            mode_entity: select.my_ev_charge_mode
+            status_entity: sensor.my_ev_charge_status
+            target_entity: number.my_ev_target_soc
+            ready_entity: time.my_ev_ready_by
+            min_soc_entity: number.my_ev_minimum_soc
+            price_cap_entity: number.my_ev_price_cap
+            week_plan_entity: switch.my_ev_week_plan
+
+      - type: grid
+        cards:
+          # 2) Bilstyring direkte gennem EV Ledger (Tesla Fleet med indbygget Vehicle Command Protocol-signering)
+          - type: entities
+            title: 🚗 Bilstyring & Status
+            show_header_toggle: false
+            entities:
+              - entity: sensor.my_ev_battery_level
+                name: Batteri (SoC)
+              - entity: sensor.my_ev_range
+                name: Rækkevidde
+              - entity: binary_sensor.my_ev_plugged_in
+                name: Ladekabel tilsluttet
+              - entity: binary_sensor.my_ev_charging
+                name: Lader nu
+              - entity: sensor.my_ev_charge_status
+                name: Ladestatus
+              - entity: sensor.my_ev_next_charge_start
+                name: Næste planlagte ladestart
+              - entity: lock.my_ev_doors
+                name: Dørlås
+              - entity: climate.my_ev_climate
+                name: Kabineklima
+              - entity: number.my_ev_car_charge_limit
+                name: Bilens ladningsgrænse (50–100 %)
+              - entity: switch.my_ev_sentry_mode
+                name: Sentry Mode
+              - entity: switch.my_ev_max_defrost
+                name: Maks afrimning
+              - entity: button.my_ev_flash_lights
+                name: Blink med lygter
+              - entity: button.my_ev_open_charge_port
+                name: Åbn ladeport
+              - entity: button.my_ev_sync_vehicle
+                name: Synkronisér bil nu
+
+      - type: grid
+        cards:
+          # 3) Live bilposition på kortet (fra EV Ledger device_tracker)
+          - type: map
+            title: 📍 Bilens position
+            default_zoom: 14
+            entities:
+              - entity: device_tracker.my_ev_location
+
+          # 4) Ladeboks & Økonomi
+          - type: entities
+            title: ⚡ Ladeboks & Økonomi
+            show_header_toggle: false
+            entities:
+              - entity: sensor.my_charger_charger_state
+                name: Ladeboks status
+              - entity: sensor.my_charger_charge_power
+                name: Aktuel ladeeffekt
+              - entity: number.my_charger_charging_current
+                name: Maks ladestrøm (A)
+              - entity: sensor.ev_ledger_server_electricity_price
+                name: Elpris nu
+              - entity: sensor.my_ev_planned_charge_energy
+                name: Planlagt energi (kWh)
+              - entity: sensor.my_ev_planned_charge_cost
+                name: Estimeret pris (kr)
+              - entity: sensor.my_ev_charging_cost_this_year
+                name: Ladeudgift i år
+
+          # 5) 1-klik Opdateringer (både Docker-server & HA-integration)
+          - type: entities
+            title: 🔄 EV Ledger Opdateringer
+            entities:
+              - entity: update.ev_ledger_server_ev_ledger_server_docker
+                name: EV Ledger Server (Docker)
+              - entity: update.ev_ledger_server_ev_ledger_ha_integration
+                name: EV Ledger HA Integration

@@ -1087,11 +1087,48 @@ body {
   width: 100%;
   height: 100%;
   pointer-events: none;
+  overflow: visible;
 }
-.hc-car-cable-overlay.wait {
-  animation: hc-cable-wait 3.6s ease-in-out infinite;
+.hc-car-cable-overlay path {
+  fill: none;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+  vector-effect: non-scaling-stroke;
 }
-@keyframes hc-cable-wait { 0%, 100% { opacity: 0.52; } 50% { opacity: 1; } }
+.hc-cable-base {
+  stroke: color-mix(in srgb, #4ade80 78%, transparent);
+  stroke-width: 3.6px;
+  filter: drop-shadow(0 0 5px #4ade80);
+}
+.hc-cable-flow {
+  stroke: #eafff3;
+  stroke-width: 2.6px;
+  stroke-dasharray: 14px 30px;
+  animation: hcCableFlow 1.05s linear infinite;
+  filter: drop-shadow(0 0 5px #4ade80) drop-shadow(0 0 2px #fff);
+}
+.hc-cable-port {
+  fill: #4ade80;
+  filter: drop-shadow(0 0 6px #4ade80);
+  animation: hcPortPulse 1.6s ease-in-out infinite;
+  transform-box: fill-box;
+  transform-origin: center;
+}
+.hc-car-cable-overlay.wait .hc-cable-base {
+  stroke: color-mix(in srgb, #38bdf8 85%, transparent);
+  filter: drop-shadow(0 0 6px #38bdf8);
+  animation: hcCableWait 3.6s ease-in-out infinite;
+}
+.hc-car-cable-overlay.wait .hc-cable-flow {
+  display: none;
+}
+.hc-car-cable-overlay.wait .hc-cable-port {
+  fill: #38bdf8;
+  filter: drop-shadow(0 0 7px #38bdf8);
+}
+@keyframes hcCableFlow { to { stroke-dashoffset: 44px; } }
+@keyframes hcPortPulse { 50% { opacity: 0.45; transform: scale(1.6); } }
+@keyframes hcCableWait { 0%, 100% { opacity: 0.55; } 50% { opacity: 1; } }
 .hc-flow-stage {
   position: relative;
   width: 100%;

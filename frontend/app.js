@@ -592,22 +592,11 @@ function renderHeroCockpit() {
       <div class="hc-car-stage">
         <div class="hc-car-wrap">
           <img src="${carImg}" onerror="this.onerror=null;this.src='${fallbackImg}'" alt="${v.name}" class="hc-car-img ${charging ? "is-charging" : ""}" />
-          ${(charging || plugged) && carImg.endsWith("_charging.webp") ? `
+          ${(charging || plugged) && rawCarImg.endsWith("_charging.webp") ? `
             <svg class="hc-car-cable-overlay ${charging ? "" : "wait"}" viewBox="0 0 1376 768" aria-hidden="true">
-              <defs>
-                <filter id="hc-car-glow" x="-30%" y="-30%" width="160%" height="160%">
-                  <feGaussianBlur stdDeviation="4" result="b"/><feMerge><feMergeNode in="b"/><feMergeNode in="SourceGraphic"/></feMerge>
-                </filter>
-              </defs>
-              <path id="hc-car-cpath" d="${carCablePath}" fill="none" stroke="${cableCol}" stroke-width="${charging ? "7" : "4.5"}" stroke-linecap="round" opacity="${charging ? "0.9" : "0.45"}" ${charging ? 'filter="url(#hc-car-glow)"' : ""}/>
-              ${charging ? `
-                <circle r="11" fill="#ffffff" filter="url(#hc-car-glow)">
-                  <animateMotion dur="${flowDur}" repeatCount="indefinite" keyPoints="1;0" keyTimes="0;1" calcMode="linear"><mpath href="#hc-car-cpath"/></animateMotion>
-                </circle>
-                <circle r="8" fill="${cableCol}">
-                  <animateMotion dur="${flowDur}" begin="${(parseFloat(flowDur) / 2).toFixed(2)}s" repeatCount="indefinite" keyPoints="1;0" keyTimes="0;1" calcMode="linear"><mpath href="#hc-car-cpath"/></animateMotion>
-                </circle>
-              ` : ""}
+              <path class="hc-cable-base" d="${carCablePath}" style="${charging && cableCol !== "#4ade80" ? `stroke:${cableCol};filter:drop-shadow(0 0 5px ${cableCol})` : ""}"/>
+              <path class="hc-cable-flow" d="${carCablePath}" style="${charging ? `animation-duration:${flowDur}` : ""}"/>
+              <circle class="hc-cable-port" cx="812.6" cy="391.6" r="10"/>
             </svg>
           ` : ""}
         </div>

@@ -658,11 +658,6 @@ function renderHistoryOverview() {
   const el = document.getElementById("history-overview-card");
   const sumEl = document.getElementById("history-fold-sum");
   const chSum = document.getElementById("charge-fold-sum");
-  const hFold = document.getElementById("history-fold");
-  if (hFold && !hFold._initResponsive) {
-    hFold._initResponsive = true;
-    if (window.innerWidth < 900) hFold.open = false;
-  }
   const v = Object.values(state?.vehicles || {})[0];
   if (chSum && v) {
     chSum.textContent = `· Mål ${Math.round(v.target_soc || 80)} % · Klar senest ${v.ready_by || "07:00"}`;

@@ -6,7 +6,7 @@
   <title>EV Ledger Server</title>
   <link rel="icon" type="image/png" href="static/icon.png" />
   <link rel="stylesheet" href="static/vendor/leaflet.css" />
-  <link rel="stylesheet" href="static/styles.css?v=20261207-2335" />
+  <link rel="stylesheet" href="static/styles.css?v=20261208-0002" />
   <script src="static/vendor/leaflet.js"></script>
 </head>
 <body>
@@ -262,7 +262,7 @@
               <span class="muted small">Måned</span>
               <select id="biz-month-sel" style="width:100%"></select>
             </label>
-            <label style="display:flex;flex-direction:column;gap:5px;min-width:260px;margin:0">
+            <label style="display:flex;flex-direction:column;gap:5px;min-width:min(260px,100%);margin:0">
               <span class="muted small">Skæringsdato i måneden</span>
               <select id="biz-cutoff-sel" style="width:100%">
                 <option value="0">Fuld kalendermåned (1.–sidste)</option>
@@ -639,7 +639,7 @@
             <label class="inline-check" style="margin:0"><input type="checkbox" id="map-fast-only" onchange="reloadMapChargers()" /> 🚀 Kun lynladere (&gt;22 kW)</label>
             <input id="map-search" placeholder="Søg operatør/sted (OK, Spirii, Tesla, Clever…)" style="max-width:260px" oninput="debouncedMapChargers()" />
           </div>
-          <div style="display:grid;grid-template-columns:minmax(0,2.2fr) minmax(260px,1fr);gap:14px;margin-top:12px" id="map-split-layout">
+          <div style="display:grid;grid-template-columns:minmax(0,2.2fr) minmax(min(260px,100%),1fr);gap:14px;margin-top:12px" id="map-split-layout">
             <div id="evl-main-map" style="height:560px;border-radius:16px;overflow:hidden;border:1px solid rgba(148,163,184,.22);background:#0b1220;z-index:1"></div>
             <div style="display:flex;flex-direction:column;gap:10px;max-height:560px;overflow-y:auto">
               <div id="map-car-panel" style="padding:12px;border-radius:14px;background:rgba(15,23,42,.68);border:1px solid rgba(56,189,248,.32)"></div>
@@ -694,6 +694,6 @@
       </form>
     </div>
   </div>
-  <script src="static/app.js?v=20261207-2335"></script>
+  <script src="static/app.js?v=20261208-0002"></script>
 </body>
 </html>

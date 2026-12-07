@@ -2266,7 +2266,7 @@ async function loadBusinessReport(keepSel = true) {
         <div class="dep-card"><div class="muted small">Strømudgift (kørsel)</div><strong style="font-size:18px;color:#f87171">-${fmt(tot.cost_kr)} kr</strong></div>
         <div class="dep-card"><div class="muted small">Netto overskud</div><strong style="font-size:18px;color:#38bdf8">${fmt(tot.net_kr)} kr</strong></div>
       </div>
-      <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(320px,1fr));gap:14px;margin-bottom:16px">
+      <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(min(320px,100%),1fr));gap:14px;margin-bottom:16px">
         <div>
           <h3 style="margin:0 0 8px;font-size:14px">📅 År for år (Firmakørsel)</h3>
           <div class="table-wrap"><table><thead><tr><th>År</th><th>Ture</th><th>Km</th><th>Retur</th><th>Strøm</th><th>Netto</th></tr></thead><tbody>${yrRows}</tbody></table></div>

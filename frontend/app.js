@@ -2968,14 +2968,24 @@ window.openWeekScheduleTab = () => {
 let wpDraft = {};
 let wpAutoSaveTimer = null;
 
+function _wpDefaults() {
+  const vid = document.getElementById("wp-vehicle")?.value;
+  const v = (vid && state?.vehicles?.[vid]) ? state.vehicles[vid] : Object.values(state?.vehicles || {})[0];
+  return {
+    soc: Math.round(Number(v?.target_soc ?? 100)),
+    time: String(v?.ready_by || "06:15").slice(0, 5),
+  };
+}
+
 function renderWeekPlanCards() {
   const grid = document.getElementById("wp-days-grid");
   if (!grid) return;
-  const timePills = ["06:30", "07:00", "07:30", "08:00", "09:00", "16:00"];
+  const defs = _wpDefaults();
+  const timePills = ["06:15", "06:30", "07:00", "07:30", "08:00", "09:00"];
   const socPills = [70, 80, 90, 100];
   grid.innerHTML = WP_DAYS.map((dayName, idx) => {
     const k = String(idx);
-    const d = wpDraft[k] || { enabled: idx < 5, ready_by: idx < 5 ? "07:00" : "09:00", target_soc: 80 };
+    const d = wpDraft[k] || { enabled: idx < 5, ready_by: idx < 5 ? defs.time : "09:00", target_soc: defs.soc };
     const on = !!d.enabled;
     const t = String(d.ready_by || "07:00").slice(0, 5);
     const soc = Math.round(Number(d.target_soc || 80));
@@ -3072,11 +3082,12 @@ function loadWeekPlanEditor() {
   const v = state.vehicles[curId];
   document.getElementById("wp-enabled").checked = !!v.week_plan_enabled;
   const wp = (v.week_plan && typeof v.week_plan === "object") ? v.week_plan : {};
+  const defs = _wpDefaults();
   wpDraft = {};
   WP_DAYS.forEach((_, idx) => {
     const k = String(idx);
-    const d = wp[k] || { enabled: idx < 5, ready_by: idx < 5 ? "07:00" : "09:00", target_soc: 80 };
-    wpDraft[k] = { enabled: !!d.enabled, ready_by: String(d.ready_by || "07:00").slice(0, 5), target_soc: Math.round(Number(d.target_soc || 80)) };
+    const d = wp[k] || { enabled: idx < 5, ready_by: idx < 5 ? defs.time : "09:00", target_soc: defs.soc };
+    wpDraft[k] = { enabled: !!d.enabled, ready_by: String(d.ready_by || defs.time).slice(0, 5), target_soc: Math.round(Number(d.target_soc || defs.soc)) };
   });
   renderWeekPlanCards();
   const st = document.getElementById("wp-status");
@@ -3316,14 +3327,15 @@ document.getElementById("wp-enabled")?.addEventListener("change", () => schedule
 document.querySelectorAll("#wp-presets [data-wpreset]").forEach((btn) => {
   btn.addEventListener("click", () => {
     const p = btn.dataset.wpreset;
+    const defs = _wpDefaults();
     document.getElementById("wp-enabled").checked = true;
     for (let i = 0; i < 7; i++) {
       const k = String(i);
-      if (p === "weekdays") wpDraft[k] = { enabled: i < 5, ready_by: "07:00", target_soc: 80 };
-      else if (p === "early") wpDraft[k] = { enabled: i < 5, ready_by: "06:30", target_soc: 80 };
-      else if (p === "all") wpDraft[k] = { enabled: true, ready_by: i < 5 ? "07:30" : "09:30", target_soc: 80 };
+      if (p === "weekdays") wpDraft[k] = { enabled: i < 5, ready_by: defs.time, target_soc: defs.soc };
+      else if (p === "early") wpDraft[k] = { enabled: i < 5, ready_by: "06:30", target_soc: defs.soc };
+      else if (p === "all") wpDraft[k] = { enabled: true, ready_by: i < 5 ? defs.time : "09:30", target_soc: defs.soc };
       else if (p === "sunday100") {
-        wpDraft[k] = wpDraft[k] || { enabled: i < 5, ready_by: "07:00", target_soc: 80 };
+        wpDraft[k] = wpDraft[k] || { enabled: i < 5, ready_by: defs.time, target_soc: defs.soc };
         if (i === 6) wpDraft[k] = { enabled: true, ready_by: "09:00", target_soc: 100 };
       }
     }
@@ -3333,7 +3345,8 @@ document.querySelectorAll("#wp-presets [data-wpreset]").forEach((btn) => {
 });
 
 document.getElementById("btn-wp-copy-weekdays")?.addEventListener("click", () => {
-  const mon = wpDraft["0"] || { enabled: true, ready_by: "07:00", target_soc: 80 };
+  const defs = _wpDefaults();
+  const mon = wpDraft["0"] || { enabled: true, ready_by: defs.time, target_soc: defs.soc };
   for (let i = 1; i <= 4; i++) wpDraft[String(i)] = { ...mon };
   document.getElementById("wp-enabled").checked = true;
   renderWeekPlanCards();

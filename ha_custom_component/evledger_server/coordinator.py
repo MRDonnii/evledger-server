@@ -152,6 +152,8 @@ class EvLedgerServerCoordinator(DataUpdateCoordinator[dict[str, Any]]):
             "soc": v.get("soc"),
             "target_soc": v.get("effective_target_soc") or v.get("target_soc") or 80,
             "blocks": v.get("blocks") or [],
+            "planned_kwh": v.get("planned_kwh"),
+            "planned_cost": v.get("planned_cost"),
             "charge_mode": v.get("charge_mode") or "smart",
             "ready_by": v.get("ready_by") or "07:00",
         }

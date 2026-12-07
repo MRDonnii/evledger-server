@@ -154,7 +154,7 @@
           ${bridgeOpt ? `
             <div style="padding:9px 11px;border-radius:11px;background:rgba(245,158,11,.13);border:1px solid rgba(251,191,36,.42);display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;font-size:11.5px;color:#fde68a">
               <span>${esc(bridgeOpt.text)}</span>
-              <button type="button" class="pc-chip active" data-plan-target="${bridgeOpt.bridge_target_soc}">🌉 Sæt til ${bridgeOpt.bridge_target_soc} %</button>
+              <button type="button" class="pc-chip active" data-plan-target="${bridgeOpt.bridge_target_soc}">🔋 Lad kun til ${bridgeOpt.bridge_target_soc} %</button>
             </div>
           ` : ""}
           ${stretchAdv ? `
@@ -516,7 +516,9 @@
                 </div>
               </div>
             ` : "";
+            const sesTarget = a.session_target_soc != null ? Math.round(Number(a.session_target_soc)) : null;
             const acts = [
+              (sesTarget !== 100 && Math.round(Number(a.target_soc || 80)) < 100) ? `<button type="button" class="pc-chip active" data-ses-target="100">💯 Lad til 100 % denne gang (billigst til kl. ${esc(rdyStr)})</button>` : "",
               bridgeOpt ? `<button type="button" class="pc-chip active" data-plan-target="${bridgeOpt.bridge_target_soc}">🔋 Lad kun til ${bridgeOpt.bridge_target_soc} % (midlertidigt)</button>` : "",
               (stretchAdv && stretchAdv.recommended && Math.round(Number(a.target_soc || 80)) !== stretchAdv.suggested_soc) ? `<button type="button" class="pc-chip active" data-plan-target="${stretchAdv.suggested_soc}">🔋 Sæt mål til ${stretchAdv.suggested_soc} %</button>` : "",
               stratNow !== "daily" ? `<button type="button" class="pc-chip active" data-plan-strat="daily">⚡ Skift tilbage til i morgen kl. ${esc(rdyStr)}</button>` : "",
@@ -535,7 +537,6 @@
               </div>
             ` : "";
             const skipExp = a.skip_expensive_advice || null;
-            const sesTarget = a.session_target_soc != null ? Math.round(Number(a.session_target_soc)) : null;
             const skipExpHtml = sesTarget != null ? `
               <div style="padding:8px 10px;border-radius:9px;background:rgba(34,197,94,.14);border:1px solid rgba(74,222,128,.38);display:flex;justify-content:space-between;align-items:center;gap:6px;flex-wrap:wrap;font-size:11.5px;color:#bbf7d0">
                 <span>🎯 <strong>Kun denne opladning:</strong> ${sesTarget} % (vender tilbage til ${Math.round(Number(a.target_soc || 100))} % næste gang).</span>
@@ -906,6 +907,12 @@
       });
       this.shadowRoot.getElementById("btn-ha-ses-clear")?.addEventListener("click", () => {
         sendPlan({ session_target_soc: null });
+      });
+      this.shadowRoot.querySelectorAll("[data-ses-target]").forEach((b) => {
+        b.addEventListener("click", () => {
+          const s = Number(b.dataset.sesTarget);
+          if (s) sendPlan({ session_target_soc: s, plan_strategy: "daily" });
+        });
       });
       this.shadowRoot.querySelectorAll("[data-ha-prof]").forEach((b) => {
         b.addEventListener("click", () => {

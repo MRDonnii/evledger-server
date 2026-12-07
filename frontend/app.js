@@ -1017,6 +1017,7 @@ function renderCommuteAdvisor() {
       </div>
     ` : "";
     const assistantActions = [
+      (Math.round(v.session_target_soc || 0) !== 100 && Math.round(v.target_soc || 80) < 100) ? `<button type="button" class="dep-chip active" onclick="updateVehicleField('${v.id}', {session_target_soc:100, plan_strategy:'daily'})">💯 Lad til 100 % denne gang (billigst til kl. ${escapeHtml(v.ready_by || "06:15")})</button>` : "",
       bridgeOpt ? `<button type="button" class="dep-chip active" onclick="updateVehicleField('${v.id}', {target_soc:${bridgeOpt.bridge_target_soc}})">🔋 Lad kun til ${bridgeOpt.bridge_target_soc} % (midlertidigt)</button>` : "",
       (stretchAdv && stretchAdv.recommended && Math.round(v.target_soc || 80) !== stretchAdv.suggested_soc) ? `<button type="button" class="dep-chip active" onclick="updateVehicleField('${v.id}', {target_soc:${stretchAdv.suggested_soc}})">🔋 Sæt mål til ${stretchAdv.suggested_soc} %</button>` : "",
       stratNow !== "daily" ? `<button type="button" class="dep-chip active" onclick="updateVehicleField('${v.id}', {plan_strategy:'daily'})">⚡ Skift tilbage til i morgen kl. ${escapeHtml(v.ready_by || "06:15")}</button>` : "",

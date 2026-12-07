@@ -1428,7 +1428,15 @@ function renderPriceChart() {
     };
   });
 
+  const firstCh = Object.values(state?.chargers || {})[0];
+  const isPlugged = Boolean(firstVehicle?.plugged || (firstCh && firstCh.state && firstCh.state !== "disconnected" && firstCh.state !== "unknown"));
+  const curSocDisp = firstVehicle?.soc != null ? Math.round(Number(firstVehicle.soc)) : null;
+  const planBannerHtml = isPlugged
+    ? `<div style="margin:0 0 8px;padding:7px 11px;border-radius:10px;background:rgba(34,197,94,.12);border:1px solid rgba(74,222,128,.35);font-size:12px;color:#bbf7d0;display:flex;align-items:center;gap:8px"><span>🔌 <strong>Tilsluttet</strong> — aktiv ladeplan${blocks.length ? ` (${blocks.length} blokke · klar kl. ${firstVehicle?.ready_by || "07:00"})` : ""}</span></div>`
+    : `<div style="margin:0 0 8px;padding:7px 11px;border-radius:10px;background:rgba(245,158,11,.12);border:1px solid rgba(251,191,36,.38);font-size:12px;color:#fde68a;display:flex;align-items:center;gap:8px"><span>🔌 <strong>Ikke tilsluttet lige nu</strong> — ${blocks.length ? `viser forventet ladeplan hvis du sætter bilen i i dag (klar kl. ${firstVehicle?.ready_by || "07:00"})` : (curSocDisp != null && curSocDisp >= targetSoc ? `batteriet (${curSocDisp} %) er allerede over målet (${Math.round(targetSoc)} %) — ingen ladning nødvendig i nat` : `viser elpriser og forventet ladevindue hvis du sætter bilen i i dag`)}</span></div>`;
+
   el.innerHTML = `
+    ${planBannerHtml}
     <div class="chart-shell" id="chart-shell">
       <canvas id="plan-canvas" class="chart-canvas-svg"></canvas>
       <div id="chart-tooltip" class="chart-tooltip hidden"></div>
@@ -1543,7 +1551,7 @@ function renderPriceChart() {
         : (pt.isWaiting ? "#8b5cf6" : (pt.price <= avgP * 0.85 ? "#38bdf8" : (pt.price >= avgP * 1.18 ? "#f97316" : "#64748b")));
 
       ctx.fillStyle = baseCol;
-      ctx.globalAlpha = isHov ? 1.0 : (pt.isPlanned ? 0.92 : (pt.isWaiting ? 0.42 : 0.62));
+      ctx.globalAlpha = isHov ? 1.0 : (pt.isPlanned ? (isPlugged ? 0.92 : 0.68) : (pt.isWaiting ? 0.42 : 0.62));
       ctx.beginPath();
       if (ctx.roundRect) {
         ctx.roundRect(bx, topY, bw, bh, [5, 5, 2, 2]);
@@ -1552,6 +1560,15 @@ function renderPriceChart() {
       }
       ctx.fill();
       ctx.globalAlpha = 1.0;
+
+      if (pt.isPlanned && !isPlugged) {
+        ctx.save();
+        ctx.setLineDash([3, 2]);
+        ctx.strokeStyle = pt.isThrottled ? "#fcd34d" : "#86efac";
+        ctx.lineWidth = 1.2;
+        ctx.stroke();
+        ctx.restore();
+      }
 
       if (pt.isWaiting) {
         ctx.fillStyle = "rgba(167, 139, 250, 0.75)";
@@ -1666,7 +1683,7 @@ function renderPriceChart() {
       <div class="chart-tt-row"><span>Elpris</span><strong>${fmtKr(pt.price)}/kWh</strong></div>
       <div class="chart-tt-row"><span>Niveau</span><span class="muted">${diffTxt}</span></div>
       <div class="chart-tt-row"><span>Forventet batteri</span><strong style="color:#a5b4fc">${pt.soc} %</strong></div>
-      <div class="chart-tt-badge ${pt.isPlanned ? "plan" : "idle"}" style="${pt.isThrottled ? "background:rgba(245,158,11,.22);color:#fcd34d" : (pt.isWaiting ? "background:rgba(167,139,250,.22);color:#ddd6fe" : "")}">${pt.isPlanned ? (pt.isThrottled ? `🔽 Reduceret ladning (~${pt.plannedAmps} A · ${String(pt.plannedKw).replace(".", ",")} kW)` : `⚡ Fuld ladning (${pt.plannedAmps || 16} A · ${String(pt.plannedKw || 11).replace(".", ",")} kW)`) : (pt.isWaiting ? "⏸️ Venter på billigere strøm (pause i planen)" : "Ikke planlagt i denne periode")}</div>
+      <div class="chart-tt-badge ${pt.isPlanned ? "plan" : "idle"}" style="${pt.isThrottled ? "background:rgba(245,158,11,.22);color:#fcd34d" : (pt.isWaiting ? "background:rgba(167,139,250,.22);color:#ddd6fe" : "")}">${pt.isPlanned ? (pt.isThrottled ? `🔽 ${isPlugged ? "Reduceret ladning" : "Forventet reduceret ladning"} (~${pt.plannedAmps} A · ${String(pt.plannedKw).replace(".", ",")} kW)` : `⚡ ${isPlugged ? "Fuld ladning" : "Forventet fuld ladning"} (${pt.plannedAmps || 16} A · ${String(pt.plannedKw || 11).replace(".", ",")} kW)`) : (pt.isWaiting ? "⏸️ Venter på billigere strøm (pause i planen)" : "Ikke planlagt i denne periode")}</div>
     `;
     tip.classList.remove("hidden");
     const cx = padL + idx * stepX + stepX / 2;

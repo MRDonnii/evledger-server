@@ -455,7 +455,7 @@ function renderHeroCockpit() {
   const fallbackImg = v.default_image_url || "/static/cars/generic_sedan.svg";
   const baseImg = v.resolved_image_url || v.image_url || fallbackImg;
   const rawCarImg = (charging || plugged) && baseImg.endsWith(".webp") ? baseImg.replace(/\.webp$/, "_charging.webp") : baseImg;
-  const carImg = rawCarImg.startsWith("/") && !rawCarImg.includes("?") ? `${rawCarImg}?v=20261207-2200` : rawCarImg;
+  const carImg = rawCarImg.startsWith("/") && !rawCarImg.includes("?") ? `${rawCarImg}?v=20261207-2201` : rawCarImg;
 
   // Ring stroke calculation (r = 54, circumference = 339.3)
   const circ = 2 * Math.PI * 54;

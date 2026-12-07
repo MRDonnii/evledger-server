@@ -223,6 +223,7 @@ class Database:
                 ("vehicles", "one_time_target_soc", "REAL"),
                 ("vehicles", "bonus_soc", "REAL"),
                 ("vehicles", "priority", "INTEGER NOT NULL DEFAULT 1"),
+                ("vehicles", "session_target_soc", "REAL"),
                 ("chargers", "template_id", "TEXT NOT NULL DEFAULT ''"),
                 ("chargers", "circuit_id", "TEXT"),
                 ("chargers", "priority", "INTEGER NOT NULL DEFAULT 1"),
@@ -401,6 +402,10 @@ class Database:
                 else (float(data["bonus_soc"]) if "bonus_soc" in data else (existing.get("bonus_soc") if existing else None))
             ),
             "priority": int(data.get("priority", existing.get("priority", 1) if existing else 1) or 1),
+            "session_target_soc": (
+                None if ("session_target_soc" in data and data["session_target_soc"] in ("", None))
+                else (float(data["session_target_soc"]) if "session_target_soc" in data else (existing.get("session_target_soc") if existing else None))
+            ),
             "created_at": existing["created_at"] if existing else utcnow_iso(),
         }
         cols = ", ".join(row.keys())

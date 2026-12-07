@@ -854,6 +854,19 @@ function renderCommuteAdvisor() {
         }).join("")}
       </div>
     ` : "";
+    const skipExp = v.skip_expensive_advice || null;
+    const sesTarget = v.session_target_soc != null ? Math.round(Number(v.session_target_soc)) : null;
+    const skipExpHtml = sesTarget != null ? `
+      <div style="padding:8px 11px;border-radius:10px;background:rgba(34,197,94,.14);border:1px solid rgba(74,222,128,.38);display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;font-size:12px;color:#bbf7d0">
+        <span>🎯 <strong>Kun denne opladning:</strong> Lader til <strong>${sesTarget} %</strong> (vender automatisk tilbage til ${Math.round(v.target_soc || 100)} % når kablet tages ud).</span>
+        <button type="button" class="dep-chip" onclick="updateVehicleField('${v.id}', {session_target_soc:null})">✕ Fortryd (lad til ${Math.round(v.target_soc || 100)} %)</button>
+      </div>
+    ` : (skipExp ? `
+      <div style="padding:9px 11px;border-radius:10px;background:rgba(245,158,11,.13);border:1px solid rgba(251,191,36,.42);display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;font-size:12px;color:#fde68a">
+        <span>${escapeHtml(skipExp.text)}</span>
+        <button type="button" class="dep-chip active" onclick="updateVehicleField('${v.id}', {session_target_soc:${skipExp.skip_target_soc}})">✂️ Nøjes med ${skipExp.skip_target_soc} % denne gang (spar ${String(skipExp.saved_kr).replace(".", ",")} kr)</button>
+      </div>
+    ` : "");
     const assistantHtml = `
       <div style="margin-bottom:10px;padding:12px 14px;border-radius:14px;background:linear-gradient(135deg,rgba(14,165,233,.14),rgba(34,197,94,.10));border:1px solid rgba(56,189,248,.34);display:grid;gap:7px">
         <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap">
@@ -862,6 +875,7 @@ function renderCommuteAdvisor() {
         </div>
         ${profBarHtml}
         <div style="font-size:13px;color:#e2e8f0;line-height:1.45">${escapeHtml(adv.headline)}</div>
+        ${skipExpHtml}
         ${askSkipHtml}
         ${bridgeOpt ? `<div style="font-size:12px;color:#fde68a;line-height:1.4">${escapeHtml(bridgeOpt.text)}</div>` : ""}
         ${stretchAdv ? `<div style="font-size:12px;color:${stretchAdv.recommended ? "#bbf7d0" : "#cbd5e1"};line-height:1.4">${escapeHtml(stretchAdv.text)}</div>` : ""}

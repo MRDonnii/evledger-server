@@ -587,6 +587,13 @@ class ChargingEngine:
             # Track active charging session in SQLite ledger
             self._track_session(ch, tel, vehicle, price_now, co2_now, sun_to_car_w, settings.get("currency", "DKK"))
 
+            # Auto-reset one-session target SoC back to vehicle default once unplugged
+            if vehicle and vehicle.get("session_target_soc") is not None and tel.state == ChargerState.DISCONNECTED and not vehicle.get("plugged"):
+                self.db.save_vehicle({"session_target_soc": None}, vehicle["id"])
+                vehicle["session_target_soc"] = None
+                if vehicle["id"] in live_vehicles:
+                    live_vehicles[vehicle["id"]]["session_target_soc"] = None
+
             # Physical charging efficiency, loss, remaining kWh & live ETA
             eff_power_w = tel.power_w if tel.power_w > 300 else (max_ch_a * phases * 230.0)
             eff = self._estimate_efficiency(eff_power_w)
@@ -865,6 +872,13 @@ class ChargingEngine:
                 ready_clock = time(7, 0)
             deadline = plan_core.next_deadline(now_local, ready_clock)
 
+        # One-session target override (e.g. user skipped expensive/throttled block for tonight only)
+        if not one_time_active and v.get("session_target_soc") is not None:
+            try:
+                eff_target = max(float(v.get("min_soc") or 20.0), min(100.0, float(v["session_target_soc"])))
+            except (TypeError, ValueError):
+                pass
+
         # LFP 100 % periodic calibration check
         lfp_cal_due = False
         lfp_days_since: int | None = None
@@ -926,8 +940,40 @@ class ChargingEngine:
                 "throttled": b_kw < (11.0 * 0.92),
             })
         nxt = sched.next_block(now_local.astimezone(UTC))
+        skip_advice: dict[str, Any] | None = None
+        if v.get("session_target_soc") is None and len(blocks) >= 2 and v.get("soc") is not None:
+            cur_soc_f = float(v["soc"])
+            cap_f = max(10.0, float(v["capacity_kwh"]))
+            min_f = float(v.get("min_soc") or 20.0)
+            throttled_blks = [b for b in blocks if b.get("throttled")]
+            if throttled_blks and len(throttled_blks) < len(blocks):
+                drop_blks = throttled_blks
+            else:
+                # Otherwise check the single most expensive block (price per kWh)
+                priced = sorted(blocks, key=lambda b: (b["cost"] / max(b["kwh"], 0.01)), reverse=True)
+                top_b = priced[0]
+                avg_other = sum(b["cost"] for b in priced[1:]) / max(0.01, sum(b["kwh"] for b in priced[1:]))
+                top_rate = top_b["cost"] / max(top_b["kwh"], 0.01)
+                drop_blks = [top_b] if top_rate >= avg_other * 1.15 else []
+            if drop_blks:
+                saved_kr = round(sum(b["cost"] for b in drop_blks), 1)
+                kept_kwh = sum(b["kwh"] for b in blocks if b not in drop_blks)
+                new_soc = int(round(min(eff_target - 1, cur_soc_f + (kept_kwh * 0.90 / cap_f) * 100.0)))
+                if saved_kr >= 1.5 and new_soc >= min_f + 5 and new_soc < round(eff_target):
+                    skip_advice = {
+                        "skip_target_soc": new_soc,
+                        "saved_kr": saved_kr,
+                        "skipped_blocks": len(drop_blks),
+                        "text": (
+                            f"✂️ Spring dyreste/reducerede blok over: Hvis du nøjes med {new_soc} % kun denne gang "
+                            f"(i stedet for {round(eff_target)} %), sparer du {saved_kr:.1f} kr — "
+                            f"og næste gang vender den automatisk tilbage til {round(float(v['target_soc']))} %."
+                        ),
+                    }
         return {
             "effective_target_soc": eff_target,
+            "session_target_soc": v.get("session_target_soc"),
+            "skip_expensive_advice": skip_advice,
             "solar_target_soc": solar_target_soc,
             "lfp_calibration_due": lfp_cal_due,
             "lfp_days_since_full": lfp_days_since,

@@ -295,6 +295,8 @@ class EvLedgerVehicleSensor(CoordinatorEntity[EvLedgerServerCoordinator], Sensor
                 "active_schedule_label": v.get("active_schedule_label") or "",
                 "ready_by": v.get("ready_by") or "07:00",
                 "target_soc": v.get("target_soc") if v.get("target_soc") is not None else 80,
+                "session_target_soc": v.get("session_target_soc"),
+                "skip_expensive_advice": v.get("skip_expensive_advice"),
                 "bonus_soc": v.get("bonus_soc"),
                 "priority": v.get("priority") or 1,
                 "taper_extra_min": v.get("taper_extra_min") or 0,

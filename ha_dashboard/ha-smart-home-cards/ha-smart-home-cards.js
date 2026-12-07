@@ -12993,7 +12993,8 @@ function sheetIds(mode) {
     weekPlan: `switch.${p}_week_plan`,
     trip: `datetime.${p}_temporary_departure`,
     sesTarget: `number.${p}_session_target_soc`,
-    charge100: `button.${p}_charge_to_100_once`
+    charge100: `button.${p}_charge_to_100_once`,
+    commute: `sensor.${p}_commute_advisor`
   };
 }
 var num3 = (v) => {
@@ -13655,8 +13656,11 @@ var HaEvChargeSheet = class extends HTMLElement {
     if (this._armed !== "ses100") { this._arm("ses100"); return; }
     this._disarm();
     const btnId = this._st(ids.charge100) ? ids.charge100 : null;
+    const vid = this._st(ids.commute)?.attributes?.vehicle_id;
     if (btnId) {
       this._send("ses100", () => num3(this._val(ids.target)) >= 99.5, "button", "press", { entity_id: btnId });
+    } else if (vid) {
+      this._send("ses100", () => num3(this._val(ids.target)) >= 99.5, "evledger_server", "save_vehicle_plan", { vehicle_id: vid, plan: { session_target_soc: 100, plan_strategy: "daily" } });
     } else if (ids.sesTarget && this._st(ids.sesTarget)) {
       this._send("ses100", () => num3(this._val(ids.sesTarget)) >= 99.5, "number", "set_value", { entity_id: ids.sesTarget, value: 100 });
     }
@@ -14051,8 +14055,8 @@ var HaEvChargeSheet = class extends HTMLElement {
     r.tgtOk.hidden = this._tgtPending == null;
     if (this._tgtPending != null) this._set("tgtOkT", `Ny ladegr\xE6nse ${Math.round(this._tgtPending)} %`);
     if (r.ses100) {
-      const sesVal = num3(this._val(this._ids?.sesTarget));
-      const hasBtn = !!(this._st(this._ids?.charge100) || this._st(this._ids?.sesTarget));
+      const sesVal = num3(this._st(this._ids?.commute)?.attributes?.session_target_soc ?? this._val(this._ids?.sesTarget));
+      const hasBtn = !!(this._st(this._ids?.charge100) || this._st(this._ids?.commute)?.attributes?.vehicle_id || this._st(this._ids?.sesTarget));
       const showSes100 = hasBtn && !!m.tgt && m.tgt.v < 99.5 && m.status !== "disconnected";
       r.ses100.hidden = !showSes100;
       if (showSes100 && r.ses100B) {

@@ -12490,6 +12490,24 @@ var MODE_LABELS = {
   week_plan: "Ugeplan",
   schedule: "Ugeplan"
 };
+var MODE_ICONS = {
+  smart: "\u{1F9E0}",
+  solar_cheapest: "\u{1F324}\uFE0F",
+  solar: "\u2600\uFE0F",
+  fixed: "\u{1F552}",
+  now: "\u26A1",
+  price_cap: "\u{1F4B8}",
+  off: "\u23F8\uFE0F",
+  manual: "\u{1F527}",
+  weekly: "\u{1F4C5}",
+  week_plan: "\u{1F4C5}",
+  schedule: "\u{1F4C5}"
+};
+var MODE_TONES = {
+  now: "var(--ok)",
+  off: "var(--warn)",
+  manual: "var(--muted)"
+};
 var STATUS = {
   charging: ["Lader", "ok"],
   waiting: ["Venter p\xE5 billig str\xF8m", "info"],
@@ -12726,14 +12744,14 @@ header{display:flex;align-items:center;gap:10px;position:relative}
 .hint:empty{margin:0}
 .hint[data-tone=err]{color:var(--crit)}
 .mh{margin:14px 2px 8px;font-size:12px;font-weight:700;letter-spacing:.08em;text-transform:uppercase;color:var(--muted)}
-.modes{display:flex;flex-wrap:wrap;gap:8px}
-.mode{position:relative;overflow:hidden;display:inline-flex;align-items:center;gap:7px;min-height:44px;padding:8px 14px;border-radius:999px;cursor:pointer;
-  font:inherit;font-size:14.5px;font-weight:600;color:#dfe5ee;border:1px solid var(--line);background:rgba(255,255,255,.05);--b:var(--info);
+.modes{display:grid;grid-template-columns:repeat(auto-fit,minmax(118px,1fr));gap:8px}
+.mode{position:relative;overflow:hidden;display:inline-flex;align-items:center;justify-content:center;gap:7px;min-height:44px;padding:8px 12px;border-radius:12px;cursor:pointer;
+  font:inherit;font-size:13.5px;font-weight:600;color:#dfe5ee;border:1px solid var(--line);background:rgba(255,255,255,.05);--b:var(--info);
   transition:transform .14s ease,background .25s,border-color .25s,color .25s}
 .mode svg{width:17px;height:17px;flex:none;opacity:.85}
 .mode:active{transform:scale(.96)}
-.mode[aria-checked=true]{color:#fff;background:color-mix(in srgb,var(--b) 22%,transparent);border-color:color-mix(in srgb,var(--b) 55%,transparent);box-shadow:0 0 16px -6px var(--b)}
-.mode[data-armed]{background:color-mix(in srgb,var(--b) 30%,transparent);border-color:var(--b);color:#fff}
+.mode[aria-checked=true]{color:#fff;background:color-mix(in srgb,var(--b) 24%,transparent);border-color:color-mix(in srgb,var(--b) 60%,transparent);box-shadow:0 0 16px -6px var(--b)}
+.mode[data-armed]{--b:#f59e0b;background:color-mix(in srgb,#f59e0b 28%,transparent);border-color:#f59e0b;color:#fef3c7}
 /* quick car buttons: compact, two taps each (the host card sends them, Bluetooth first) */
 .car{display:grid;grid-template-columns:repeat(var(--n,4),minmax(0,1fr));gap:8px;margin-top:12px}
 .cb{position:relative;overflow:hidden;display:grid;justify-items:center;gap:3px;min-height:58px;padding:8px 4px;border-radius:15px;cursor:pointer;font:inherit;color:#fff;
@@ -13462,14 +13480,19 @@ var HaEvChargeSheet = class extends HTMLElement {
     const sig = m.options.join("|");
     if (this._modesSig !== sig) {
       this._modesSig = sig;
-      r.modes.innerHTML = m.options.map((o) => `<button type="button" class="mode" role="radio" data-mode="${esc6(o)}" aria-checked="false"><span>${esc6(sheetModeLabel(o))}</span></button>`).join("");
+      r.modes.innerHTML = m.options.map((o) => {
+        const ico5 = MODE_ICONS[o] || "\u26A1";
+        const tone3 = MODE_TONES[o] ? ` style="--b:${MODE_TONES[o]}"` : "";
+        return `<button type="button" class="mode" role="radio" data-mode="${esc6(o)}"${tone3} aria-checked="false"><span>${ico5} ${esc6(sheetModeLabel(o))}</span></button>`;
+      }).join("");
     }
     r.modes.querySelectorAll?.("[data-mode]").forEach((btn) => {
       const o = btn.dataset.mode;
       const armed = this._armed === `mode:${o}`;
+      const ico5 = MODE_ICONS[o] || "\u26A1";
       btn.setAttribute("aria-checked", String(m.mode === o));
       btn.toggleAttribute("data-armed", armed);
-      const label2 = this._busy === o ? "Sender \u2026" : armed ? `Tryk igen (${secs}s): ${sheetModeLabel(o)}` : sheetModeLabel(o);
+      const label2 = this._busy === o ? "Sender \u2026" : armed ? `Tryk igen (${secs}s)` : `${ico5} ${sheetModeLabel(o)}`;
       const span2 = btn.querySelector("span");
       if (span2 && span2.textContent !== label2) span2.textContent = label2;
     });

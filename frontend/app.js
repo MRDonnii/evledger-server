@@ -1391,14 +1391,21 @@ function renderPriceChart() {
   }
 
   const todayDay = new Date(now).getDate();
+  const planEndMs = blocks.length ? Math.max(...blocks.map((b) => new Date(b.end).getTime())) : 0;
   const points = barsData.map((h) => {
     const t0 = new Date(h.start).getTime();
     const t1 = new Date(h.end).getTime();
-    const isPlanned = blocks.some((b) => new Date(b.start).getTime() < t1 && new Date(b.end).getTime() > t0);
+    const matchBlk = blocks.find((b) => new Date(b.start).getTime() < t1 && new Date(b.end).getTime() > t0);
+    const isPlanned = Boolean(matchBlk);
+    const isThrottled = Boolean(matchBlk && matchBlk.throttled);
+    const plannedAmps = matchBlk ? (matchBlk.amps || 16) : 0;
+    const plannedKw = matchBlk ? (matchBlk.kw || 11.0) : 0;
+    const isWaiting = !isPlanned && planEndMs > now && t0 < planEndMs;
     const isSafe = !!(safeWin && t0 < safeWin.e && t1 > safeWin.s);
     const isCheapest = !!(cheapWin && t0 < cheapWin.e && t1 > cheapWin.s);
     if (isPlanned) {
-      simSoc = Math.min(targetSoc, simSoc + (11.0 * h.hoursPerBar * 0.9 / Math.max(capKwh, 1)) * 100);
+      const kwStep = isThrottled && plannedKw > 0 ? plannedKw : 11.0;
+      simSoc = Math.min(targetSoc, simSoc + (kwStep * h.hoursPerBar * 0.9 / Math.max(capKwh, 1)) * 100);
     }
     const d0 = new Date(h.start);
     return {
@@ -1411,6 +1418,10 @@ function renderPriceChart() {
       tomorrow: d0.getDate() !== todayDay,
       price: h.price,
       isPlanned,
+      isThrottled,
+      plannedAmps,
+      plannedKw,
+      isWaiting,
       isSafe,
       isCheapest,
       soc: Math.round(simSoc),
@@ -1423,12 +1434,11 @@ function renderPriceChart() {
       <div id="chart-tooltip" class="chart-tooltip hidden"></div>
     </div>
     <div class="plan-legend">
-      <span><i class="leg-dot" style="background:#22c55e"></i>Planlagt ladning (⚡)</span>
+      <span><i class="leg-dot" style="background:#22c55e"></i>⚡ Fuld ladning (16 A)</span>
+      <span><i class="leg-dot" style="background:#f59e0b"></i>🔽 Reduceret styrke</span>
+      <span><i class="leg-dot" style="background:#a78bfa"></i>⏸️ Venter (pause)</span>
       <span><i class="leg-dot" style="background:#7dd3fc"></i>🛡️ Tryg ladning</span>
       <span><i class="leg-dot" style="background:#86efac"></i>⭐ Absolut billigst</span>
-      <span><i class="leg-dot" style="background:#38bdf8"></i>Billig strøm</span>
-      <span><i class="leg-dot" style="background:#64748b"></i>Normal pris</span>
-      <span><i class="leg-dot" style="background:#f97316"></i>Dyr strøm</span>
       <span><i class="leg-dot" style="background:#a5b4fc"></i>Forventet batteri (SoC %)</span>
     </div>
   `;
@@ -1520,17 +1530,20 @@ function renderPriceChart() {
         ctx.fillRect(x0, padT, stepX, plotH);
       }
       if (pt.isPlanned) {
-        ctx.fillStyle = "rgba(34, 197, 94, 0.11)";
+        ctx.fillStyle = pt.isThrottled ? "rgba(245, 158, 11, 0.18)" : "rgba(34, 197, 94, 0.14)";
+        ctx.fillRect(x0, padT, stepX, plotH);
+      } else if (pt.isWaiting) {
+        ctx.fillStyle = "rgba(167, 139, 250, 0.08)";
         ctx.fillRect(x0, padT, stepX, plotH);
       }
 
       const isHov = i === hoverIdx;
       const baseCol = pt.isPlanned
-        ? "#22c55e"
-        : (pt.price <= avgP * 0.85 ? "#38bdf8" : (pt.price >= avgP * 1.18 ? "#f97316" : "#64748b"));
+        ? (pt.isThrottled ? "#f59e0b" : "#22c55e")
+        : (pt.isWaiting ? "#8b5cf6" : (pt.price <= avgP * 0.85 ? "#38bdf8" : (pt.price >= avgP * 1.18 ? "#f97316" : "#64748b")));
 
       ctx.fillStyle = baseCol;
-      ctx.globalAlpha = isHov ? 1.0 : (pt.isPlanned ? 0.9 : 0.62);
+      ctx.globalAlpha = isHov ? 1.0 : (pt.isPlanned ? 0.92 : (pt.isWaiting ? 0.42 : 0.62));
       ctx.beginPath();
       if (ctx.roundRect) {
         ctx.roundRect(bx, topY, bw, bh, [5, 5, 2, 2]);
@@ -1540,17 +1553,22 @@ function renderPriceChart() {
       ctx.fill();
       ctx.globalAlpha = 1.0;
 
+      if (pt.isWaiting) {
+        ctx.fillStyle = "rgba(167, 139, 250, 0.75)";
+        ctx.fillRect(bx, padT + plotH - 3, bw, 3);
+      }
+
       if (isHov) {
         ctx.strokeStyle = "#ffffff";
         ctx.lineWidth = 1.5;
         ctx.stroke();
       }
 
-      if (pt.isPlanned && (!is15m || i === 0 || !points[i - 1]?.isPlanned)) {
-        ctx.fillStyle = "#86efac";
+      if (pt.isPlanned && (!is15m || i === 0 || !points[i - 1]?.isPlanned || points[i - 1]?.isThrottled !== pt.isThrottled)) {
+        ctx.fillStyle = pt.isThrottled ? "#fcd34d" : "#86efac";
         ctx.font = "11px system-ui, sans-serif";
         ctx.textAlign = "center";
-        ctx.fillText("⚡", x0 + stepX / 2, Math.max(padT + 11, topY - 5));
+        ctx.fillText(pt.isThrottled ? "🔽" : "⚡", x0 + stepX / 2, Math.max(padT + 11, topY - 5));
       }
 
       const showLbl = chartRangeHours >= 168
@@ -1648,7 +1666,7 @@ function renderPriceChart() {
       <div class="chart-tt-row"><span>Elpris</span><strong>${fmtKr(pt.price)}/kWh</strong></div>
       <div class="chart-tt-row"><span>Niveau</span><span class="muted">${diffTxt}</span></div>
       <div class="chart-tt-row"><span>Forventet batteri</span><strong style="color:#a5b4fc">${pt.soc} %</strong></div>
-      <div class="chart-tt-badge ${pt.isPlanned ? "plan" : "idle"}">${pt.isPlanned ? "⚡ Planlagt ladning i denne time" : "Pause — venter på billigere strøm"}</div>
+      <div class="chart-tt-badge ${pt.isPlanned ? "plan" : "idle"}" style="${pt.isThrottled ? "background:rgba(245,158,11,.22);color:#fcd34d" : (pt.isWaiting ? "background:rgba(167,139,250,.22);color:#ddd6fe" : "")}">${pt.isPlanned ? (pt.isThrottled ? `🔽 Reduceret ladning (~${pt.plannedAmps} A · ${String(pt.plannedKw).replace(".", ",")} kW)` : `⚡ Fuld ladning (${pt.plannedAmps || 16} A · ${String(pt.plannedKw || 11).replace(".", ",")} kW)`) : (pt.isWaiting ? "⏸️ Venter på billigere strøm (pause i planen)" : "Ikke planlagt i denne periode")}</div>
     `;
     tip.classList.remove("hidden");
     const cx = padL + idx * stepX + stepX / 2;

@@ -866,15 +866,20 @@ class ChargingEngine:
             top_up_window_h=float(v.get("top_up_window_h", 3.0)),
         )
         sched = plan_core.build_schedule(inp, now_local.astimezone(UTC))
-        blocks = [
-            {
+        blocks = []
+        for b in sched.blocks:
+            dur_h = max(0.05, (b.end - b.start).total_seconds() / 3600.0)
+            b_kw = b.kwh / dur_h
+            b_amps = max(6, min(16, round((b_kw * 1000.0) / (3 * 230.0))))
+            blocks.append({
                 "start": b.start.astimezone(LOCAL_TZ).isoformat(),
                 "end": b.end.astimezone(LOCAL_TZ).isoformat(),
                 "kwh": round(b.kwh, 2),
                 "cost": round(b.cost, 2),
-            }
-            for b in sched.blocks
-        ]
+                "kw": round(b_kw, 1),
+                "amps": b_amps,
+                "throttled": b_kw < (11.0 * 0.92),
+            })
         nxt = sched.next_block(now_local.astimezone(UTC))
         return {
             "effective_target_soc": eff_target,

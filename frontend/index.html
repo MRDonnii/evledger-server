@@ -413,7 +413,12 @@
                   <label>Skybuffer ved solladning (sekunder)<input id="s-cloud-buf" type="number" min="0" max="600" step="15" /></label>
                 </div>
                 <div class="form-row">
-                  <label class="inline-check" style="grid-column:1 / -1;color:#fde68a"><input type="checkbox" id="s-dry-run" /> <span>🧪 <strong>Prøvekørsel (Dry-Run)</strong> — beregn planer og vis hvad der ville ske uden at sende kommandoer til ladeboksen</span></label>
+                  <div style="grid-column:1 / -1;padding:10px 12px;border-radius:10px;background:rgba(245,158,11,.08);border:1px solid rgba(251,191,36,.28)">
+                    <label class="inline-check" style="color:#fde68a;margin:0"><input type="checkbox" id="s-dry-run" /> <span>🧪 <strong>Prøvekørsel / Test-tilstand (Dry-Run)</strong></span></label>
+                    <p class="muted small" style="margin:6px 0 0 26px;line-height:1.4">
+                      Når denne er slået til, <strong>beregner EV Ledger stadig alle ladeplaner</strong> ud fra elpriser, solceller og sikringer, men <strong>sender ingen rigtige start-, stop-, ampere- eller ladegrænse-kommandoer</strong> til ladeboksen eller bilen. I stedet vises på Overblikket præcis hvad den <em>ville</em> have gjort (fx <em>"Ville starte ladning ved 16 A"</em>). Brug den kun til at teste en opsætning — i normal drift skal den være <strong>slået fra</strong>.
+                    </p>
+                  </div>
                 </div>
                 <div class="form-row">
                   <label class="inline-check"><input type="checkbox" id="s-refund-enabled" /> <span>Aktivér dansk elrefusion (pt. slået fra i DK frem til 2028)</span></label>

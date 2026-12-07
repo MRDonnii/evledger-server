@@ -364,10 +364,31 @@ class ZaptecChargerDriver(ChargerDriver):
             return ChargerTelemetry(state=ChargerState.UNKNOWN, online=False)
 
     async def start(self) -> bool:
-        return await self._send_command(501)
+        if await self._send_command(501):
+            return True
+        # When awaiting authorization (Connected_Requesting / Code 519 on 501),
+        # Zaptec requires /authorizecharge rather than ResumeCharging.
+        return await self._authorize_charge()
 
     async def stop(self) -> bool:
         return await self._send_command(502)
+
+    async def _authorize_charge(self) -> bool:
+        if not self.charger_id:
+            return False
+        try:
+            async with httpx.AsyncClient(timeout=12.0) as client:
+                tok = await self._ensure_token(client)
+                r = await client.post(
+                    f"{self.BASE_URL}/api/chargers/{self.charger_id}/authorizecharge",
+                    headers={"Authorization": f"Bearer {tok}"},
+                )
+                if r.status_code not in (200, 202, 204):
+                    _LOGGER.warning("Zaptec authorizecharge failed (%s): %s", r.status_code, r.text[:200])
+                return r.status_code in (200, 202, 204)
+        except Exception as err:
+            _LOGGER.warning("Zaptec authorizecharge error: %s", err)
+            return False
 
     async def _send_command(self, cmd_id: int) -> bool:
         if not self.charger_id:

@@ -287,7 +287,7 @@ class EvLedgerVehicleSensor(CoordinatorEntity[EvLedgerServerCoordinator], Sensor
                 "preheat_enabled": cm.get("preheat_enabled", True),
                 **adv,
             }
-        if self._field != "charge_status":
+        if self._field not in ("charge_status", "next_charge_start"):
             return None
         return {
             "charge_mode": v.get("charge_mode"),
@@ -301,4 +301,5 @@ class EvLedgerVehicleSensor(CoordinatorEntity[EvLedgerServerCoordinator], Sensor
             "next_start": v.get("next_start"),
             "next_end": v.get("next_end"),
             "blocks": v.get("blocks"),
+            "slot_minutes": 15,
         }

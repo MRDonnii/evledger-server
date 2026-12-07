@@ -10199,7 +10199,8 @@ var ThTeslaDashboardCard = class extends HTMLElement {
       r.carImg.src = this._url(heroPhoto || v.image) || ttdCarArt(v.body, v.paint);
     }
     this._attrSet(r.carImg, "data-photo", !!heroPhoto && ttdOpaque(heroPhoto));
-    const flowing = !!cfg.cable && m.charge.active && !!cfg.chargeImage;
+    const liveChg = m.charge.power != null ? (m.charge.power > 0.12 || (m.charge.active && m.charge.power >= 0.05)) : m.charge.active;
+    const flowing = !!cfg.cable && liveChg && !!cfg.chargeImage;
     this._placeCable(r.heroCable, r.carImg, flowing && heroPhoto === cfg.chargeImage, "YMax");
     if (r.chargeArt) {
       const photo = m.charge.plugged ? cfg.chargeImage || cfg.parkedImage : cfg.parkedImage;
@@ -11886,10 +11887,10 @@ var TPV_STYLES = `
 .pv-dash .qc-b:hover{background:var(--tdc-hover)}
 /* the status line under the hero: manual hold and what is wrong, only when there is something to say */
 .pv-notes{display:grid;gap:8px;margin:2px 0 14px}
-.pv-hero-flow{position:absolute;left:0;right:0;bottom:0;height:108px;pointer-events:none;z-index:4;overflow:visible}
+.pv-hero-flow{position:absolute;left:0;right:0;bottom:2px;height:46px;pointer-events:none;z-index:4;overflow:visible}
 .pv-hf-stage{position:relative;width:100%;height:100%}
 .pv-hf-svg{position:absolute;inset:0;width:100%;height:100%;overflow:visible}
-.pv-hf-node{position:absolute;transform:translate(-50%,-50%);display:flex;align-items:center;gap:9px;padding:7px 13px;border-radius:14px;background:linear-gradient(145deg,rgba(17,26,46,.92),rgba(9,15,29,.92));border:1px solid rgba(148,163,184,.24);color:#e2e8f0;font-size:12px;backdrop-filter:blur(10px);box-shadow:0 10px 26px rgba(0,0,0,.44);white-space:nowrap;transition:border-color .25s,box-shadow .25s,background .25s}
+.pv-hf-node{position:relative;display:inline-flex;align-items:center;gap:7px;padding:5px 11px;border-radius:999px;background:linear-gradient(145deg,rgba(15,23,42,.88),rgba(9,15,29,.9));border:1px solid rgba(148,163,184,.24);color:#e2e8f0;font-size:11.5px;backdrop-filter:blur(12px);box-shadow:0 6px 18px rgba(0,0,0,.38);white-space:nowrap;transition:border-color .25s,box-shadow .25s,background .25s}.pv-hf-dock{position:relative;display:flex;align-items:center;justify-content:center;gap:10px;width:100%;height:100%;padding:0 10px;box-sizing:border-box}.pv-hf-wire{position:relative;width:44px;height:2px;border-radius:2px;background:rgba(148,163,184,.32);overflow:hidden;flex:0 0 auto}.pv-hf-wire.on{background:linear-gradient(90deg,var(--wc,#4ade80),rgba(255,255,255,.75),var(--wc,#4ade80));background-size:200% 100%;animation:pvhf-pulse 1.2s linear infinite;box-shadow:0 0 8px var(--wc,#4ade80)}@keyframes pvhf-pulse{0%{background-position:200% 0}100%{background-position:0 0}}
 .pv-hf-node.wallbox{border-color:rgba(56,189,248,.45)}
 .pv-hf-node.wallbox.charging{border-color:rgba(74,222,128,.8);background:linear-gradient(145deg,rgba(16,46,35,.92),rgba(9,25,22,.92));box-shadow:0 0 22px rgba(74,222,128,.28),0 10px 24px rgba(0,0,0,.44)}
 .pv-hf-node.wallbox.solar{border-color:rgba(250,204,21,.84);background:linear-gradient(145deg,rgba(50,40,12,.92),rgba(26,20,8,.92));box-shadow:0 0 22px rgba(250,204,21,.28),0 10px 24px rgba(0,0,0,.44)}
@@ -12365,7 +12366,7 @@ function definePremium(Base) {
       const r = this._r;
       const pv2 = this._pv;
       if (pv2?.heroFlow && this._hass) {
-        const chg = !!(m.status?.charging || m.charge?.active);
+        const rawChg = !!(m.status?.charging || m.charge?.active);
         const plg = !!(m.status?.plugged || m.charge?.plugged);
         const heroCar = r.hero?.querySelector?.(".hero-car");
         const cfgEnt = this._cfg?.entities || {};
@@ -12388,8 +12389,9 @@ function definePremium(Base) {
         const battW = rawBatt != null && String(battWSt?.attributes?.unit_of_measurement || "").toLowerCase() === "kw" ? rawBatt * 1000 : rawBatt;
         const battSoc = numVal(battSocSt);
         const rawChPwr = numVal(chPwrSt);
-        const chPowerW = rawChPwr != null ? (String(chPwrSt?.attributes?.unit_of_measurement || "").toLowerCase() === "kw" ? rawChPwr * 1000 : rawChPwr) : (chg ? 11000 : 0);
+        const chPowerW = rawChPwr != null ? (String(chPwrSt?.attributes?.unit_of_measurement || "").toLowerCase() === "kw" ? rawChPwr * 1000 : rawChPwr) : (rawChg ? 11000 : 0);
         const chAmps = numVal(chCurSt);
+        const chg = rawChPwr != null ? (chPowerW > 120 || (chAmps != null && chAmps >= 0.8) || (rawChg && chPowerW >= 50)) : (rawChg || (chAmps != null && chAmps >= 0.8));
         const hasSolar = solW != null && (solW > 10 || solSt?.attributes?.has_solar === true || !!cfgEnt.solar_power);
         const hasBattery = (battW != null || battSoc != null) && (!!cfgEnt.home_battery_power || !!cfgEnt.home_battery_soc || (battSoc != null && battSoc > 0) || (battW != null && Math.abs(battW) > 10));
         const solActive = chg && hasSolar && (solW || 0) > 150;
@@ -12427,55 +12429,18 @@ function definePremium(Base) {
           if (hasSolar) sources.push({ key: "solar", label: "Solceller", sub: fmtW(solW) || "0 W", active: solActive, col: "#facc15", glow: "#fef08a", ico: mkSol(solActive) });
           sources.push({ key: "grid", label: "Elnet", sub: fmtW(gridW) || (chg ? fmtW(chPowerW) : "Klar"), active: gridActive, col: "#4ade80", glow: "#86efac", ico: mkGrid(gridActive) });
           if (hasBattery) sources.push({ key: "battery", label: "Batteri", sub: [battSoc != null ? `${Math.round(battSoc)}%` : "", fmtW(battW)].filter(Boolean).join(" · ") || "Klar", active: battActive, col: "#38bdf8", glow: "#bae6fd", ico: mkBat(battSoc, battActive) });
-          const ys = sources.length === 1 ? [58] : (sources.length === 2 ? [30, 82] : [20, 56, 90]);
           const wbSub = chg ? `${fmtW(chPowerW)}${chAmps && chAmps >= 1 ? ` · ${Math.round(chAmps)} A` : ""}` : "Tilsluttet";
           const wbIco = mkWb(mainCol, chg);
-          const carPath = `M ${wbX},${wbY - 24} C ${wbX},22 ${vx},22 ${vx},0`;
-          const srcPaths = sources.map((s, idx) => {
-            const sy = ys[idx];
-            const d = `M ${srcX - 62},${sy} C ${srcX - 115},${sy} ${wbX + 112},${wbY} ${wbX + 64},${wbY}`;
-            const pid = `pvhf-s-${s.key}`;
-            return `
-              <path d="${d}" fill="none" stroke="rgba(15,23,42,.78)" stroke-width="7" stroke-linecap="round" />
-              <path id="${pid}" d="${d}" fill="none" stroke="${s.active ? s.col : "rgba(148,163,184,.34)"}" stroke-width="${s.active ? "3.2" : "2.2"}" stroke-linecap="round" stroke-dasharray="${s.active ? "none" : "5 6"}" ${s.active ? 'filter="url(#pvhf-glow)"' : ""} />
-              ${s.active ? `
-                <circle r="4.4" fill="${s.glow}" filter="url(#pvhf-glow)">
-                  <animateMotion dur="${flowDur}" repeatCount="indefinite" keyPoints="0;1" keyTimes="0;1" calcMode="linear"><mpath href="#${pid}"/></animateMotion>
-                </circle>
-                <circle r="2.8" fill="#ffffff" opacity="0.9">
-                  <animateMotion dur="${flowDur}" begin="${(parseFloat(flowDur) / 2).toFixed(2)}s" repeatCount="indefinite" keyPoints="0;1" keyTimes="0;1" calcMode="linear"><mpath href="#${pid}"/></animateMotion>
-                </circle>
-              ` : ""}
-            `;
-          }).join("");
-          const srcNodes = sources.map((s, idx) => `
-            <div class="pv-hf-node ${s.key} ${s.active ? "active" : ""}" style="left:${(srcX / 6).toFixed(1)}%;top:${ys[idx]}px">
+          const srcNodes = sources.map((s) => `
+            <span class="pv-hf-wire ${s.active ? "on" : ""}" style="--wc:${s.col}"></span>
+            <div class="pv-hf-node ${s.key} ${s.active ? "active" : ""}">
               <span class="pv-hf-ico">${s.ico}</span>
               <div class="pv-hf-txt"><b>${s.label}</b><small>${s.sub}</small></div>
             </div>
           `).join("");
           const html = `
-            <div class="pv-hf-stage">
-              <svg class="pv-hf-svg" viewBox="0 0 600 108" preserveAspectRatio="none" aria-hidden="true">
-                <defs>
-                  <filter id="pvhf-glow" x="-40%" y="-40%" width="180%" height="180%">
-                    <feGaussianBlur stdDeviation="2.8" result="b" />
-                    <feMerge><feMergeNode in="b" /><feMergeNode in="SourceGraphic" /></feMerge>
-                  </filter>
-                </defs>
-                <path d="${carPath}" fill="none" stroke="rgba(15,23,42,.82)" stroke-width="8" stroke-linecap="round" />
-                <path id="pvhf-car" d="${carPath}" fill="none" stroke="${mainCol}" stroke-width="${chg ? "3.6" : "2.4"}" stroke-linecap="round" stroke-dasharray="${chg ? "none" : "5 6"}" ${chg ? 'filter="url(#pvhf-glow)"' : ""} />
-                ${chg ? `
-                  <circle r="4.5" fill="#ffffff" filter="url(#pvhf-glow)">
-                    <animateMotion dur="${flowDur}" repeatCount="indefinite" keyPoints="0;1" keyTimes="0;1" calcMode="linear"><mpath href="#pvhf-car"/></animateMotion>
-                  </circle>
-                  <circle r="3.2" fill="${mainCol}">
-                    <animateMotion dur="${flowDur}" begin="${(parseFloat(flowDur) / 2).toFixed(2)}s" repeatCount="indefinite" keyPoints="0;1" keyTimes="0;1" calcMode="linear"><mpath href="#pvhf-car"/></animateMotion>
-                  </circle>
-                ` : ""}
-                ${srcPaths}
-              </svg>
-              <div class="pv-hf-node wallbox ${chg ? (solActive && !gridActive ? "solar" : "charging") : ""}" style="left:${(wbX / 6).toFixed(1)}%;top:${wbY}px">
+            <div class="pv-hf-dock">
+              <div class="pv-hf-node wallbox ${chg ? (solActive && !gridActive ? "solar" : "charging") : ""}">
                 <span class="pv-hf-ico">${wbIco}</span>
                 <div class="pv-hf-txt"><b>Ladeboks</b><small>${wbSub}</small></div>
               </div>

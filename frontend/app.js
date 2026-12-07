@@ -593,7 +593,7 @@ function renderHeroCockpit() {
         <div class="hc-car-wrap">
           <img src="${carImg}" onerror="this.onerror=null;this.src='${fallbackImg}'" alt="${v.name}" class="hc-car-img ${charging ? "is-charging" : ""}" />
           ${(charging || plugged) && carImg.endsWith("_charging.webp") ? `
-            <svg class="hc-car-cable-overlay" viewBox="0 0 1376 768" aria-hidden="true">
+            <svg class="hc-car-cable-overlay ${charging ? "" : "wait"}" viewBox="0 0 1376 768" aria-hidden="true">
               <defs>
                 <filter id="hc-car-glow" x="-30%" y="-30%" width="160%" height="160%">
                   <feGaussianBlur stdDeviation="4" result="b"/><feMerge><feMergeNode in="b"/><feMergeNode in="SourceGraphic"/></feMerge>

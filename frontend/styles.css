@@ -1088,6 +1088,10 @@ body {
   height: 100%;
   pointer-events: none;
 }
+.hc-car-cable-overlay.wait {
+  animation: hc-cable-wait 3.6s ease-in-out infinite;
+}
+@keyframes hc-cable-wait { 0%, 100% { opacity: 0.52; } 50% { opacity: 1; } }
 .hc-flow-stage {
   position: relative;
   width: 100%;

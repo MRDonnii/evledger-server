@@ -517,7 +517,7 @@
               </div>
             ` : "";
             const acts = [
-              bridgeOpt ? `<button type="button" class="pc-chip active" data-plan-target="${bridgeOpt.bridge_target_soc}">🌉 Sæt bro-mål (${bridgeOpt.bridge_target_soc} %)</button>` : "",
+              bridgeOpt ? `<button type="button" class="pc-chip active" data-plan-target="${bridgeOpt.bridge_target_soc}">🔋 Lad kun til ${bridgeOpt.bridge_target_soc} % (midlertidigt)</button>` : "",
               (stretchAdv && stretchAdv.recommended && Math.round(Number(a.target_soc || 80)) !== stretchAdv.suggested_soc) ? `<button type="button" class="pc-chip active" data-plan-target="${stretchAdv.suggested_soc}">🔋 Sæt mål til ${stretchAdv.suggested_soc} %</button>` : "",
               stratNow !== "daily" ? `<button type="button" class="pc-chip active" data-plan-strat="daily">⚡ Skift tilbage til i morgen kl. ${esc(rdyStr)}</button>` : "",
             ].filter(Boolean).join("");

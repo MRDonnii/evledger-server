@@ -1,0 +1,42 @@
+# Elpris-graf med EV Ledger-ladeoverlay & Sparetilstand (`custom:th-electricity-price-card`)
+# Kræver JavaScript-modulet: /local/ha-smart-home-cards/ha-smart-home-cards.js
+# Udskift `my_ev` med dit eget bil-slug og `my_charger` med din egen lader.
+#
+# Sådan virker det:
+# - Når bilen er sat til ladekablet (`plugged_in = on`), tegnes bilens planlagte lade-blokke
+#   automatisk ovenpå prissøjlerne (grøn = fuld ladning, orange = reduceret styrke) med et
+#   pulserende elbil-logo, der følger den aktuelle søjle.
+# - Når bilen IKKE er sat til, vises kun elpriserne og de billigste timer (samt evt. Sparetilstand).
+# - Udelad `power_save` (eller sæt `power_save: false`), hvis du ikke bruger Sparetilstand.
+
+type: custom:th-electricity-price-card
+fill_height: true
+planned: true
+next_cheap: true
+days: false
+charge_panel: false
+# Valgfri: vis også Sparetilstand-overlay på samme graf
+power_save: sensor.sparetilstand_plan
+charge:
+  name: Min Elbil
+  plan: sensor.my_ev_next_charge_start
+  mode: select.my_ev_charge_mode
+  cost: sensor.my_ev_planned_charge_cost
+  energy: sensor.my_ev_planned_charge_energy
+  cable: binary_sensor.my_ev_plugged_in
+  tracker: device_tracker.my_ev_location
+  charger_mode: sensor.my_charger_charger_mode
+  charging: binary_sensor.my_ev_charging
+  soc: sensor.my_ev_battery_level
+  target: sensor.my_ev_plan_target_soc
+classic:
+  type: custom:ha-electricity-price-card
+  source: auto
+  stromligning_current: sensor.stromligning_current_price_vat
+  stromligning_tomorrow: binary_sensor.stromligning_tomorrow_available_vat
+  stromligning_forecast: sensor.stromligning_forecasts_vat
+  fill_height: true
+  show_header: true
+  high_price_animation: true
+  force_price_animation: true
+  charge_plan_entity: sensor.my_ev_next_charge_start

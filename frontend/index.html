@@ -413,10 +413,10 @@
                   <label>Skybuffer ved solladning (sekunder)<input id="s-cloud-buf" type="number" min="0" max="600" step="15" /></label>
                 </div>
                 <div class="form-row">
-                  <div style="grid-column:1 / -1;padding:10px 12px;border-radius:10px;background:rgba(245,158,11,.08);border:1px solid rgba(251,191,36,.28)">
-                    <label class="inline-check" style="color:#fde68a;margin:0"><input type="checkbox" id="s-dry-run" /> <span>🧪 <strong>Prøvekørsel / Test-tilstand (Dry-Run)</strong></span></label>
+                  <div style="grid-column:1 / -1;padding:11px 13px;border-radius:10px;background:rgba(239,68,68,.09);border:1px solid rgba(248,113,113,.38)">
+                    <label class="inline-check" style="color:#fecaca;margin:0"><input type="checkbox" id="s-dry-run" /> <span>⚠️ <strong>Prøvekørsel / Test-tilstand (Dry-Run)</strong> — <span style="color:#fca5a5">Bilen lader IKKE når denne er slået til!</span></span></label>
                     <p class="muted small" style="margin:6px 0 0 26px;line-height:1.4">
-                      Når denne er slået til, <strong>beregner EV Ledger stadig alle ladeplaner</strong> ud fra elpriser, solceller og sikringer, men <strong>sender ingen rigtige start-, stop-, ampere- eller ladegrænse-kommandoer</strong> til ladeboksen eller bilen. I stedet vises på Overblikket præcis hvad den <em>ville</em> have gjort (fx <em>"Ville starte ladning ved 16 A"</em>). Brug den kun til at teste en opsætning — i normal drift skal den være <strong>slået fra</strong>.
+                      Når denne er slået til, <strong>bliver bilen ikke ladet</strong>. EV Ledger beregner kun ladeplaner og simulerer på Overblikket, hvad den <em>ville</em> have gjort, uden at sende kommandoer til ladeboksen. Kræver bekræftelse at slå til — i daglig drift skal den altid være <strong>slået fra</strong>.
                     </p>
                   </div>
                 </div>

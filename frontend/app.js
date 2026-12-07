@@ -547,7 +547,7 @@ function renderHeroCockpit() {
 
   heroEl.className = `card hero-cockpit ${statusCls}`;
   heroEl.innerHTML = `
-    ${state.dry_run ? `<div style="margin-bottom:10px;padding:9px 13px;border-radius:12px;background:rgba(245,158,11,.16);border:1px solid rgba(251,191,36,.45);display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap;font-size:12.5px;color:#fde68a"><span>🧪 <strong>Prøvekørsel (Dry-Run) er aktiv</strong> — EV Ledger beregner alt, men sender ingen kommandoer til ladeboksen.${ch?.shadow_action ? ` (${escapeHtml(ch.shadow_action)})` : ""}</span><button type="button" class="dep-chip active" onclick="toggleDryRun(false)">Slå Dry-Run fra</button></div>` : ""}
+    ${state.dry_run ? `<div style="margin-bottom:10px;padding:10px 14px;border-radius:12px;background:rgba(239,68,68,.18);border:1px solid rgba(248,113,113,.55);display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap;font-size:13px;color:#fecaca"><span>⚠️ <strong>ADVARSEL: Prøvekørsel (Dry-Run) er AKTIV — BILEN BLIVER IKKE LADET!</strong> EV Ledger simulerer kun og sender ingen kommandoer til ladeboksen.${ch?.shadow_action ? ` (${escapeHtml(ch.shadow_action)})` : ""}</span><button type="button" class="btn danger small" onclick="toggleDryRun(false)">Slå Dry-Run fra nu</button></div>` : ""}
     <div class="hc-top">
       <div>
         <div class="hc-title-row">
@@ -2148,7 +2148,16 @@ let cachedTrips = [];
 let cachedHistSummary = null;
 let histChartMode = "kwh";
 
+const DRY_RUN_CONFIRM_MSG = "⚠️ ADVARSEL: Hvis du slår Prøvekørsel (Dry-Run) til, BLIVER BILEN IKKE LADET automatisk!\n\nEV Ledger simulerer kun ladeplaner og sender ingen start-, stop- eller ampere-kommandoer til ladeboksen.\n\nEr du sikker på, at du vil slå Dry-Run til?";
+
+document.getElementById("s-dry-run")?.addEventListener("change", (e) => {
+  if (e.target.checked && !confirm(DRY_RUN_CONFIRM_MSG)) {
+    e.target.checked = false;
+  }
+});
+
 window.toggleDryRun = async function (on) {
+  if (on && !confirm(DRY_RUN_CONFIRM_MSG)) return;
   await api("/api/settings", { method: "PUT", body: JSON.stringify({ dry_run: on ? "true" : "false" }) });
   await refreshAll();
 };

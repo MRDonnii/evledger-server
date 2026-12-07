@@ -559,34 +559,21 @@ function renderHeroCockpit() {
   heroEl.className = `card hero-cockpit ${statusCls}`;
   heroEl.innerHTML = `
     ${state.dry_run ? `<div style="margin-bottom:10px;padding:10px 14px;border-radius:12px;background:rgba(239,68,68,.18);border:1px solid rgba(248,113,113,.55);display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap;font-size:13px;color:#fecaca"><span>⚠️ <strong>ADVARSEL: Prøvekørsel (Dry-Run) er AKTIV — BILEN BLIVER IKKE LADET!</strong> EV Ledger simulerer kun og sender ingen kommandoer til ladeboksen.${ch?.shadow_action ? ` (${escapeHtml(ch.shadow_action)})` : ""}</span><button type="button" class="btn danger small" onclick="toggleDryRun(false)">Slå Dry-Run fra nu</button></div>` : ""}
-    <div class="hc-top">
-      <div>
+    <div class="hc-grid">
+      <div class="hc-info-col">
         <div class="hc-title-row">
           <h2 class="hc-name">${v.name}</h2>
           <span class="hc-pill ${statusCls}"><i class="hc-dot"></i>${statusLabel}</span>
         </div>
-        <div class="muted small">${v.model_key === "tesla_m3_rwd_lfp_60" ? "Tesla Model 3 RWD (LFP)" : (v.model_key || "Elbil")} · ${v.capacity_kwh} kWh · Sidst opdateret ${lastSync}</div>
+        <div class="hc-model-sub">${v.model_key === "tesla_m3_rwd_lfp_60" ? "Tesla Model 3 RWD (LFP)" : (v.model_key || "Elbil")} · ${v.capacity_kwh} kWh</div>
+        <div class="hc-updated">Sidst opdateret ${lastSync}</div>
       </div>
-      <div class="hc-energy-pills">
-        ${hasSolar ? `<span class="hc-epill solar">☀️ Sol <strong>${fmtW(pvW)}</strong></span>` : ""}
-        ${hasBattery ? `<span class="hc-epill" style="border-color:rgba(56,189,248,.4);color:#bae6fd">🔋 Batteri <strong>${battSoc != null ? `${battSoc}%` : fmtW(battW)}</strong></span>` : ""}
-        <span class="hc-epill grid">🔌 Elnet <strong>${fmtW(gridW)}</strong></span>
-        <span class="hc-epill house">🏠 Hus <strong>${fmtW(houseW)}</strong></span>
-      </div>
-    </div>
 
-    <div class="hc-grid">
-      <div class="hc-ring-col">
-        <svg class="hc-ring-svg" viewBox="0 0 130 130">
-          <circle cx="65" cy="65" r="54" fill="none" stroke="rgba(148,163,184,0.16)" stroke-width="10" />
-          <circle cx="65" cy="65" r="54" fill="none" stroke="${ringCol}" stroke-width="10" stroke-linecap="round"
-            stroke-dasharray="${dash.toFixed(1)} ${circ.toFixed(1)}" transform="rotate(-90 65 65)" />
-        </svg>
-        <div class="hc-ring-text">
-          <div class="hc-soc">${soc}<span>%</span></div>
-          <div class="muted small">${rangeKm != null ? `${rangeKm} km` : ""}</div>
-          <div class="hc-target">Mål ${targetSoc} %</div>
-        </div>
+      <div class="hc-facts">
+        <div class="hc-fact"><span>Kilometerstand</span><strong>${odoKm != null ? `${odoKm.toLocaleString("da-DK")} km` : "–"}</strong></div>
+        <div class="hc-fact"><span>Ladeeffekt</span><strong>${charging ? `${(chPowerW / 1000).toFixed(1).replace(".", ",")} kW` : "0,0 kW"}</strong></div>
+        <div class="hc-fact"><span>Klar senest</span><strong>${v.ready_by || "07:00"}</strong></div>
+        <div class="hc-fact"><span>Elpris nu</span><strong>${priceNow}</strong></div>
       </div>
 
       <div class="hc-car-stage">
@@ -621,11 +608,25 @@ function renderHeroCockpit() {
         ` : ""}
       </div>
 
-      <div class="hc-facts">
-        <div class="hc-fact"><span>Kilometerstand</span><strong>${odoKm != null ? `${odoKm.toLocaleString("da-DK")} km` : "–"}</strong></div>
-        <div class="hc-fact"><span>Ladeeffekt</span><strong>${charging ? `${(chPowerW / 1000).toFixed(1).replace(".", ",")} kW` : "0,0 kW"}</strong></div>
-        <div class="hc-fact"><span>Klar senest</span><strong>${v.ready_by || "07:00"}</strong></div>
-        <div class="hc-fact"><span>Elpris nu</span><strong>${priceNow}</strong></div>
+      <div class="hc-ring-wrap">
+        <div class="hc-energy-pills">
+          ${hasSolar ? `<span class="hc-epill solar">☀️ Sol <strong>${fmtW(pvW)}</strong></span>` : ""}
+          ${hasBattery ? `<span class="hc-epill" style="border-color:rgba(56,189,248,.4);color:#bae6fd">🔋 Batteri <strong>${battSoc != null ? `${battSoc}%` : fmtW(battW)}</strong></span>` : ""}
+          <span class="hc-epill grid">🔌 Elnet <strong>${fmtW(gridW)}</strong></span>
+          <span class="hc-epill house">🏠 Hus <strong>${fmtW(houseW)}</strong></span>
+        </div>
+        <div class="hc-ring-col">
+          <svg class="hc-ring-svg" viewBox="0 0 130 130">
+            <circle cx="65" cy="65" r="54" fill="none" stroke="rgba(148,163,184,0.12)" stroke-width="5.5" />
+            <circle cx="65" cy="65" r="54" fill="none" stroke="${ringCol}" stroke-width="5.5" stroke-linecap="round"
+              stroke-dasharray="${dash.toFixed(1)} ${circ.toFixed(1)}" transform="rotate(-90 65 65)" />
+          </svg>
+          <div class="hc-ring-text">
+            <div class="hc-soc">${soc}<span>%</span></div>
+            <div class="muted small">${rangeKm != null ? `${rangeKm} km` : ""}</div>
+            <div class="hc-target">Mål ${targetSoc} %</div>
+          </div>
+        </div>
       </div>
     </div>
     ${v.supports_commands ? (() => {

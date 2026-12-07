@@ -3,12 +3,12 @@ from __future__ import annotations
 
 import re
 
-# Ordered keyword rules -> /static/cars/<file>.svg
+# Ordered keyword rules -> /static/cars/<file>
 MODEL_IMAGE_RULES: list[tuple[tuple[str, ...], str]] = [
-    (("model_3", "model 3", "m3_", "tesla_m3"), "/static/cars/tesla_model_3.svg"),
-    (("model_y", "model y", "my_", "tesla_my"), "/static/cars/tesla_model_y.svg"),
-    (("model_s", "model s", "ms_", "tesla_ms"), "/static/cars/tesla_model_s.svg"),
-    (("model_x", "model x", "mx_", "tesla_mx"), "/static/cars/tesla_model_x.svg"),
+    (("model_3", "model 3", "m3_", "tesla_m3", "tesla", "energitte", "gokarten"), "/static/cars/tesla_model_3.webp"),
+    (("model_y", "model y", "my_", "tesla_my"), "/static/cars/tesla_model_3.webp"),
+    (("model_s", "model s", "ms_", "tesla_ms"), "/static/cars/tesla_model_3.webp"),
+    (("model_x", "model x", "mx_", "tesla_mx"), "/static/cars/tesla_model_3.webp"),
     (("id_buzz", "id.buzz", "id buzz", "buzz"), "/static/cars/vw_id_buzz.svg"),
     (("id3", "id.3", "id_3", "id 3", "born"), "/static/cars/vw_id3.svg"),
     (("id4", "id.4", "id_4", "id 4", "id5", "id.5", "id_5", "id7", "q4", "tavascan"), "/static/cars/vw_id4.svg"),

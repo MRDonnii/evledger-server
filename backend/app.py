@@ -70,7 +70,7 @@ async def lifespan(app: FastAPI):
         await ocpp_server.stop()
 
 
-app = FastAPI(title="EV Ledger Server", version="0.25.0", lifespan=lifespan)
+app = FastAPI(title="EV Ledger Server", version="0.25.1", lifespan=lifespan)
 
 
 # --- Models ---
@@ -103,7 +103,7 @@ class ApiKeyRequest(BaseModel):
 def health() -> dict[str, Any]:
     return {
         "status": "ok",
-        "version": "0.25.0",
+        "version": "0.25.1",
         "setup_required": not auth.has_users(),
         "ocpp_port": ocpp_port,
         "ocpp_connected": len(ocpp_server.points),

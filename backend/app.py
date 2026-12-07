@@ -648,6 +648,42 @@ def list_trips(limit: int = 1000, _: dict = Depends(current_user)) -> list[dict[
     return db.list_trips(min(max(limit, 1), 5000))
 
 
+@app.post("/api/trips")
+def create_trip(payload: dict[str, Any], _: dict = Depends(current_user)) -> dict[str, Any]:
+    """Create a manual trip (e.g. business driving log) with optional reimbursement & electricity cost."""
+    s = db.get_settings()
+    default_rate = float(s.get("business_rate_kr") or 3.81)
+    km = float(payload.get("distance_km") or 0.0)
+    is_biz = bool(payload.get("is_business", True))
+    rate = float(payload["reimbursement_rate_kr"]) if payload.get("reimbursement_rate_kr") not in (None, "") else default_rate
+    ret = float(payload["reimbursement_kr"]) if payload.get("reimbursement_kr") not in (None, "") else (round(km * rate, 2) if is_biz else None)
+    trip_data = {
+        **payload,
+        "is_business": is_biz,
+        "is_manual": True,
+        "reimbursement_rate_kr": rate if is_biz else payload.get("reimbursement_rate_kr"),
+        "reimbursement_kr": ret,
+    }
+    if trip_data.get("trip_cost_kr") in (None, "") and is_biz:
+        trip_data["trip_cost_kr"] = db.estimate_trip_cost_kr(trip_data)
+    return db.add_trip(trip_data)
+
+
+@app.patch("/api/trips/{trip_id}")
+def patch_trip(trip_id: str, payload: dict[str, Any], _: dict = Depends(current_user)) -> dict[str, Any]:
+    res = db.update_trip(trip_id, payload)
+    if not res:
+        raise HTTPException(404, "Køretur ikke fundet")
+    return res
+
+
+@app.delete("/api/trips/{trip_id}")
+def remove_trip(trip_id: str, _: dict = Depends(current_user)) -> dict[str, Any]:
+    if not db.delete_trip(trip_id):
+        raise HTTPException(404, "Køretur ikke fundet")
+    return {"ok": True}
+
+
 @app.get("/api/history/summary")
 def history_summary(_: dict = Depends(current_user)) -> dict[str, Any]:
     return db.history_summary()
@@ -786,6 +822,98 @@ def print_monthly_report(month: str | None = None, _: dict = Depends(current_use
     </div>
     <table><thead><tr><th>Bil</th><th>Type</th><th>RFID</th><th>Ladninger</th><th>Total kWh</th><th>Elnet kWh</th><th>Brutto</th><th>Elrefusion</th><th>Netto</th></tr></thead>
     <tbody>{rows_html}</tbody></table></body></html>"""
+    return Response(content=html, media_type="text/html; charset=utf-8")
+
+
+@app.get("/api/reports/business")
+def get_business_report(
+    month: str | None = None,
+    cutoff_day: int | None = None,
+    from_date: str | None = None,
+    to_date: str | None = None,
+    _: dict = Depends(current_user),
+) -> dict[str, Any]:
+    s = db.get_settings()
+    rate = float(s.get("business_rate_kr") or 3.81)
+    cday = int(cutoff_day) if cutoff_day is not None else int(s.get("business_cutoff_day") or 0)
+    return db.business_trips_report(from_date=from_date, to_date=to_date, month_ym=month, cutoff_day=cday, default_rate_kr=rate)
+
+
+@app.get("/api/reports/business.csv")
+def export_business_report_csv(
+    month: str | None = None,
+    cutoff_day: int | None = None,
+    from_date: str | None = None,
+    to_date: str | None = None,
+    _: dict = Depends(current_user),
+) -> PlainTextResponse:
+    s = db.get_settings()
+    rate = float(s.get("business_rate_kr") or 3.81)
+    cday = int(cutoff_day) if cutoff_day is not None else int(s.get("business_cutoff_day") or 0)
+    rep = db.business_trips_report(from_date=from_date, to_date=to_date, month_ym=month, cutoff_day=cday, default_rate_kr=rate)
+    buf = io.StringIO()
+    cols = ["started_at", "vehicle_name", "employer", "business_purpose", "start_label", "end_label", "distance_km", "reimbursement_rate_kr", "reimbursement_kr", "trip_cost_kr", "net_kr", "note"]
+    w = csv.DictWriter(buf, fieldnames=cols, extrasaction="ignore")
+    w.writeheader()
+    for t in rep["trips"]:
+        w.writerow(t)
+    return PlainTextResponse(
+        buf.getvalue(),
+        media_type="text/csv; charset=utf-8",
+        headers={"Content-Disposition": f'attachment; filename="evledger-firmakoersel-{rep["period_from"]}_{rep["period_to"]}.csv"'},
+    )
+
+
+@app.get("/api/reports/business/print")
+def print_business_report(
+    month: str | None = None,
+    cutoff_day: int | None = None,
+    from_date: str | None = None,
+    to_date: str | None = None,
+    _: dict = Depends(current_user),
+) -> Response:
+    from html import escape
+    s = db.get_settings()
+    rate = float(s.get("business_rate_kr") or 3.81)
+    cday = int(cutoff_day) if cutoff_day is not None else int(s.get("business_cutoff_day") or 0)
+    rep = db.business_trips_report(from_date=from_date, to_date=to_date, month_ym=month, cutoff_day=cday, default_rate_kr=rate)
+    tot = rep["totals"]
+    rows_html = "".join(
+        f"<tr><td>{escape(str(t.get('started_at') or '')[:16].replace('T', ' '))}</td>"
+        f"<td>{escape(t.get('vehicle_name') or 'Elbil')}</td>"
+        f"<td>{escape(t.get('employer') or '–')}</td>"
+        f"<td>{escape(t.get('business_purpose') or '–')}</td>"
+        f"<td>{escape((t.get('start_label') or '') + (' → ' + t.get('end_label') if t.get('end_label') else '')) or '–'}</td>"
+        f"<td style='text-align:right'>{float(t.get('distance_km') or 0):.1f} km</td>"
+        f"<td style='text-align:right'>{float(t.get('reimbursement_rate_kr') or 0):.2f} kr</td>"
+        f"<td style='text-align:right'>{float(t.get('trip_cost_kr') or 0):.2f} kr</td>"
+        f"<td style='text-align:right;color:#16a34a;font-weight:700'>{float(t.get('reimbursement_kr') or 0):.2f} kr</td>"
+        f"<td style='text-align:right;font-weight:700'>{float(t.get('net_kr') or 0):.2f} kr</td></tr>"
+        for t in rep["trips"]
+    ) or "<tr><td colspan='10'>Ingen firmature registreret i denne periode.</td></tr>"
+    cutoff_txt = f" · Skæringsdag: d. {rep['cutoff_day']}." if rep["cutoff_day"] else " · Fuld kalendermåned"
+    html = f"""<!doctype html><html lang='da'><head><meta charset='utf-8'><title>EV Ledger Kørselsrapport {escape(rep['period_from'])} til {escape(rep['period_to'])}</title>
+    <style>body{{font-family:system-ui,sans-serif;max-width:980px;margin:28px auto;color:#0f172a;padding:0 16px}}
+    h1{{margin:0 0 4px}}table{{width:100%;border-collapse:collapse;margin-top:18px}}th,td{{border-bottom:1px solid #cbd5e1;padding:7px 8px;text-align:left;font-size:12px}}
+    th{{background:#f1f5f9}}.kpis{{display:grid;grid-template-columns:repeat(5,1fr);gap:10px;margin-top:16px}}
+    .kpi{{border:1px solid #cbd5e1;border-radius:10px;padding:10px 12px}}.kpi span{{font-size:11px;color:#475569;display:block}}.kpi strong{{font-size:18px}}
+    .sign{{display:grid;grid-template-columns:1fr 1fr;gap:32px;margin-top:36px;padding-top:16px}}
+    .sign div{{border-top:1px solid #94a3b8;padding-top:6px;font-size:12px;color:#475569}}
+    @media print{{.noprint{{display:none}}@page{{size:A4 landscape;margin:12mm}}}}</style></head><body>
+    <div style='display:flex;justify-content:space-between;align-items:center'><div><h1>💼 EV Ledger — Kørselsregnskab &amp; Godtgørelse</h1>
+    <div style='color:#475569'>Periode: <strong>{escape(rep['period_from'])}</strong> til <strong>{escape(rep['period_to'])}</strong>{escape(cutoff_txt)} · Standardsats: <strong>{rep['default_rate_kr']:.2f} kr/km</strong></div></div>
+    <button class='noprint' onclick='window.print()' style='padding:8px 14px;border-radius:8px;border:0;background:#0284c7;color:#fff;font-weight:700;cursor:pointer'>🖨️ Udskriv / Gem PDF</button></div>
+    <div class='kpis'>
+      <div class='kpi'><span>Firmature</span><strong>{tot['trips']}</strong></div>
+      <div class='kpi'><span>Firmakilometer</span><strong>{tot['km']:.1f} km</strong></div>
+      <div class='kpi'><span>Fået retur (godtgørelse)</span><strong style='color:#16a34a'>{tot['reimbursement_kr']:.2f} kr</strong></div>
+      <div class='kpi'><span>Strømudgift (kørsel)</span><strong style='color:#dc2626'>{tot['cost_kr']:.2f} kr</strong></div>
+      <div class='kpi'><span>Netto overskud</span><strong>{tot['net_kr']:.2f} kr</strong></div>
+    </div>
+    <table><thead><tr><th>Dato</th><th>Bil</th><th>Arbejdsgiver</th><th>Formål</th><th>Rute</th><th style='text-align:right'>Km</th><th style='text-align:right'>Sats</th><th style='text-align:right'>Strøm</th><th style='text-align:right'>Retur</th><th style='text-align:right'>Netto</th></tr></thead>
+    <tbody>{rows_html}</tbody></table>
+    <div class='sign'><div>Dato &amp; Medarbejders underskrift</div><div>Dato &amp; Arbejdsgivers godkendelse</div></div>
+    </body></html>"""
     return Response(content=html, media_type="text/html; charset=utf-8")
 
 

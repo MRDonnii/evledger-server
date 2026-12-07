@@ -241,7 +241,38 @@
         <div class="settings-subnav mt" id="history-subnav">
           <button type="button" class="subtab active" data-hsub="charges">⚡ Ladesessioner</button>
           <button type="button" class="subtab" data-hsub="trips">🛣️ Køreture</button>
+          <button type="button" class="subtab" data-hsub="business">💼 Firmakørsel &amp; Godtgørelse</button>
           <button type="button" class="subtab" data-hsub="refund">🔋 Afregning &amp; Elrefusion</button>
+        </div>
+
+        <div class="card hidden" id="history-pane-business">
+          <div class="card-head">
+            <div>
+              <h2>💼 Firmakørsel &amp; Kørselsgodtgørelse</h2>
+              <p class="muted small">Markér ture som firmakørsel, se hvad du får retur vs. strømudgift, og generér månedlig eller periodeopdelt kørselsrapport (PDF/CSV).</p>
+            </div>
+            <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap">
+              <button type="button" class="btn primary small" onclick="openBizModal()">+ Tilføj firmakørsel</button>
+              <a id="btn-biz-print" href="api/reports/business/print" target="_blank" class="btn primary small">🖨️ Udskriv / Gem PDF</a>
+              <a id="btn-biz-csv" href="api/reports/business.csv" class="btn ghost small">⬇️ CSV</a>
+            </div>
+          </div>
+          <div class="form-row mt-sm" style="align-items:end;gap:10px;flex-wrap:wrap">
+            <label style="max-width:150px">Måned<select id="biz-month-sel"></select></label>
+            <label style="max-width:220px">Skæringsdato i måneden
+              <select id="biz-cutoff-sel">
+                <option value="0">Fuld kalendermåned (1.–sidste)</option>
+                <option value="15">Til d. 15. (16. forrige – 15.)</option>
+                <option value="20">Til d. 20. (21. forrige – 20.)</option>
+                <option value="25">Til d. 25. (26. forrige – 25.)</option>
+                <option value="custom">Valgfri fra / til dato…</option>
+              </select>
+            </label>
+            <label id="biz-from-wrap" class="hidden" style="max-width:155px">Fra dato<input type="date" id="biz-from-date" /></label>
+            <label id="biz-to-wrap" class="hidden" style="max-width:155px">Til dato<input type="date" id="biz-to-date" /></label>
+            <span class="muted small" id="biz-period-badge" style="padding-bottom:8px"></span>
+          </div>
+          <div id="biz-report-body" class="mt-sm muted small">Indlæser firmakørsel…</div>
         </div>
 
         <div class="card hidden" id="history-pane-refund">
@@ -278,11 +309,14 @@
         <div class="card hidden" id="history-pane-trips">
           <div class="card-head">
             <h2>🛣️ Køreture (Historik)</h2>
-            <a href="api/export/trips.csv" class="btn primary small">Eksportér ture CSV</a>
+            <div style="display:flex;gap:8px;flex-wrap:wrap">
+              <button type="button" class="btn ghost small" onclick="openBizModal()">+ Tilføj firmakørsel</button>
+              <a href="api/export/trips.csv" class="btn primary small">Eksportér ture CSV</a>
+            </div>
           </div>
           <div class="table-wrap">
             <table>
-              <thead><tr><th>Start</th><th>Bil</th><th>Distance</th><th>Km-tæller</th><th>Batteri</th><th>Udetemp</th></tr></thead>
+              <thead><tr><th>Start</th><th>Bil</th><th>Distance</th><th>Km-tæller</th><th>Batteri</th><th>Udetemp</th><th>Firma / Retur</th></tr></thead>
               <tbody id="trips-body"></tbody>
             </table>
           </div>
@@ -371,6 +405,10 @@
                 <div class="form-row">
                   <label class="inline-check" style="color:#fde68a"><input type="checkbox" id="s-dry-run" /> 🧪 Prøvekørsel (Dry-Run) — beregn planer og vis hvad der ville ske uden at sende kommandoer til ladeboksen</label>
                   <label>Dansk elrefusionssats (kr/kWh inkl. moms)<input id="s-refund-rate" type="number" min="0" max="2" step="0.01" placeholder="0.89" /></label>
+                </div>
+                <div class="form-row">
+                  <label>Standardsats for firmakørsel (kr/km)<input id="s-business-rate" type="number" min="0" max="20" step="0.01" placeholder="3.81" /></label>
+                  <label>Standard skæringsdag for kørselsrapport (0 = fuld måned, 1–28 = dato)<input id="s-business-cutoff" type="number" min="0" max="28" step="1" placeholder="0" /></label>
                 </div>
                 <div class="form-row">
                   <label style="grid-column:1 / -1">🔄 OCPP-Proxy Cloud-spejling (valgfri upstream WebSocket-URL, fx til udbyder-app/elrefusion)<input id="s-ocpp-upstream" placeholder="fx wss://ocpp.udbyder.dk/ocpp (lad stå tom for ren lokal OCPP)" /></label>
@@ -599,6 +637,44 @@
         </div>
       </section>
     </main>
+  </div>
+  <div id="biz-trip-modal" class="hidden" style="position:fixed;inset:0;z-index:200;background:rgba(2,6,23,.76);backdrop-filter:blur(4px);display:flex;align-items:center;justify-content:center;padding:16px">
+    <div class="card" style="max-width:520px;width:100%;max-height:92vh;overflow-y:auto;margin:0;border:1px solid rgba(56,189,248,.35)">
+      <div class="card-head">
+        <h2 id="biz-modal-title">💼 Firmakørsel</h2>
+        <button type="button" class="btn ghost small" onclick="closeBizModal()">✕ Luk</button>
+      </div>
+      <form id="biz-modal-form" class="form-grid mt-sm">
+        <input type="hidden" id="bm-id" />
+        <label class="inline-check" style="grid-column:1 / -1"><input type="checkbox" id="bm-is-biz" checked /> Markér som firmakørsel (indgår i kørselsregnskab)</label>
+        <div class="form-row">
+          <label>Bil<select id="bm-vehicle"></select></label>
+          <label>Dato &amp; tid<input type="datetime-local" id="bm-date" required /></label>
+        </div>
+        <div class="form-row">
+          <label>Distance (km)<input type="number" step="0.1" min="0" id="bm-km" required oninput="recalcBizModal()" /></label>
+          <label>Sats (kr/km)<input type="number" step="0.01" min="0" id="bm-rate" oninput="recalcBizModal()" /></label>
+        </div>
+        <div class="form-row">
+          <label>Fået retur (kr)<input type="number" step="0.01" min="0" id="bm-ret" /></label>
+          <label>Strømudgift (kr)<input type="number" step="0.01" min="0" id="bm-cost" placeholder="Auto-estimeres" /></label>
+        </div>
+        <div class="form-row">
+          <label>Arbejdsgiver / Firma<input id="bm-employer" placeholder="fx Mit Firma A/S" /></label>
+          <label>Formål / Ærinde<input id="bm-purpose" placeholder="fx Kundemøde i Aarhus" /></label>
+        </div>
+        <div class="form-row">
+          <label>Startsted<input id="bm-start" placeholder="fx Hjem" /></label>
+          <label>Slutsted<input id="bm-end" placeholder="fx Kunde / Kontor" /></label>
+        </div>
+        <label>Note (valgfri)<input id="bm-note" placeholder="fx Projektnummer eller kommentar" /></label>
+        <div style="display:flex;gap:8px;justify-content:flex-end;margin-top:8px">
+          <button type="button" class="btn danger small hidden" id="bm-delete-btn" onclick="deleteBizModalTrip()">🗑️ Slet tur</button>
+          <button type="button" class="btn ghost small" onclick="closeBizModal()">Annuller</button>
+          <button type="submit" class="btn primary small">💾 Gem</button>
+        </div>
+      </form>
+    </div>
   </div>
   <script src="static/app.js"></script>
 </body>

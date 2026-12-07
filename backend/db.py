@@ -240,6 +240,14 @@ class Database:
                 ("trips", "route_json", "TEXT NOT NULL DEFAULT '[]'"),
                 ("trips", "start_label", "TEXT NOT NULL DEFAULT ''"),
                 ("trips", "end_label", "TEXT NOT NULL DEFAULT ''"),
+                ("trips", "is_business", "INTEGER NOT NULL DEFAULT 0"),
+                ("trips", "business_purpose", "TEXT NOT NULL DEFAULT ''"),
+                ("trips", "employer", "TEXT NOT NULL DEFAULT ''"),
+                ("trips", "reimbursement_rate_kr", "REAL"),
+                ("trips", "reimbursement_kr", "REAL"),
+                ("trips", "trip_cost_kr", "REAL"),
+                ("trips", "note", "TEXT NOT NULL DEFAULT ''"),
+                ("trips", "is_manual", "INTEGER NOT NULL DEFAULT 0"),
                 ("charge_sessions", "location_name", "TEXT NOT NULL DEFAULT ''"),
             ]
             for tbl, col, ddl in migrations:
@@ -269,6 +277,8 @@ class Database:
                 "stromligning_company_name": "",
                 "stromligning_forecasts": "1",
                 "stromligning_api_key": "",
+                "business_rate_kr": "3.81",
+                "business_cutoff_day": "0",
             }
             for k, v in defaults.items():
                 conn.execute("INSERT OR IGNORE INTO settings (key, value) VALUES (?, ?)", (k, v))
@@ -574,12 +584,89 @@ class Database:
             "route_json": data.get("route_json") if isinstance(data.get("route_json"), str) else json.dumps(data.get("route_json") or []),
             "start_label": str(data.get("start_label") or ""),
             "end_label": str(data.get("end_label") or ""),
+            "is_business": 1 if data.get("is_business") else 0,
+            "business_purpose": str(data.get("business_purpose") or ""),
+            "employer": str(data.get("employer") or ""),
+            "reimbursement_rate_kr": float(data["reimbursement_rate_kr"]) if data.get("reimbursement_rate_kr") not in (None, "") else None,
+            "reimbursement_kr": float(data["reimbursement_kr"]) if data.get("reimbursement_kr") not in (None, "") else None,
+            "trip_cost_kr": float(data["trip_cost_kr"]) if data.get("trip_cost_kr") not in (None, "") else None,
+            "note": str(data.get("note") or ""),
+            "is_manual": 1 if data.get("is_manual") else 0,
         }
         cols = ", ".join(row.keys())
         placeholders = ", ".join("?" for _ in row)
         with self.connect() as conn:
             conn.execute(f"INSERT OR REPLACE INTO trips ({cols}) VALUES ({placeholders})", list(row.values()))
         return row
+
+    def get_trip(self, trip_id: str) -> dict[str, Any] | None:
+        with self.connect() as conn:
+            row = conn.execute("SELECT * FROM trips WHERE id = ?", (trip_id,)).fetchone()
+            return dict(row) if row else None
+
+    def estimate_trip_cost_kr(self, trip: dict[str, Any]) -> float:
+        """Estimate electricity cost in DKK for a trip using SoC delta (or 0.18 kWh/km) * avg charge price."""
+        dist = float(trip.get("distance_km") or 0.0)
+        s_soc = trip.get("start_soc")
+        e_soc = trip.get("end_soc")
+        bat_kwh = 75.0
+        with self.connect() as conn:
+            if trip.get("vehicle_id"):
+                vrow = conn.execute("SELECT battery_kwh FROM vehicles WHERE id = ?", (trip["vehicle_id"],)).fetchone()
+                if vrow and vrow["battery_kwh"]:
+                    bat_kwh = float(vrow["battery_kwh"])
+            avg_row = conn.execute(
+                "SELECT COALESCE(SUM(cost),0) AS c, COALESCE(SUM(kwh),0) AS k FROM charge_sessions WHERE kwh > 0"
+            ).fetchone()
+        avg_price = (float(avg_row["c"]) / float(avg_row["k"])) if (avg_row and float(avg_row["k"]) > 0.1) else 2.0
+        if s_soc is not None and e_soc is not None and float(s_soc) > float(e_soc):
+            used_kwh = ((float(s_soc) - float(e_soc)) / 100.0) * bat_kwh
+        else:
+            used_kwh = dist * 0.18
+        return round(max(0.0, used_kwh * avg_price), 2)
+
+    def update_trip(self, trip_id: str, data: dict[str, Any]) -> dict[str, Any] | None:
+        existing = self.get_trip(trip_id)
+        if not existing:
+            return None
+        allowed = {
+            "vehicle_id", "vehicle_name", "started_at", "ended_at", "distance_km",
+            "start_label", "end_label", "is_business", "business_purpose", "employer",
+            "reimbursement_rate_kr", "reimbursement_kr", "trip_cost_kr", "note",
+        }
+        updates: dict[str, Any] = {}
+        for k, v in data.items():
+            if k not in allowed:
+                continue
+            if k == "is_business":
+                updates[k] = 1 if v else 0
+            elif k in ("distance_km", "reimbursement_rate_kr", "reimbursement_kr", "trip_cost_kr"):
+                updates[k] = None if v in (None, "") else round(float(v), 2)
+            elif k in ("vehicle_name", "business_purpose", "employer", "start_label", "end_label", "note"):
+                updates[k] = str(v or "").strip()
+            else:
+                updates[k] = v
+        merged = {**existing, **updates}
+        # Auto-populate reimbursement & estimated trip cost when marked as business
+        if merged.get("is_business"):
+            rate = merged.get("reimbursement_rate_kr")
+            if rate is None:
+                rate = float(self.get_settings().get("business_rate_kr") or 3.81)
+                updates["reimbursement_rate_kr"] = round(rate, 2)
+            if merged.get("reimbursement_kr") is None and "reimbursement_kr" not in data:
+                updates["reimbursement_kr"] = round(float(merged.get("distance_km") or 0.0) * float(rate), 2)
+            if merged.get("trip_cost_kr") is None and "trip_cost_kr" not in data:
+                updates["trip_cost_kr"] = self.estimate_trip_cost_kr(merged)
+        if updates:
+            set_sql = ", ".join(f"{k} = ?" for k in updates)
+            with self.connect() as conn:
+                conn.execute(f"UPDATE trips SET {set_sql} WHERE id = ?", [*updates.values(), trip_id])
+        return self.get_trip(trip_id)
+
+    def delete_trip(self, trip_id: str) -> bool:
+        with self.connect() as conn:
+            cur = conn.execute("DELETE FROM trips WHERE id = ?", (trip_id,))
+            return cur.rowcount > 0
 
     def list_trips(self, limit: int = 1000) -> list[dict[str, Any]]:
         with self.connect() as conn:
@@ -730,6 +817,121 @@ class Database:
             "net_cost_kr": round(max(0.0, tot_cost - tot_refund), 2),
             "groups": groups,
             "sessions": sessions_out[:200],
+        }
+
+    def business_trips_report(
+        self,
+        from_date: str | None = None,
+        to_date: str | None = None,
+        month_ym: str | None = None,
+        cutoff_day: int = 0,
+        default_rate_kr: float = 3.81,
+    ) -> dict[str, Any]:
+        """Aggregate business trips (firmakørsel) for a period (month + optional cutoff day or custom range) plus monthly & yearly totals."""
+        import calendar
+        from datetime import date, timedelta
+
+        ym = month_ym or datetime.now(UTC).strftime("%Y-%m")
+        if from_date and to_date:
+            p_from, p_to = from_date[:10], to_date[:10]
+        else:
+            yr_i, mo_i = map(int, ym.split("-"))
+            last_day = calendar.monthrange(yr_i, mo_i)[1]
+            cday = max(0, min(28, int(cutoff_day or 0)))
+            if cday == 0 or cday >= last_day:
+                p_from = f"{yr_i:04d}-{mo_i:02d}-01"
+                p_to = f"{yr_i:04d}-{mo_i:02d}-{last_day:02d}"
+            else:
+                prev_mo = 12 if mo_i == 1 else mo_i - 1
+                prev_yr = yr_i - 1 if mo_i == 1 else yr_i
+                prev_last = calendar.monthrange(prev_yr, prev_mo)[1]
+                prev_cut = min(cday, prev_last)
+                start_dt = date(prev_yr, prev_mo, prev_cut) + timedelta(days=1)
+                end_dt = date(yr_i, mo_i, min(cday, last_day))
+                p_from, p_to = start_dt.isoformat(), end_dt.isoformat()
+
+        with self.connect() as conn:
+            all_biz = [
+                dict(r) for r in conn.execute(
+                    "SELECT * FROM trips WHERE is_business = 1 ORDER BY started_at DESC"
+                ).fetchall()
+            ]
+            months_avail = [
+                r[0] for r in conn.execute(
+                    "SELECT DISTINCT substr(started_at, 1, 7) AS ym FROM trips WHERE started_at IS NOT NULL ORDER BY ym DESC LIMIT 36"
+                ).fetchall() if r[0]
+            ]
+
+        period_trips: list[dict[str, Any]] = []
+        by_month_map: dict[str, dict[str, Any]] = {}
+        by_year_map: dict[str, dict[str, Any]] = {}
+        tot_km = tot_ret = tot_cost = 0.0
+
+        for t in all_biz:
+            d_str = str(t.get("started_at") or "")[:10]
+            ym_k = d_str[:7]
+            yr_k = d_str[:4]
+            km = float(t.get("distance_km") or 0.0)
+            rate = float(t.get("reimbursement_rate_kr") if t.get("reimbursement_rate_kr") is not None else default_rate_kr)
+            ret = float(t.get("reimbursement_kr") if t.get("reimbursement_kr") is not None else round(km * rate, 2))
+            cost = float(t.get("trip_cost_kr") if t.get("trip_cost_kr") is not None else self.estimate_trip_cost_kr(t))
+            net = round(ret - cost, 2)
+
+            if ym_k:
+                bm = by_month_map.setdefault(ym_k, {"ym": ym_k, "trips": 0, "km": 0.0, "reimbursement_kr": 0.0, "cost_kr": 0.0, "net_kr": 0.0})
+                bm["trips"] += 1
+                bm["km"] += km
+                bm["reimbursement_kr"] += ret
+                bm["cost_kr"] += cost
+                bm["net_kr"] += net
+            if yr_k:
+                by = by_year_map.setdefault(yr_k, {"year": yr_k, "trips": 0, "km": 0.0, "reimbursement_kr": 0.0, "cost_kr": 0.0, "net_kr": 0.0})
+                by["trips"] += 1
+                by["km"] += km
+                by["reimbursement_kr"] += ret
+                by["cost_kr"] += cost
+                by["net_kr"] += net
+
+            if p_from <= d_str <= p_to:
+                tot_km += km
+                tot_ret += ret
+                tot_cost += cost
+                period_trips.append({
+                    **t,
+                    "reimbursement_rate_kr": round(rate, 2),
+                    "reimbursement_kr": round(ret, 2),
+                    "trip_cost_kr": round(cost, 2),
+                    "net_kr": net,
+                })
+
+        by_month = [
+            {k: (round(v, 2) if isinstance(v, float) else v) for k, v in m.items()}
+            for m in sorted(by_month_map.values(), key=lambda x: x["ym"], reverse=True)
+        ]
+        by_year = [
+            {k: (round(v, 2) if isinstance(v, float) else v) for k, v in y.items()}
+            for y in sorted(by_year_map.values(), key=lambda x: x["year"], reverse=True)
+        ]
+        if ym not in months_avail:
+            months_avail.insert(0, ym)
+
+        return {
+            "month": ym,
+            "cutoff_day": int(cutoff_day or 0),
+            "period_from": p_from,
+            "period_to": p_to,
+            "default_rate_kr": round(default_rate_kr, 2),
+            "available_months": months_avail,
+            "totals": {
+                "trips": len(period_trips),
+                "km": round(tot_km, 1),
+                "reimbursement_kr": round(tot_ret, 2),
+                "cost_kr": round(tot_cost, 2),
+                "net_kr": round(tot_ret - tot_cost, 2),
+            },
+            "trips": period_trips,
+            "by_month": by_month,
+            "by_year": by_year,
         }
 
     def history_summary(self) -> dict[str, Any]:

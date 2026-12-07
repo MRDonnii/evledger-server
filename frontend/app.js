@@ -2195,14 +2195,206 @@ async function loadRefundReport(month = "") {
   }
 }
 
+function buildBizQueryParams() {
+  const mo = document.getElementById("biz-month-sel")?.value || "";
+  const cut = document.getElementById("biz-cutoff-sel")?.value || "0";
+  const qs = new URLSearchParams();
+  if (cut === "custom") {
+    const f = document.getElementById("biz-from-date")?.value || "";
+    const t = document.getElementById("biz-to-date")?.value || "";
+    if (f) qs.set("from_date", f);
+    if (t) qs.set("to_date", t);
+  } else {
+    if (mo) qs.set("month", mo);
+    qs.set("cutoff_day", cut);
+  }
+  return qs.toString();
+}
+
+async function loadBusinessReport(keepSel = true) {
+  const body = document.getElementById("biz-report-body");
+  const moSel = document.getElementById("biz-month-sel");
+  const cutSel = document.getElementById("biz-cutoff-sel");
+  if (!body) return;
+  try {
+    const cutVal = cutSel?.value || "0";
+    document.getElementById("biz-from-wrap")?.classList.toggle("hidden", cutVal !== "custom");
+    document.getElementById("biz-to-wrap")?.classList.toggle("hidden", cutVal !== "custom");
+    const q = keepSel ? buildBizQueryParams() : "";
+    const rep = await api(`/api/reports/business${q ? `?${q}` : ""}`);
+    if (moSel && (!keepSel || !moSel.options.length)) {
+      moSel.innerHTML = (rep.available_months || [rep.month]).map((m) => `<option value="${m}" ${m === rep.month ? "selected" : ""}>${m}</option>`).join("");
+    }
+    if (cutSel && !keepSel) {
+      const defCut = String(rep.cutoff_day || 0);
+      if ([...cutSel.options].some((o) => o.value === defCut)) cutSel.value = defCut;
+    }
+    const qAfter = buildBizQueryParams();
+    const printBtn = document.getElementById("btn-biz-print");
+    const csvBtn = document.getElementById("btn-biz-csv");
+    if (printBtn) printBtn.href = `api/reports/business/print${qAfter ? `?${qAfter}` : ""}`;
+    if (csvBtn) csvBtn.href = `api/reports/business.csv${qAfter ? `?${qAfter}` : ""}`;
+    const badge = document.getElementById("biz-period-badge");
+    if (badge) badge.textContent = `Rapportperiode: ${rep.period_from} → ${rep.period_to}`;
+
+    const tot = rep.totals || { trips: 0, km: 0, reimbursement_kr: 0, cost_kr: 0, net_kr: 0 };
+    const fmt = (n) => Number(n || 0).toFixed(2).replace(".", ",");
+    const yrRows = (rep.by_year || []).map((y) => `
+      <tr>
+        <td><strong>${y.year}</strong></td>
+        <td>${y.trips}</td>
+        <td>${Number(y.km).toFixed(1).replace(".", ",")} km</td>
+        <td style="color:#4ade80;font-weight:700">+${fmt(y.reimbursement_kr)} kr</td>
+        <td style="color:#f87171">-${fmt(y.cost_kr)} kr</td>
+        <td><strong>${fmt(y.net_kr)} kr</strong></td>
+      </tr>
+    `).join("") || `<tr><td colspan="6" class="muted">Ingen firmakørsel registreret endnu.</td></tr>`;
+
+    const moRows = (rep.by_month || []).map((m) => `
+      <tr>
+        <td><strong>${m.ym}</strong></td>
+        <td>${m.trips}</td>
+        <td>${Number(m.km).toFixed(1).replace(".", ",")} km</td>
+        <td style="color:#4ade80;font-weight:700">+${fmt(m.reimbursement_kr)} kr</td>
+        <td style="color:#f87171">-${fmt(m.cost_kr)} kr</td>
+        <td><strong>${fmt(m.net_kr)} kr</strong></td>
+      </tr>
+    `).join("") || `<tr><td colspan="6" class="muted">Ingen månedlige data endnu.</td></tr>`;
+
+    const tripRows = (rep.trips || []).map((t) => `
+      <tr>
+        <td>${new Date(t.started_at).toLocaleString("da-DK")}</td>
+        <td>${t.vehicle_name || "Elbil"}</td>
+        <td>${t.employer || "–"}</td>
+        <td>${t.business_purpose || "–"}</td>
+        <td><strong>${Number(t.distance_km).toFixed(1).replace(".", ",")} km</strong></td>
+        <td>${fmt(t.reimbursement_rate_kr)} kr/km</td>
+        <td style="color:#f87171">-${fmt(t.trip_cost_kr)} kr</td>
+        <td style="color:#4ade80;font-weight:700">+${fmt(t.reimbursement_kr)} kr</td>
+        <td><strong>${fmt(t.net_kr)} kr</strong></td>
+        <td><button type="button" class="btn ghost small" onclick="openBizModal('${t.id}')">✏️</button></td>
+      </tr>
+    `).join("") || `<tr><td colspan="10" class="muted">Ingen firmature i perioden ${rep.period_from} – ${rep.period_to}.</td></tr>`;
+
+    body.innerHTML = `
+      <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:10px;margin-bottom:14px">
+        <div class="dep-card"><div class="muted small">Firmature i periode</div><strong style="font-size:18px">${tot.trips} (${Number(tot.km).toFixed(1).replace(".", ",")} km)</strong></div>
+        <div class="dep-card"><div class="muted small">Fået retur fra arbejdsgiver</div><strong style="font-size:18px;color:#4ade80">+${fmt(tot.reimbursement_kr)} kr</strong></div>
+        <div class="dep-card"><div class="muted small">Strømudgift (kørsel)</div><strong style="font-size:18px;color:#f87171">-${fmt(tot.cost_kr)} kr</strong></div>
+        <div class="dep-card"><div class="muted small">Netto overskud</div><strong style="font-size:18px;color:#38bdf8">${fmt(tot.net_kr)} kr</strong></div>
+      </div>
+      <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(320px,1fr));gap:14px;margin-bottom:16px">
+        <div>
+          <h3 style="margin:0 0 8px;font-size:14px">📅 År for år (Firmakørsel)</h3>
+          <div class="table-wrap"><table><thead><tr><th>År</th><th>Ture</th><th>Km</th><th>Retur</th><th>Strøm</th><th>Netto</th></tr></thead><tbody>${yrRows}</tbody></table></div>
+        </div>
+        <div>
+          <h3 style="margin:0 0 8px;font-size:14px">📆 Måned for måned (Firmakørsel)</h3>
+          <div class="table-wrap" style="max-height:260px;overflow-y:auto"><table><thead><tr><th>Måned</th><th>Ture</th><th>Km</th><th>Retur</th><th>Strøm</th><th>Netto</th></tr></thead><tbody>${moRows}</tbody></table></div>
+        </div>
+      </div>
+      <h3 style="margin:0 0 8px;font-size:14px">🧾 Firmature i valgte periode (${rep.period_from} → ${rep.period_to})</h3>
+      <div class="table-wrap"><table><thead><tr><th>Dato</th><th>Bil</th><th>Arbejdsgiver</th><th>Formål</th><th>Km</th><th>Sats</th><th>Strøm</th><th>Retur</th><th>Netto</th><th></th></tr></thead><tbody>${tripRows}</tbody></table></div>
+    `;
+  } catch (e) {
+    body.textContent = `Kunne ikke hente firmakørsel: ${e.message}`;
+  }
+}
+
+["biz-month-sel", "biz-cutoff-sel", "biz-from-date", "biz-to-date"].forEach((id) => {
+  const el = document.getElementById(id);
+  if (el) el.onchange = () => loadBusinessReport(true);
+});
+
+function openBizModal(tripId = "") {
+  const modal = document.getElementById("biz-trip-modal");
+  if (!modal) return;
+  const vSel = document.getElementById("bm-vehicle");
+  const vehicles = state?.vehicles || [];
+  if (vSel) {
+    vSel.innerHTML = vehicles.map((v) => `<option value="${v.id}">${v.name}</option>`).join("") || `<option value="">Elbil</option>`;
+  }
+  const defRate = Number(state?.settings?.business_rate_kr || 3.81);
+  const t = tripId ? (histCache.trips || []).find((x) => x.id === tripId) : null;
+  document.getElementById("biz-modal-title").textContent = t ? "💼 Redigér firmakørsel" : "💼 Tilføj firmakørsel";
+  document.getElementById("bm-id").value = t ? t.id : "";
+  document.getElementById("bm-is-biz").checked = t ? Boolean(t.is_business) : true;
+  if (t && t.vehicle_id && vSel) vSel.value = t.vehicle_id;
+  const dtStr = t?.started_at ? new Date(t.started_at).toISOString().slice(0, 16) : new Date(Date.now() - new Date().getTimezoneOffset() * 60000).toISOString().slice(0, 16);
+  document.getElementById("bm-date").value = dtStr;
+  document.getElementById("bm-km").value = t ? Number(t.distance_km || 0) : "";
+  document.getElementById("bm-rate").value = t?.reimbursement_rate_kr != null ? t.reimbursement_rate_kr : defRate;
+  document.getElementById("bm-ret").value = t?.reimbursement_kr != null ? t.reimbursement_kr : "";
+  document.getElementById("bm-cost").value = t?.trip_cost_kr != null ? t.trip_cost_kr : "";
+  document.getElementById("bm-employer").value = t?.employer || "";
+  document.getElementById("bm-purpose").value = t?.business_purpose || "";
+  document.getElementById("bm-start").value = t?.start_label || "";
+  document.getElementById("bm-end").value = t?.end_label || "";
+  document.getElementById("bm-note").value = t?.note || "";
+  document.getElementById("bm-delete-btn")?.classList.toggle("hidden", !t);
+  if (t && t.reimbursement_kr == null) recalcBizModal();
+  modal.classList.remove("hidden");
+}
+
+function closeBizModal() {
+  document.getElementById("biz-trip-modal")?.classList.add("hidden");
+}
+
+function recalcBizModal() {
+  const km = Number(document.getElementById("bm-km")?.value || 0);
+  const rate = Number(document.getElementById("bm-rate")?.value || 0);
+  const retEl = document.getElementById("bm-ret");
+  if (retEl && km > 0 && rate > 0) retEl.value = (km * rate).toFixed(2);
+}
+
+async function deleteBizModalTrip() {
+  const id = document.getElementById("bm-id")?.value;
+  if (!id || !confirm("Vil du slette denne tur?")) return;
+  await api(`/api/trips/${id}`, { method: "DELETE" });
+  closeBizModal();
+  await loadHistory();
+  if (!document.getElementById("history-pane-business")?.classList.contains("hidden")) loadBusinessReport(true);
+}
+
+document.getElementById("biz-modal-form")?.addEventListener("submit", async (e) => {
+  e.preventDefault();
+  const id = document.getElementById("bm-id").value;
+  const vSel = document.getElementById("bm-vehicle");
+  const payload = {
+    is_business: document.getElementById("bm-is-biz").checked,
+    vehicle_id: vSel?.value || null,
+    vehicle_name: vSel?.selectedOptions?.[0]?.text || "Elbil",
+    started_at: new Date(document.getElementById("bm-date").value).toISOString(),
+    distance_km: Number(document.getElementById("bm-km").value || 0),
+    reimbursement_rate_kr: document.getElementById("bm-rate").value !== "" ? Number(document.getElementById("bm-rate").value) : null,
+    reimbursement_kr: document.getElementById("bm-ret").value !== "" ? Number(document.getElementById("bm-ret").value) : null,
+    trip_cost_kr: document.getElementById("bm-cost").value !== "" ? Number(document.getElementById("bm-cost").value) : null,
+    employer: document.getElementById("bm-employer").value.trim(),
+    business_purpose: document.getElementById("bm-purpose").value.trim(),
+    start_label: document.getElementById("bm-start").value.trim(),
+    end_label: document.getElementById("bm-end").value.trim(),
+    note: document.getElementById("bm-note").value.trim(),
+  };
+  if (id) {
+    await api(`/api/trips/${id}`, { method: "PATCH", body: JSON.stringify(payload) });
+  } else {
+    await api("/api/trips", { method: "POST", body: JSON.stringify(payload) });
+  }
+  closeBizModal();
+  await loadHistory();
+  if (!document.getElementById("history-pane-business")?.classList.contains("hidden")) loadBusinessReport(true);
+});
+
 document.querySelectorAll("#history-subnav .subtab").forEach((btn) => {
   btn.onclick = () => {
     const sub = btn.dataset.hsub;
     document.querySelectorAll("#history-subnav .subtab").forEach((b) => b.classList.toggle("active", b === btn));
     document.getElementById("history-pane-charges").classList.toggle("hidden", sub !== "charges");
     document.getElementById("history-pane-trips").classList.toggle("hidden", sub !== "trips");
+    document.getElementById("history-pane-business")?.classList.toggle("hidden", sub !== "business");
     document.getElementById("history-pane-refund")?.classList.toggle("hidden", sub !== "refund");
     if (sub === "refund") loadRefundReport();
+    if (sub === "business") loadBusinessReport(false);
   };
 });
 
@@ -2310,6 +2502,9 @@ function renderHistoryView() {
     const socTxt = (t.start_soc != null && t.end_soc != null) ? `${Math.round(t.start_soc)}% → ${Math.round(t.end_soc)}%` : "–";
     const odoTxt = t.end_odometer_km != null ? `${Math.round(t.end_odometer_km).toLocaleString("da-DK")} km` : "–";
     const tempTxt = t.outside_temp_c != null ? `${Number(t.outside_temp_c).toFixed(1).replace(".", ",")} °C` : "–";
+    const bizBtn = t.is_business
+      ? `<button type="button" class="btn primary small" onclick="openBizModal('${t.id}')" title="${t.business_purpose || 'Firmakørsel'}">💼 +${Number(t.reimbursement_kr || 0).toFixed(0)} kr</button>`
+      : `<button type="button" class="btn ghost small" onclick="openBizModal('${t.id}')">💼 Markér</button>`;
     return `
       <tr>
         <td>${new Date(t.started_at).toLocaleString("da-DK")}</td>
@@ -2318,9 +2513,10 @@ function renderHistoryView() {
         <td>${odoTxt}</td>
         <td>${socTxt}</td>
         <td>${tempTxt}</td>
+        <td>${bizBtn}</td>
       </tr>
     `;
-  }).join("") : `<tr><td colspan="6" class="muted">Ingen køreture i denne periode.</td></tr>`;
+  }).join("") : `<tr><td colspan="7" class="muted">Ingen køreture i denne periode.</td></tr>`;
 }
 
 function renderHistoryChart(fSessions, fTrips, yr, mo, MONTHS_DA) {
@@ -2503,6 +2699,8 @@ async function loadSettings() {
   document.getElementById("s-cloud-buf").value = s.solar_cloud_buffer_s || "180";
   if (document.getElementById("s-dry-run")) document.getElementById("s-dry-run").checked = String(s.dry_run || "").toLowerCase() === "true" || s.dry_run === "1";
   if (document.getElementById("s-refund-rate")) document.getElementById("s-refund-rate").value = s.refund_rate_kr || "0.89";
+  if (document.getElementById("s-business-rate")) document.getElementById("s-business-rate").value = s.business_rate_kr || "3.81";
+  if (document.getElementById("s-business-cutoff")) document.getElementById("s-business-cutoff").value = s.business_cutoff_day || "0";
   if (document.getElementById("s-ocpp-upstream")) document.getElementById("s-ocpp-upstream").value = s.ocpp_upstream_url || "";
 
   document.getElementById("circuits-list").innerHTML = (circuits || []).map((c) => `
@@ -2784,6 +2982,8 @@ function setupForms() {
         solar_cloud_buffer_s: document.getElementById("s-cloud-buf").value || "180",
         dry_run: document.getElementById("s-dry-run")?.checked ? "true" : "false",
         refund_rate_kr: document.getElementById("s-refund-rate")?.value || "0.89",
+        business_rate_kr: document.getElementById("s-business-rate")?.value || "3.81",
+        business_cutoff_day: document.getElementById("s-business-cutoff")?.value || "0",
         ocpp_upstream_url: document.getElementById("s-ocpp-upstream")?.value?.trim() || "",
       }),
     });

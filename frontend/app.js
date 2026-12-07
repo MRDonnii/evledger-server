@@ -233,6 +233,36 @@ function renderDashboard() {
           </div>
           <div class="goal-section">
             <div class="goal-sec-head">
+              <div class="goal-sec-title">🎚️ Visuelle batteri-zoner (oversigt)</div>
+              <div class="goal-sec-desc">Se med ét blik hvordan EV Ledger behandler hele batteriet fra 0–100 % (den hvide streg er din nuværende SoC på ${Math.round(v.soc || 0)} %).</div>
+            </div>
+            ${(() => {
+              const curS = Math.max(0, Math.min(100, Math.round(v.soc || 0)));
+              const minS = Math.max(0, Math.min(50, Math.round(v.min_soc || 20)));
+              const tgtS = Math.max(minS, Math.min(100, Math.round(v.target_soc || 80)));
+              const bonS = Math.max(tgtS, Math.min(100, Math.round(v.bonus_soc || tgtS)));
+              return `
+                <div style="position:relative;height:26px;border-radius:10px;overflow:hidden;background:rgba(148,163,184,.16);display:flex;border:1px solid rgba(148,163,184,.25)">
+                  <div style="width:${minS}%;background:linear-gradient(90deg,#ef4444,#f59e0b);display:flex;align-items:center;justify-content:center;font-size:10px;font-weight:800;color:#fff;overflow:hidden" title="0–${minS}%: Nød-ladning straks">🚨 ${minS}%</div>
+                  <div style="width:${Math.max(0, tgtS - minS)}%;background:linear-gradient(90deg,#16a34a,#22c55e);display:flex;align-items:center;justify-content:center;font-size:10px;font-weight:800;color:#fff;overflow:hidden" title="${minS}–${tgtS}%: Smart billigst / skema">⚡ ${tgtS}%</div>
+                  ${bonS > tgtS ? `<div style="width:${bonS - tgtS}%;background:linear-gradient(90deg,#0284c7,#38bdf8);display:flex;align-items:center;justify-content:center;font-size:10px;font-weight:800;color:#fff;overflow:hidden" title="${tgtS}–${bonS}%: Bonus ved prisloft / sol">💸 ${bonS}%</div>` : ""}
+                  <div style="position:absolute;top:0;bottom:0;left:${curS}%;width:3px;background:#ffffff;box-shadow:0 0 8px #fff;transform:translateX(-50%)" title="Nuværende batteri: ${curS} %"></div>
+                </div>
+                <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;margin-top:6px;font-size:11px;color:#94a3b8">
+                  <span>🚨 0–${minS}% Nød-straks · ⚡ ${minS}–${tgtS}% Billigst${bonS > tgtS ? ` · 💸 ${tgtS}–${bonS}% Prisloft/Sol` : ""}${v.taper_extra_min ? ` · 📊 BMS-tapering +${v.taper_extra_min} min` : ""}</span>
+                  <div style="display:flex;gap:4px;align-items:center">
+                    <span>Bonus-loft:</span>
+                    ${[80, 90, 100].map((b) => `<button type="button" class="dep-chip ${bonS === b ? "active" : ""}" style="padding:2px 7px;font-size:10.5px" onclick="updateVehicleField('${v.id}', {bonus_soc:${b}})">${b}%</button>`).join("")}
+                    <span style="margin-left:6px">Prioritet:</span>
+                    ${[1, 2, 3].map((pr) => `<button type="button" class="dep-chip ${Number(v.priority || 1) === pr ? "active" : ""}" style="padding:2px 7px;font-size:10.5px" onclick="updateVehicleField('${v.id}', {priority:${pr}})">P${pr}</button>`).join("")}
+                  </div>
+                </div>
+              `;
+            })()}
+          </div>
+
+          <div class="goal-section">
+            <div class="goal-sec-head">
               <div class="goal-sec-title">🎯 1. Dagligt mål &amp; afgangstid</div>
               <div class="goal-sec-desc">Vælg hvor fuldt batteriet skal lades op, og hvornår bilen normalt skal være klar til at køre.</div>
             </div>
@@ -418,6 +448,7 @@ function renderHeroCockpit() {
 
   heroEl.className = `card hero-cockpit ${statusCls}`;
   heroEl.innerHTML = `
+    ${state.dry_run ? `<div style="margin-bottom:10px;padding:9px 13px;border-radius:12px;background:rgba(245,158,11,.16);border:1px solid rgba(251,191,36,.45);display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap;font-size:12.5px;color:#fde68a"><span>🧪 <strong>Prøvekørsel (Dry-Run) er aktiv</strong> — EV Ledger beregner alt, men sender ingen kommandoer til ladeboksen.${ch?.shadow_action ? ` (${escapeHtml(ch.shadow_action)})` : ""}</span><button type="button" class="dep-chip active" onclick="toggleDryRun(false)">Slå Dry-Run fra</button></div>` : ""}
     <div class="hc-top">
       <div>
         <div class="hc-title-row">
@@ -1856,12 +1887,61 @@ let cachedTrips = [];
 let cachedHistSummary = null;
 let histChartMode = "kwh";
 
+window.toggleDryRun = async function (on) {
+  await api("/api/settings", { method: "PUT", body: JSON.stringify({ dry_run: on ? "true" : "false" }) });
+  await refreshAll();
+};
+
+async function loadRefundReport(month = "") {
+  const body = document.getElementById("refund-report-body");
+  const sel = document.getElementById("refund-month-sel");
+  if (!body) return;
+  try {
+    const q = month ? `?month=${encodeURIComponent(month)}` : "";
+    const rep = await api(`/api/reports/monthly${q}`);
+    if (sel) {
+      sel.innerHTML = (rep.available_months || [rep.month]).map((m) => `<option value="${m}" ${m === rep.month ? "selected" : ""}>${m}</option>`).join("");
+      sel.onchange = () => loadRefundReport(sel.value);
+    }
+    const pBtn = document.getElementById("btn-refund-print");
+    const cBtn = document.getElementById("btn-refund-csv");
+    if (pBtn) pBtn.href = `${BASE_PATH}/api/reports/monthly/print?month=${encodeURIComponent(rep.month)}`;
+    if (cBtn) cBtn.href = `${BASE_PATH}/api/reports/monthly.csv?month=${encodeURIComponent(rep.month)}`;
+    const rows = (rep.groups || []).map((g) => `
+      <tr>
+        <td><strong>${escapeHtml(g.vehicle_name)}</strong></td>
+        <td>${escapeHtml(g.kind)}</td>
+        <td>${escapeHtml(g.rfid_tag || "–")}</td>
+        <td>${g.sessions}</td>
+        <td>${g.kwh.toFixed(1).replace(".", ",")} kWh</td>
+        <td>${g.grid_kwh.toFixed(1).replace(".", ",")} kWh</td>
+        <td>${g.cost_kr.toFixed(2).replace(".", ",")} kr</td>
+        <td style="color:#4ade80;font-weight:700">-${g.refund_kr.toFixed(2).replace(".", ",")} kr</td>
+        <td><strong>${g.net_cost_kr.toFixed(2).replace(".", ",")} kr</strong></td>
+      </tr>
+    `).join("") || `<tr><td colspan="9" class="muted">Ingen opladninger i ${escapeHtml(rep.month)}.</td></tr>`;
+    body.innerHTML = `
+      <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(160px,1fr));gap:10px;margin-bottom:12px">
+        <div class="dep-card"><div class="muted small">Total opladet</div><strong style="font-size:18px">${rep.total_kwh.toFixed(1).replace(".", ",")} kWh</strong></div>
+        <div class="dep-card"><div class="muted small">Elnet (refusionsberettiget)</div><strong style="font-size:18px;color:#38bdf8">${rep.total_grid_kwh.toFixed(1).replace(".", ",")} kWh</strong></div>
+        <div class="dep-card"><div class="muted small">Elrefusion (${rep.refund_rate_kr.toFixed(2).replace(".", ",")} kr/kWh)</div><strong style="font-size:18px;color:#4ade80">-${rep.total_refund_kr.toFixed(2).replace(".", ",")} kr</strong></div>
+        <div class="dep-card"><div class="muted small">Netto udgift</div><strong style="font-size:18px">${rep.net_cost_kr.toFixed(2).replace(".", ",")} kr</strong></div>
+      </div>
+      <div class="table-wrap"><table><thead><tr><th>Bil</th><th>Type</th><th>RFID</th><th>Ladninger</th><th>Total kWh</th><th>Elnet kWh</th><th>Brutto</th><th>Elrefusion</th><th>Netto</th></tr></thead><tbody>${rows}</tbody></table></div>
+    `;
+  } catch (e) {
+    body.textContent = `Kunne ikke hente afregningsrapport: ${e.message}`;
+  }
+}
+
 document.querySelectorAll("#history-subnav .subtab").forEach((btn) => {
   btn.onclick = () => {
     const sub = btn.dataset.hsub;
     document.querySelectorAll("#history-subnav .subtab").forEach((b) => b.classList.toggle("active", b === btn));
     document.getElementById("history-pane-charges").classList.toggle("hidden", sub !== "charges");
     document.getElementById("history-pane-trips").classList.toggle("hidden", sub !== "trips");
+    document.getElementById("history-pane-refund")?.classList.toggle("hidden", sub !== "refund");
+    if (sub === "refund") loadRefundReport();
   };
 });
 
@@ -2160,6 +2240,9 @@ async function loadSettings() {
   document.getElementById("s-phase-delay").value = s.phase_switch_delay_s || "180";
   document.getElementById("s-batt-lock").checked = (s.battery_grid_lock || "1") === "1";
   document.getElementById("s-cloud-buf").value = s.solar_cloud_buffer_s || "180";
+  if (document.getElementById("s-dry-run")) document.getElementById("s-dry-run").checked = String(s.dry_run || "").toLowerCase() === "true" || s.dry_run === "1";
+  if (document.getElementById("s-refund-rate")) document.getElementById("s-refund-rate").value = s.refund_rate_kr || "0.89";
+  if (document.getElementById("s-ocpp-upstream")) document.getElementById("s-ocpp-upstream").value = s.ocpp_upstream_url || "";
 
   document.getElementById("circuits-list").innerHTML = (circuits || []).map((c) => `
     <div class="list-item">
@@ -2438,6 +2521,9 @@ function setupForms() {
         phase_switch_delay_s: document.getElementById("s-phase-delay").value || "180",
         battery_grid_lock: document.getElementById("s-batt-lock").checked ? "1" : "0",
         solar_cloud_buffer_s: document.getElementById("s-cloud-buf").value || "180",
+        dry_run: document.getElementById("s-dry-run")?.checked ? "true" : "false",
+        refund_rate_kr: document.getElementById("s-refund-rate")?.value || "0.89",
+        ocpp_upstream_url: document.getElementById("s-ocpp-upstream")?.value?.trim() || "",
       }),
     });
     await refreshAll();

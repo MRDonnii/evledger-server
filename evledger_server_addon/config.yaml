@@ -1,5 +1,5 @@
 name: EV Ledger Server
-version: "0.24.1"
+version: "0.25.0"
 slug: evledger_server
 image: ghcr.io/mrdonnii/evledger-server-addon-{arch}
 description: >-

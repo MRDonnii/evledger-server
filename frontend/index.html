@@ -240,6 +240,22 @@
         <div class="settings-subnav mt" id="history-subnav">
           <button type="button" class="subtab active" data-hsub="charges">⚡ Ladesessioner</button>
           <button type="button" class="subtab" data-hsub="trips">🛣️ Køreture</button>
+          <button type="button" class="subtab" data-hsub="refund">🔋 Afregning &amp; Elrefusion</button>
+        </div>
+
+        <div class="card hidden" id="history-pane-refund">
+          <div class="card-head">
+            <div>
+              <h2>🔋 Månedlig afregning &amp; dansk elrefusion</h2>
+              <p class="muted small">Opdelt pr. bil, type (hjemme/gæst) og RFID-brik — beregner automatisk elafgiftsrefusion på elnet-kWh.</p>
+            </div>
+            <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap">
+              <select id="refund-month-sel" style="max-width:140px"></select>
+              <a id="btn-refund-print" href="api/reports/monthly/print" target="_blank" class="btn primary small">🖨️ Udskriv / Gem PDF</a>
+              <a id="btn-refund-csv" href="api/reports/monthly.csv" class="btn ghost small">⬇️ CSV</a>
+            </div>
+          </div>
+          <div id="refund-report-body" class="mt-sm muted small">Indlæser afregningsrapport...</div>
         </div>
 
         <div class="card" id="history-pane-charges">
@@ -349,6 +365,13 @@
                 <div class="form-row">
                   <label class="inline-check"><input type="checkbox" id="s-batt-lock" /> Lås husbatteri mod afladning under netladning</label>
                   <label>Skybuffer ved solladning (sekunder)<input id="s-cloud-buf" type="number" min="0" max="600" step="15" /></label>
+                </div>
+                <div class="form-row">
+                  <label class="inline-check" style="color:#fde68a"><input type="checkbox" id="s-dry-run" /> 🧪 Prøvekørsel (Dry-Run) — beregn planer og vis hvad der ville ske uden at sende kommandoer til ladeboksen</label>
+                  <label>Dansk elrefusionssats (kr/kWh inkl. moms)<input id="s-refund-rate" type="number" min="0" max="2" step="0.01" placeholder="0.89" /></label>
+                </div>
+                <div class="form-row">
+                  <label style="grid-column:1 / -1">🔄 OCPP-Proxy Cloud-spejling (valgfri upstream WebSocket-URL, fx til udbyder-app/elrefusion)<input id="s-ocpp-upstream" placeholder="fx wss://ocpp.udbyder.dk/ocpp (lad stå tom for ren lokal OCPP)" /></label>
                 </div>
               </div>
             </div>

@@ -121,6 +121,14 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
 
         hass.services.async_register(DOMAIN, "save_vehicle_plan", _handle_save_vehicle_plan, schema=SAVE_VEHICLE_PLAN_SCHEMA)
 
+    if not hass.services.has_service(DOMAIN, "set_dry_run"):
+        async def _handle_set_dry_run(call: ServiceCall) -> None:
+            coord = _first_coordinator(hass)
+            if coord:
+                await coord.async_set_settings({"dry_run": "true" if call.data.get("enabled") else "false"})
+
+        hass.services.async_register(DOMAIN, "set_dry_run", _handle_set_dry_run, schema=vol.Schema({vol.Required("enabled"): bool}))
+
     if not hass.services.has_service(DOMAIN, "get_price_chart"):
         async def _handle_price_chart(call: ServiceCall) -> ServiceResponse:
             coord = _first_coordinator(hass)

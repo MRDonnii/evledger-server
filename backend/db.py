@@ -221,6 +221,8 @@ class Database:
                 ("vehicles", "cheap_price_limit", "REAL"),
                 ("vehicles", "one_time_deadline", "TEXT NOT NULL DEFAULT ''"),
                 ("vehicles", "one_time_target_soc", "REAL"),
+                ("vehicles", "bonus_soc", "REAL"),
+                ("vehicles", "priority", "INTEGER NOT NULL DEFAULT 1"),
                 ("chargers", "template_id", "TEXT NOT NULL DEFAULT ''"),
                 ("chargers", "circuit_id", "TEXT"),
                 ("chargers", "priority", "INTEGER NOT NULL DEFAULT 1"),
@@ -387,6 +389,11 @@ class Database:
                 None if ("one_time_target_soc" in data and data["one_time_target_soc"] in ("", None))
                 else (float(data["one_time_target_soc"]) if "one_time_target_soc" in data else (existing.get("one_time_target_soc") if existing else None))
             ),
+            "bonus_soc": (
+                None if ("bonus_soc" in data and data["bonus_soc"] in ("", None))
+                else (float(data["bonus_soc"]) if "bonus_soc" in data else (existing.get("bonus_soc") if existing else None))
+            ),
+            "priority": int(data.get("priority", existing.get("priority", 1) if existing else 1) or 1),
             "created_at": existing["created_at"] if existing else utcnow_iso(),
         }
         cols = ", ".join(row.keys())
@@ -607,6 +614,97 @@ class Database:
                     if f.is_file():
                         zf.write(f, arcname=f"uploads/{f.name}")
         return buf.getvalue()
+
+    def monthly_refund_report(self, month_ym: str | None = None, refund_rate_kr: float = 0.89) -> dict[str, Any]:
+        """Aggregate monthly sessions per vehicle/RFID with Danish electricity tax refund calculation."""
+        ym = month_ym or datetime.now(UTC).strftime("%Y-%m")
+        with self.connect() as conn:
+            rows = conn.execute(
+                "SELECT * FROM charge_sessions WHERE substr(started_at, 1, 7) = ? ORDER BY started_at DESC",
+                (ym,),
+            ).fetchall()
+            months_avail = [
+                r[0] for r in conn.execute(
+                    "SELECT DISTINCT substr(started_at, 1, 7) AS ym FROM charge_sessions WHERE started_at IS NOT NULL ORDER BY ym DESC LIMIT 24"
+                ).fetchall() if r[0]
+            ]
+        by_group: dict[str, dict[str, Any]] = {}
+        tot_kwh = tot_grid_kwh = tot_solar_kwh = tot_cost = tot_refund = 0.0
+        sessions_out = []
+        for r in rows:
+            s = dict(r)
+            kwh = float(s.get("kwh") or 0.0)
+            solar_pct = float(s.get("solar_share_pct") or 0.0)
+            solar_kwh = kwh * (solar_pct / 100.0)
+            grid_kwh = max(0.0, kwh - solar_kwh)
+            cost = float(s.get("cost") or 0.0)
+            kind = str(s.get("kind") or "home")
+            # Danish electricity tax refund applies to home grid-charged kWh
+            refund_kr = grid_kwh * refund_rate_kr if kind in ("home", "guest") else 0.0
+            vname = s.get("vehicle_name") or "Ukendt bil"
+            rfid = s.get("rfid_tag") or ""
+            gkey = f"{vname}|{kind}|{rfid}"
+            g = by_group.setdefault(gkey, {
+                "vehicle_name": vname,
+                "kind": kind,
+                "rfid_tag": rfid,
+                "sessions": 0,
+                "kwh": 0.0,
+                "grid_kwh": 0.0,
+                "solar_kwh": 0.0,
+                "cost_kr": 0.0,
+                "refund_kr": 0.0,
+                "net_cost_kr": 0.0,
+            })
+            g["sessions"] += 1
+            g["kwh"] += kwh
+            g["grid_kwh"] += grid_kwh
+            g["solar_kwh"] += solar_kwh
+            g["cost_kr"] += cost
+            g["refund_kr"] += refund_kr
+            g["net_cost_kr"] += max(0.0, cost - refund_kr)
+            tot_kwh += kwh
+            tot_grid_kwh += grid_kwh
+            tot_solar_kwh += solar_kwh
+            tot_cost += cost
+            tot_refund += refund_kr
+            sessions_out.append({
+                "started_at": s.get("started_at"),
+                "vehicle_name": vname,
+                "kind": kind,
+                "rfid_tag": rfid,
+                "kwh": round(kwh, 2),
+                "grid_kwh": round(grid_kwh, 2),
+                "cost_kr": round(cost, 2),
+                "refund_kr": round(refund_kr, 2),
+            })
+        groups = [
+            {
+                **g,
+                "kwh": round(g["kwh"], 2),
+                "grid_kwh": round(g["grid_kwh"], 2),
+                "solar_kwh": round(g["solar_kwh"], 2),
+                "cost_kr": round(g["cost_kr"], 2),
+                "refund_kr": round(g["refund_kr"], 2),
+                "net_cost_kr": round(g["net_cost_kr"], 2),
+            }
+            for g in by_group.values()
+        ]
+        groups.sort(key=lambda x: -x["kwh"])
+        return {
+            "month": ym,
+            "available_months": months_avail or [ym],
+            "refund_rate_kr": round(refund_rate_kr, 4),
+            "total_sessions": len(rows),
+            "total_kwh": round(tot_kwh, 2),
+            "total_grid_kwh": round(tot_grid_kwh, 2),
+            "total_solar_kwh": round(tot_solar_kwh, 2),
+            "total_cost_kr": round(tot_cost, 2),
+            "total_refund_kr": round(tot_refund, 2),
+            "net_cost_kr": round(max(0.0, tot_cost - tot_refund), 2),
+            "groups": groups,
+            "sessions": sessions_out[:200],
+        }
 
     def history_summary(self) -> dict[str, Any]:
         now_local = datetime.now(UTC).astimezone()

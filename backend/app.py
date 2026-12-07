@@ -62,7 +62,7 @@ async def lifespan(app: FastAPI):
         await ocpp_server.stop()
 
 
-app = FastAPI(title="EV Ledger Server", version="0.24.1", lifespan=lifespan)
+app = FastAPI(title="EV Ledger Server", version="0.25.0", lifespan=lifespan)
 
 
 # --- Models ---
@@ -95,7 +95,7 @@ class ApiKeyRequest(BaseModel):
 def health() -> dict[str, Any]:
     return {
         "status": "ok",
-        "version": "0.24.1",
+        "version": "0.25.0",
         "setup_required": not auth.has_users(),
         "ocpp_port": ocpp_port,
         "ocpp_connected": len(ocpp_server.points),
@@ -707,6 +707,64 @@ def export_csv(_: dict = Depends(current_user)) -> PlainTextResponse:
         media_type="text/csv; charset=utf-8",
         headers={"Content-Disposition": 'attachment; filename="evledger-sessions.csv"'},
     )
+
+
+@app.get("/api/reports/monthly")
+def get_monthly_report(month: str | None = None, _: dict = Depends(current_user)) -> dict[str, Any]:
+    s = db.get_settings()
+    rate = float(s.get("refund_rate_kr") or 0.89)
+    return db.monthly_refund_report(month_ym=month, refund_rate_kr=rate)
+
+
+@app.get("/api/reports/monthly.csv")
+def export_monthly_report_csv(month: str | None = None, _: dict = Depends(current_user)) -> PlainTextResponse:
+    s = db.get_settings()
+    rate = float(s.get("refund_rate_kr") or 0.89)
+    rep = db.monthly_refund_report(month_ym=month, refund_rate_kr=rate)
+    buf = io.StringIO()
+    cols = ["vehicle_name", "kind", "rfid_tag", "sessions", "kwh", "grid_kwh", "solar_kwh", "cost_kr", "refund_kr", "net_cost_kr"]
+    w = csv.DictWriter(buf, fieldnames=cols, extrasaction="ignore")
+    w.writeheader()
+    for g in rep["groups"]:
+        w.writerow(g)
+    return PlainTextResponse(
+        buf.getvalue(),
+        media_type="text/csv; charset=utf-8",
+        headers={"Content-Disposition": f'attachment; filename="evledger-afregning-{rep["month"]}.csv"'},
+    )
+
+
+@app.get("/api/reports/monthly/print")
+def print_monthly_report(month: str | None = None, _: dict = Depends(current_user)) -> Response:
+    from html import escape
+    s = db.get_settings()
+    rate = float(s.get("refund_rate_kr") or 0.89)
+    rep = db.monthly_refund_report(month_ym=month, refund_rate_kr=rate)
+    rows_html = "".join(
+        f"<tr><td>{escape(g['vehicle_name'])}</td><td>{escape(g['kind'])}</td><td>{escape(g['rfid_tag'] or '–')}</td>"
+        f"<td>{g['sessions']}</td><td>{g['kwh']:.1f} kWh</td><td>{g['grid_kwh']:.1f} kWh</td>"
+        f"<td>{g['cost_kr']:.2f} kr</td><td style='color:#16a34a;font-weight:700'>-{g['refund_kr']:.2f} kr</td>"
+        f"<td><strong>{g['net_cost_kr']:.2f} kr</strong></td></tr>"
+        for g in rep["groups"]
+    ) or "<tr><td colspan='9'>Ingen opladninger i denne måned.</td></tr>"
+    html = f"""<!doctype html><html lang='da'><head><meta charset='utf-8'><title>EV Ledger Afregning {escape(rep['month'])}</title>
+    <style>body{{font-family:system-ui,sans-serif;max-width:920px;margin:28px auto;color:#0f172a;padding:0 16px}}
+    h1{{margin:0 0 4px}}table{{width:100%;border-collapse:collapse;margin-top:18px}}th,td{{border-bottom:1px solid #cbd5e1;padding:8px;text-align:left;font-size:13px}}
+    th{{background:#f1f5f9}}.kpis{{display:grid;grid-template-columns:repeat(4,1fr);gap:12px;margin-top:16px}}
+    .kpi{{border:1px solid #cbd5e1;border-radius:10px;padding:12px}}.kpi span{{font-size:12px;color:#475569;display:block}}.kpi strong{{font-size:20px}}
+    @media print{{.noprint{{display:none}}}}</style></head><body>
+    <div style='display:flex;justify-content:space-between;align-items:center'><div><h1>⚡ EV Ledger — Månedlig afregning &amp; elrefusion</h1>
+    <div style='color:#475569'>Periode: <strong>{escape(rep['month'])}</strong> · Refusionssats: <strong>{rep['refund_rate_kr']:.2f} kr/kWh</strong> (elnet-kWh)</div></div>
+    <button class='noprint' onclick='window.print()' style='padding:8px 14px;border-radius:8px;border:0;background:#0284c7;color:#fff;font-weight:700;cursor:pointer'>🖨️ Udskriv / Gem PDF</button></div>
+    <div class='kpis'>
+      <div class='kpi'><span>Total opladet</span><strong>{rep['total_kwh']:.1f} kWh</strong></div>
+      <div class='kpi'><span>Heraf elnet (refusionsberettiget)</span><strong>{rep['total_grid_kwh']:.1f} kWh</strong></div>
+      <div class='kpi'><span>Beregnet elrefusion</span><strong style='color:#16a34a'>{rep['total_refund_kr']:.2f} kr</strong></div>
+      <div class='kpi'><span>Netto udgift efter refusion</span><strong>{rep['net_cost_kr']:.2f} kr</strong></div>
+    </div>
+    <table><thead><tr><th>Bil</th><th>Type</th><th>RFID</th><th>Ladninger</th><th>Total kWh</th><th>Elnet kWh</th><th>Brutto</th><th>Elrefusion</th><th>Netto</th></tr></thead>
+    <tbody>{rows_html}</tbody></table></body></html>"""
+    return Response(content=html, media_type="text/html; charset=utf-8")
 
 
 @app.get("/api/backup/list")

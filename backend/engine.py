@@ -360,13 +360,28 @@ class ChargingEngine:
                 m for m in members
                 if charger_tel[m["id"]].state in (ChargerState.CHARGING, ChargerState.READY, ChargerState.PAUSED)
             ] or members
-            total_prio = sum(max(1, int(m.get("priority") or 1)) for m in active_members)
+            # Multi-car priority: lower priority number (1 = highest) + earliest deadline gets current first
+            def _prio_key(m: dict[str, Any]) -> tuple[int, int, str]:
+                mv = vehicles_by_id.get(m.get("active_vehicle_id") or "")
+                v_prio = int((mv or {}).get("priority") or 1)
+                c_prio = int(m.get("priority") or 1)
+                dl = str((live_vehicles.get((mv or {}).get("id") or "") or {}).get("deadline") or "9999")
+                return (c_prio, v_prio, dl)
+            ordered = sorted(active_members, key=_prio_key)
             avail_a = float(circuit.get("max_current_a") or 25.0)
-            for m in active_members:
-                share = avail_a * (max(1, int(m.get("priority") or 1)) / max(total_prio, 1))
-                circuit_budgets[m["id"]] = round(share, 1)
+            remaining_a = avail_a
+            for idx_m, m in enumerate(ordered):
+                rem_others = len(ordered) - idx_m - 1
+                min_reserve = rem_others * float(m.get("min_current_a") or 6.0)
+                max_m = float(m.get("max_current_a") or 16.0)
+                alloc = max(0.0, min(max_m, remaining_a - min_reserve)) if rem_others > 0 else max(0.0, min(max_m, remaining_a))
+                circuit_budgets[m["id"]] = round(alloc, 1)
+                remaining_a = max(0.0, remaining_a - alloc)
 
         any_grid_charging = False
+        dry_run = str(settings.get("dry_run") or "").lower() in ("1", "true", "yes", "on")
+        if self.ocpp is not None:
+            self.ocpp.upstream_url = str(settings.get("ocpp_upstream_url") or "").strip()
         phase_switch_enabled = settings.get("phase_switch_enabled", "1") == "1"
         phase_switch_delay_s = int(settings.get("phase_switch_delay_s") or 180)
         cloud_buffer_s = int((active_site or {}).get("cloud_buffer_s") or settings.get("solar_cloud_buffer_s") or 180)
@@ -463,18 +478,21 @@ class ChargingEngine:
                     self._cloud_dip_since.pop(cid, None)
 
                 min_soc = float(vehicle.get("min_soc") or 0.0)
+                bonus_soc = float(vehicle.get("bonus_soc") or eff_target)
+                bonus_cap = max(eff_target, min(100.0, bonus_soc))
                 cheap_limit = vehicle.get("cheap_price_limit")
                 cheap_override = (
                     cheap_limit is not None
                     and price_now is not None
                     and price_now <= float(cheap_limit)
+                    and soc < bonus_cap - 0.5
                     and mode in ("smart", "cheapest", "solar", "solar_cheapest")
                 )
 
                 if not ch.get("enabled", True) or mode in ("off", "pause", "manual"):
                     desired = False
                     status_text = "paused" if mode in ("off", "pause") else "manual"
-                elif soc >= eff_target - 0.5:
+                elif soc >= eff_target - 0.5 and not cheap_override and not (mode in ("solar", "solar_cheapest") and solar_on and soc < bonus_cap - 0.5):
                     desired = False
                     status_text = "target_reached"
                 elif fuse_limit_a < min_ch_a:
@@ -541,19 +559,30 @@ class ChargingEngine:
 
                 v_live["charge_status"] = status_text
 
-            # Apply charger commands
+            # Apply charger commands (or log shadow action in Dry-Run mode)
             ctrl.observe(tel.state, now)
+            shadow_action: str | None = None
             if ch.get("enabled", True) and drv and (not vehicle or vehicle["charge_mode"] != "manual"):
                 action = ctrl.decide(desired, now)
                 if action == Action.START:
-                    await drv.set_current(max(min_ch_a, desired_amps))
-                    await drv.start()
+                    a_cmd = round(max(min_ch_a, desired_amps))
+                    if dry_run:
+                        shadow_action = f"🧪 Dry-Run: Ville starte ladning ved {a_cmd} A"
+                    else:
+                        await drv.set_current(a_cmd)
+                        await drv.start()
                 elif action == Action.STOP:
-                    await drv.stop()
+                    if dry_run:
+                        shadow_action = "🧪 Dry-Run: Ville stoppe ladning"
+                    else:
+                        await drv.stop()
                 elif desired and tel.state in (ChargerState.CHARGING, ChargerState.READY, ChargerState.PAUSED):
                     target_a = max(min_ch_a, min(max_ch_a, round(desired_amps)))
                     if abs(target_a - tel.current_a) >= 1.0:
-                        await drv.set_current(target_a)
+                        if dry_run:
+                            shadow_action = f"🧪 Dry-Run: Ville regulere ladestrøm til {target_a} A"
+                        else:
+                            await drv.set_current(target_a)
 
             # Track active charging session in SQLite ledger
             self._track_session(ch, tel, vehicle, price_now, co2_now, sun_to_car_w, settings.get("currency", "DKK"))
@@ -573,20 +602,31 @@ class ChargingEngine:
                 cap_kwh = float(vehicle.get("capacity_kwh") or 60.0)
                 rem_batt_kwh = max(0.0, (eff_tgt - cur_soc) / 100.0 * cap_kwh)
                 rem_grid_kwh = rem_batt_kwh / max(eff, 0.70)
-                taper_min = 15 if eff_tgt >= 99.0 and rem_batt_kwh > 0.2 else 0
+                # BMS tapering model: realistic power ramp-down above 85% SoC (especially LFP/cold)
+                out_temp = (v_live.get("telemetry") or {}).get("outside_temp_c")
+                cold_extra = 1.25 if (out_temp is not None and float(out_temp) < 3.0) else 1.0
+                taper_min = 0
+                if eff_tgt > 85.0 and rem_batt_kwh > 0.2:
+                    band_85_95 = max(0.0, min(eff_tgt, 95.0) - max(cur_soc, 85.0))
+                    band_95_100 = max(0.0, min(eff_tgt, 100.0) - max(cur_soc, 95.0))
+                    taper_min = int(round((band_85_95 * 0.7 + band_95_100 * 2.8) * cold_extra))
+                v_live["taper_extra_min"] = taper_min
                 if tel.state == ChargerState.CHARGING and tel.power_w > 300 and rem_grid_kwh > 0.05:
                     eta_min = int(round((rem_grid_kwh / (tel.power_w / 1000.0)) * 60.0)) + taper_min
                     est_finish = (now_local + timedelta(minutes=eta_min)).isoformat()
                 elif v_live.get("blocks"):
-                    est_finish = v_live["blocks"][-1]["end"]
                     try:
-                        dt_end = datetime.fromisoformat(est_finish)
+                        dt_end = datetime.fromisoformat(v_live["blocks"][-1]["end"]) + timedelta(minutes=taper_min)
+                        est_finish = dt_end.isoformat()
                         eta_min = max(0, int((dt_end.astimezone(UTC) - now).total_seconds() // 60))
                     except ValueError:
+                        est_finish = v_live["blocks"][-1]["end"]
                         eta_min = None
 
             # Human-readable Danish live explanation of what is happening right now
             explain = self._explain_status(status_text, tel, vehicle, live_vehicles.get(vehicle["id"]) if vehicle else None, sun_to_car_w, phases, fuse_throttled, fuse_limit_a, self._battery_locked)
+            if dry_run:
+                explain = f"🧪 PRØVEKØRSEL (Dry-Run): {shadow_action or explain}"
 
             live_chargers[cid] = {
                 **self.db.mask_row(ch),
@@ -601,6 +641,8 @@ class ChargingEngine:
                 "desired": desired,
                 "status": status_text,
                 "status_explain": explain,
+                "shadow_action": shadow_action,
+                "dry_run": dry_run,
                 "fuse_limit_a": round(fuse_limit_a, 1),
                 "fuse_throttled": fuse_throttled,
                 "active_vehicle_name": vehicle["name"] if vehicle else None,
@@ -659,6 +701,9 @@ class ChargingEngine:
             "circuits": list(circuits_by_id.values()),
             "ocpp_connected": self.ocpp.list_connected(),
             "ha": ha_info,
+            "dry_run": dry_run,
+            "ocpp_upstream_url": str(settings.get("ocpp_upstream_url") or "").strip(),
+            "refund_rate_kr": float(settings.get("refund_rate_kr") or 0.89),
             "stats": self.db.session_stats(),
         }
         await self._broadcast_ws()

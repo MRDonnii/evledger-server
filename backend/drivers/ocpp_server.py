@@ -49,6 +49,7 @@ class OcppCentralSystem:
     def __init__(self, host: str = "0.0.0.0", port: int = 8887) -> None:
         self.host = host
         self.port = port
+        self.upstream_url: str = ""
         self.points: dict[str, OcppChargePoint] = {}
         self._server = None
         self._tx_counter = int(datetime.now(UTC).timestamp()) % 100000
@@ -73,11 +74,38 @@ class OcppCentralSystem:
             await self._server.wait_closed()
             self._server = None
 
+    async def _mirror_upstream(self, upstream_ws: Any, raw: str, action: str) -> None:
+        if upstream_ws is None:
+            return
+        if action not in ("BootNotification", "StatusNotification", "MeterValues", "StartTransaction", "StopTransaction", "Heartbeat", "Authorize"):
+            return
+        try:
+            await upstream_ws.send(raw)
+        except Exception as err:
+            _LOGGER.debug("OCPP upstream mirror send failed (%s): %s", action, err)
+
     async def _handle_connection(self, ws: ServerConnection) -> None:
         path = getattr(getattr(ws, "request", None), "path", "") or "/ocpp/default"
         cp_id = path.rstrip("/").split("/")[-1] or "default"
         cp = OcppChargePoint(cp_id=cp_id, ws=ws)
         self.points[cp_id] = cp
+        upstream_ws = None
+        upstream_drain = None
+        if self.upstream_url:
+            target = f"{self.upstream_url.rstrip('/')}/{cp_id}"
+            try:
+                upstream_ws = await websockets.connect(target, subprotocols=["ocpp1.6"], open_timeout=8)
+                async def _drain():
+                    try:
+                        async for _ in upstream_ws:
+                            pass
+                    except Exception:
+                        pass
+                upstream_drain = asyncio.create_task(_drain())
+                _LOGGER.info("OCPP proxy mirroring %s -> %s", cp_id, target)
+            except Exception as err:
+                _LOGGER.warning("OCPP upstream proxy connect failed (%s): %s", target, err)
+                upstream_ws = None
         _LOGGER.info("OCPP charger connected: %s", cp_id)
         try:
             async for raw in ws:
@@ -93,6 +121,8 @@ class OcppCentralSystem:
                     action, payload = str(msg[2]), msg[3] if isinstance(msg[3], dict) else {}
                     reply = self._handle_call(cp, action, payload)
                     await ws.send(json.dumps([3, msg_id, reply]))
+                    if upstream_ws is not None:
+                        asyncio.create_task(self._mirror_upstream(upstream_ws, raw, action))
                 elif msg_type == 3:
                     fut = cp._pending.get(msg_id)
                     if fut and not fut.done():
@@ -104,6 +134,13 @@ class OcppCentralSystem:
         except websockets.ConnectionClosed:
             pass
         finally:
+            if upstream_drain:
+                upstream_drain.cancel()
+            if upstream_ws:
+                try:
+                    await upstream_ws.close()
+                except Exception:
+                    pass
             if self.points.get(cp_id) is cp:
                 self.points.pop(cp_id, None)
             _LOGGER.info("OCPP charger disconnected: %s", cp_id)

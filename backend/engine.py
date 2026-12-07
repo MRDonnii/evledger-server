@@ -520,6 +520,25 @@ class ChargingEngine:
                         any_grid_charging = True
                     status_text = "scheduled_charging" if desired else "waiting_cheap"
 
+                if status_text == "scheduled_charging" and desired:
+                    # Price-adaptive power scaling: run full amps in cheapest full blocks (best efficiency),
+                    # and automatically throttle down in the most expensive partial/marginal block so we
+                    # never draw more expensive energy than strictly needed.
+                    for blk in (v_live.get("blocks") or []):
+                        try:
+                            b_start = datetime.fromisoformat(blk["start"]).astimezone(UTC)
+                            b_end = datetime.fromisoformat(blk["end"]).astimezone(UTC)
+                            if b_start <= now < b_end:
+                                dur_h = max(0.05, (b_end - b_start).total_seconds() / 3600.0)
+                                needed_w = (float(blk.get("kwh") or 0.0) / dur_h) * 1000.0
+                                max_w = max_ch_a * phases * 230.0
+                                if 0 < needed_w < max_w * 0.92:
+                                    opt_a = needed_w / (phases * 230.0)
+                                    desired_amps = max(min_ch_a, min(fuse_limit_a, max_ch_a, opt_a))
+                                break
+                        except Exception:
+                            pass
+
                 v_live["charge_status"] = status_text
 
             # Apply charger commands

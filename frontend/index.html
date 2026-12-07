@@ -296,6 +296,7 @@
           <button type="button" class="subtab" data-sub="control">⚡ Styring &amp; Sikringer</button>
           <button type="button" class="subtab" data-sub="users">👥 Brugere &amp; Roller</button>
           <button type="button" class="subtab" data-sub="ha">🏠 Home Assistant &amp; API</button>
+          <button type="button" class="subtab" data-sub="updates">🔄 Opdatering</button>
         </div>
 
         <form id="settings-form">
@@ -540,6 +541,24 @@
             </form>
             <div id="new-key-box" class="alert hidden"></div>
             <div id="apikeys-list" class="mt-sm"></div>
+          </div>
+        </div>
+
+        <div class="settings-pane hidden" data-pane="updates">
+          <div class="card">
+            <div class="card-head">
+              <div>
+                <h2>🔄 Opdater EV Ledger Server</h2>
+                <p class="muted small">Henter seneste version direkte fra GitHub (<code>MRDonnii/evledger-server</code>) og genstarter containeren automatisk. Alle data i <code>/data</code> (database, tokens, nøgler og backups) bevares urørt.</p>
+              </div>
+              <span class="pill" id="upd-status-badge">Tjekker…</span>
+            </div>
+            <div id="upd-info-box" class="mt-sm"></div>
+            <div class="form-row mt-sm">
+              <button type="button" class="btn ghost" id="btn-upd-check" onclick="checkSystemUpdate()">🔍 Tjek for opdateringer</button>
+              <button type="button" class="btn primary" id="btn-upd-apply" onclick="applySystemUpdate()">⬇️ Opdatér og genstart nu</button>
+            </div>
+            <div id="upd-commits-list" class="mt"></div>
           </div>
         </div>
       </section>

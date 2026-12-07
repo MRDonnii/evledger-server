@@ -809,6 +809,125 @@ def download_backup(_: dict = Depends(require_admin)) -> Response:
     )
 
 
+# --- System self-update (GitHub MRDonnii/evledger-server) ---
+GITHUB_REPO = "MRDonnii/evledger-server"
+INSTALLED_COMMIT_FILE = Path("/data/.installed_commit")
+
+
+def _get_installed_commit() -> str:
+    if INSTALLED_COMMIT_FILE.is_file():
+        return INSTALLED_COMMIT_FILE.read_text(encoding="utf-8").strip()[:12]
+    try:
+        import subprocess
+        out = subprocess.check_output(
+            ["git", "rev-parse", "--short", "HEAD"],
+            cwd=str(Path(__file__).resolve().parent.parent),
+            stderr=subprocess.DEVNULL,
+            timeout=3,
+        )
+        return out.decode("utf-8").strip()[:12]
+    except Exception:
+        return ""
+
+
+@app.get("/api/system/update/check")
+async def system_update_check(_: dict = Depends(current_user)) -> dict[str, Any]:
+    installed = _get_installed_commit()
+    try:
+        async with httpx.AsyncClient(timeout=10.0, headers={"User-Agent": "EVLedgerServer"}) as client:
+            r = await client.get(f"https://api.github.com/repos/{GITHUB_REPO}/commits", params={"sha": "main", "per_page": 6})
+            r.raise_for_status()
+            rows = r.json() or []
+        commits = [
+            {
+                "sha": str(c.get("sha") or "")[:7],
+                "message": str(((c.get("commit") or {}).get("message") or "").splitlines()[0]),
+                "date": str((((c.get("commit") or {}).get("author") or {}).get("date") or "")),
+            }
+            for c in rows
+        ]
+        latest = commits[0]["sha"] if commits else ""
+        update_available = bool(latest and (not installed or not latest.startswith(installed[:7])))
+        return {
+            "ok": True,
+            "repo": GITHUB_REPO,
+            "current_version": __version__,
+            "installed_commit": installed or "ukendt",
+            "latest_commit": latest,
+            "latest_date": commits[0]["date"] if commits else "",
+            "update_available": update_available,
+            "commits": commits,
+        }
+    except Exception as err:
+        return {
+            "ok": False,
+            "repo": GITHUB_REPO,
+            "current_version": __version__,
+            "installed_commit": installed or "ukendt",
+            "update_available": False,
+            "commits": [],
+            "error": str(err)[:200],
+        }
+
+
+@app.post("/api/system/update/apply")
+async def system_update_apply(_: dict = Depends(require_admin)) -> dict[str, Any]:
+    import asyncio
+    import shutil
+    import subprocess
+    import tarfile
+    import tempfile
+
+    app_root = Path(__file__).resolve().parent.parent
+    latest_sha = ""
+    try:
+        async with httpx.AsyncClient(timeout=25.0, follow_redirects=True, headers={"User-Agent": "EVLedgerServer"}) as client:
+            cr = await client.get(f"https://api.github.com/repos/{GITHUB_REPO}/commits/main")
+            if cr.status_code == 200:
+                latest_sha = str((cr.json() or {}).get("sha") or "")[:7]
+            tar_resp = await client.get(f"https://github.com/{GITHUB_REPO}/archive/refs/heads/main.tar.gz")
+            tar_resp.raise_for_status()
+
+        with tempfile.TemporaryDirectory(prefix="evl-upd-") as tmp:
+            tmp_path = Path(tmp)
+            tgz = tmp_path / "main.tar.gz"
+            tgz.write_bytes(tar_resp.content)
+            with tarfile.open(tgz, "r:gz") as tf:
+                tf.extractall(tmp_path)
+            extracted_dirs = [p for p in tmp_path.iterdir() if p.is_dir()]
+            if not extracted_dirs:
+                raise RuntimeError("Kunne ikke udpakke opdateringsarkiv")
+            src = extracted_dirs[0]
+
+            old_req = (app_root / "requirements.txt").read_text(encoding="utf-8") if (app_root / "requirements.txt").is_file() else ""
+            for sub in ("backend", "frontend", "ha_custom_component"):
+                sdir = src / sub
+                ddir = app_root / sub
+                if sdir.is_dir():
+                    shutil.copytree(sdir, ddir, dirs_exist_ok=True)
+            if (src / "requirements.txt").is_file():
+                new_req = (src / "requirements.txt").read_text(encoding="utf-8")
+                shutil.copy2(src / "requirements.txt", app_root / "requirements.txt")
+                if new_req.strip() != old_req.strip():
+                    subprocess.run(
+                        ["pip", "install", "--no-cache-dir", "-q", "-r", str(app_root / "requirements.txt")],
+                        check=False,
+                        timeout=180,
+                    )
+
+        if latest_sha and Path("/data").is_dir():
+            INSTALLED_COMMIT_FILE.write_text(latest_sha, encoding="utf-8")
+
+        async def _restart_soon() -> None:
+            await asyncio.sleep(1.5)
+            os._exit(0)
+
+        asyncio.create_task(_restart_soon())
+        return {"ok": True, "restarting": True, "commit": latest_sha or "main"}
+    except Exception as err:
+        raise HTTPException(status_code=500, detail=f"Opdatering fejlede: {err}") from err
+
+
 # --- WebSocket for real-time UI ---
 @app.websocket("/ws")
 async def ws_endpoint(ws: WebSocket) -> None:

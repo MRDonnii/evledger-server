@@ -3509,6 +3509,7 @@ document.querySelectorAll("#settings-subnav .subtab").forEach((btn) => {
     document.querySelectorAll("#settings-subnav .subtab").forEach((b) => b.classList.toggle("active", b === btn));
     document.querySelectorAll("#tab-settings .settings-pane").forEach((p) => p.classList.toggle("hidden", p.dataset.pane !== sub));
     if (sub === "schedule") loadWeekPlanEditor();
+    if (sub === "updates") checkSystemUpdate();
   };
 });
 
@@ -3528,6 +3529,53 @@ window.sendVehCmd = async (vid, command, params = {}) => {
     await refreshState();
   } catch (err) {
     alert(`Kunne ikke sende '${command}': ${err.message}`);
+  }
+};
+
+window.checkSystemUpdate = async () => {
+  const badge = document.getElementById("upd-status-badge");
+  const info = document.getElementById("upd-info-box");
+  const list = document.getElementById("upd-commits-list");
+  if (badge) badge.textContent = "Tjekker…";
+  try {
+    const d = await api("/api/system/update/check");
+    if (!d.ok) {
+      if (badge) badge.textContent = "Kunne ikke tjekke";
+      if (info) info.innerHTML = `<div class="alert">${escapeHtml(d.error || "Ingen forbindelse til GitHub")}</div>`;
+      return;
+    }
+    if (badge) {
+      badge.textContent = d.update_available ? `⬆️ Ny opdatering (${d.latest_commit})` : "✅ Opdateret";
+      badge.className = `pill ${d.update_available ? "warn" : "charging"}`;
+    }
+    if (info) {
+      info.innerHTML = `<div class="muted small">Installeret version: <strong>v${escapeHtml(d.current_version)}</strong> (<code>${escapeHtml(d.installed_commit)}</code>) · Seneste på GitHub: <strong><code>${escapeHtml(d.latest_commit)}</code></strong></div>`;
+    }
+    if (list) {
+      list.innerHTML = `<h3 class="small muted" style="margin-bottom:8px">Seneste ændringer på GitHub</h3>` +
+        (d.commits || []).map((c) => {
+          const dt = c.date ? new Date(c.date).toLocaleString("da-DK", { day: "2-digit", month: "2-digit", hour: "2-digit", minute: "2-digit" }) : "";
+          return `<div style="display:flex;justify-content:space-between;gap:10px;padding:7px 10px;border-radius:10px;background:rgba(15,23,42,.55);border:1px solid rgba(148,163,184,.14);margin-bottom:6px;font-size:12.5px"><span><code style="color:#7dd3fc">${escapeHtml(c.sha)}</code> ${escapeHtml(c.message)}</span><span class="muted small" style="white-space:nowrap">${dt}</span></div>`;
+        }).join("");
+    }
+  } catch (err) {
+    if (badge) badge.textContent = "Fejl";
+    if (info) info.innerHTML = `<div class="alert">${escapeHtml(err.message)}</div>`;
+  }
+};
+
+window.applySystemUpdate = async () => {
+  if (!confirm("Opdatér EV Ledger Server til nyeste version fra GitHub og genstart containeren nu? Alle data og indstillinger bevares.")) return;
+  const btn = document.getElementById("btn-upd-apply");
+  const info = document.getElementById("upd-info-box");
+  if (btn) { btn.disabled = true; btn.textContent = "⏳ Henter og installerer…"; }
+  try {
+    const res = await api("/api/system/update/apply", { method: "POST" });
+    if (info) info.innerHTML = `<div class="alert" style="border-color:rgba(74,222,128,.5);color:#bbf7d0">✅ Opdateret til <code>${escapeHtml(res.commit || "main")}</code>! Genstarter serveren — siden genindlæses automatisk om 6 sekunder…</div>`;
+    setTimeout(() => window.location.reload(), 6500);
+  } catch (err) {
+    if (btn) { btn.disabled = false; btn.textContent = "⬇️ Opdatér og genstart nu"; }
+    alert(`Opdatering fejlede: ${err.message}`);
   }
 };
 

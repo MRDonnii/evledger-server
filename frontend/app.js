@@ -3020,6 +3020,14 @@ function setupForms() {
   };
 
   document.getElementById("btn-test-ha").onclick = async () => {
+    const haUrl = document.getElementById("s-ha-url")?.value?.trim();
+    const haTok = document.getElementById("s-ha-token")?.value?.trim();
+    if (haUrl || haTok) {
+      const patch = {};
+      if (haUrl) patch.ha_url = haUrl;
+      if (haTok) patch.ha_token = haTok;
+      await api("/api/settings", { method: "PUT", body: JSON.stringify(patch) });
+    }
     const res = await api("/api/ha/test", { method: "POST" });
     alert(res.connected ? `✅ ${res.message} (${res.url})` : `ℹ️ ${res.message}`);
     await refreshAll();

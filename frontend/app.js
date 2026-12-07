@@ -821,7 +821,26 @@ function renderCommuteAdvisor() {
   const mapKey = hasCoords ? `${adv.home_lat},${adv.home_lon}|${adv.dest_lat},${adv.dest_lon}|${adv.route_coords.length}` : "";
 
   if (stripEl) {
-    stripEl.innerHTML = `<div class="commute-days-grid">${daysHtml}</div>`;
+    const stratNow = v.plan_strategy || "daily";
+    const assistantActions = [
+      bridgeOpt ? `<button type="button" class="dep-chip active" onclick="updateVehicleField('${v.id}', {target_soc:${bridgeOpt.bridge_target_soc}})">🌉 Sæt bro-mål (${bridgeOpt.bridge_target_soc} %)</button>` : "",
+      (stretchAdv && stretchAdv.recommended && Math.round(v.target_soc || 80) !== stretchAdv.suggested_soc) ? `<button type="button" class="dep-chip active" onclick="updateVehicleField('${v.id}', {target_soc:${stretchAdv.suggested_soc}})">🔋 Sæt mål til ${stretchAdv.suggested_soc} %</button>` : "",
+      (adv.action === "wait" && stratNow === "daily") ? `<button type="button" class="dep-chip" onclick="updateVehicleField('${v.id}', {plan_strategy:'week_safe'})">🛡️ Aktivér Uge-Tryg</button>` : "",
+      (adv.action === "wait" && stratNow === "daily") ? `<button type="button" class="dep-chip" onclick="updateVehicleField('${v.id}', {plan_strategy:'week_cheapest'})">⭐ Aktivér Uge-Billigst</button>` : "",
+    ].filter(Boolean).join("");
+    const assistantHtml = `
+      <div style="margin-bottom:10px;padding:12px 14px;border-radius:14px;background:linear-gradient(135deg,rgba(14,165,233,.14),rgba(34,197,94,.10));border:1px solid rgba(56,189,248,.34);display:grid;gap:7px">
+        <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap">
+          <strong style="font-size:13px;color:#f8fafc">🧭 Din Lade-assistent</strong>
+          <span class="muted small">Kan vente op til <strong style="color:#e0f2fe">${adv.can_wait_days} dage</strong> · ${adv.round_trip_km} km/dag</span>
+        </div>
+        <div style="font-size:13px;color:#e2e8f0;line-height:1.45">${escapeHtml(adv.headline)}</div>
+        ${bridgeOpt ? `<div style="font-size:12px;color:#fde68a;line-height:1.4">${escapeHtml(bridgeOpt.text)}</div>` : ""}
+        ${stretchAdv ? `<div style="font-size:12px;color:${stretchAdv.recommended ? "#bbf7d0" : "#cbd5e1"};line-height:1.4">${escapeHtml(stretchAdv.text)}</div>` : ""}
+        ${assistantActions ? `<div style="display:flex;gap:6px;flex-wrap:wrap;margin-top:2px">${assistantActions}</div>` : ""}
+      </div>
+    `;
+    stripEl.innerHTML = `${assistantHtml}<div class="commute-days-grid">${daysHtml}</div>`;
   }
   if (foldSum) {
     foldSum.textContent = safeOpt?.day_name

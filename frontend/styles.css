@@ -1695,7 +1695,7 @@ body {
   table { font-size: 12px; }
   th, td { padding: 7px 6px; }
 
-  /* Kompakt Hero-kort på mobil (batteriring oppe til højre, boble ved laderen, fakta i fuld bredde) */
+  /* Kompakt Hero-kort på mobil: ring oppe til højre, lader/elnet lodret til venstre for bilen */
   .hc-grid {
     grid-template-columns: minmax(0, 1fr) auto;
     grid-template-areas:
@@ -1703,31 +1703,32 @@ body {
       "car car"
       "facts facts";
     column-gap: 10px;
-    row-gap: 6px;
+    row-gap: 4px;
     text-align: left;
     margin-top: 0;
   }
   .hc-info-col { grid-area: info; align-self: center; }
   .hc-info-col .hc-title-row { justify-content: flex-start; flex-wrap: wrap; gap: 6px; }
   .hc-info-col .hc-name { font-size: 24px; }
-  .hc-car-stage { grid-area: car; }
-  .hc-car-wrap { width: min(330px, 100%); }
+  .hc-car-stage { grid-area: car; padding-left: 102px; }
+  .hc-car-wrap { width: 100%; max-width: 260px; margin-left: auto; margin-right: 0; }
   .hc-ring-wrap { display: contents; }
-  .hc-ring-col { grid-area: ring; width: 96px; height: 96px; margin: 0; align-self: center; }
-  .hc-soc { font-size: 22px; }
+  .hc-ring-col { grid-area: ring; width: 92px; height: 92px; margin: 0; align-self: center; }
+  .hc-soc { font-size: 21px; }
   .hc-soc span { font-size: 11px; }
   .hc-target { font-size: 9px; margin-top: 1px; }
-  .hc-facts { grid-area: facts; align-self: stretch; margin-top: 2px; width: 100%; }
+  .hc-facts { grid-area: facts; align-self: stretch; margin-top: 0; width: 100%; }
   .hc-fact { padding: 6px 0; font-size: 12.5px; }
   .hc-fact strong { font-size: 13.5px; }
-  .hc-flow-stage { grid-area: car; align-self: end; justify-self: end; width: auto; margin: 0 0 2px 0; z-index: 5; }
-  .hc-dock { justify-content: flex-end; }
-  .hc-src-node.wallbox .hc-src-ico { display: none; }
-  .hc-src-node { padding: 3px 7px; gap: 5px; border-radius: 999px; background: rgba(9, 15, 29, 0.86); }
-  .hc-src-ico svg { width: 18px; height: 20px; }
-  .hc-node-txt strong { font-size: 10px; }
-  .hc-node-txt small { font-size: 9px; }
-  .hc-dock-wire { width: 14px; margin: 0 2px; }
+  .hc-flow-stage { grid-area: car; align-self: center; justify-self: start; width: auto; margin: 0; z-index: 5; }
+  .hc-dock { flex-direction: column; align-items: stretch; justify-content: center; gap: 3px; }
+  .hc-src-node.wallbox .hc-src-ico { display: grid; }
+  .hc-src-node { padding: 5px 9px; gap: 6px; border-radius: 11px; background: rgba(11, 18, 34, 0.92); }
+  .hc-src-ico { width: 20px; height: 22px; flex: 0 0 20px; }
+  .hc-src-ico svg { width: 100%; height: 100%; display: block; }
+  .hc-node-txt strong { font-size: 11px; line-height: 1.15; }
+  .hc-node-txt small { font-size: 10px; line-height: 1.15; }
+  .hc-dock-wire { width: 3px; height: 10px; margin: 0 auto; }
 
   /* Home Assistant-stil hurtigknapper: én slank pill-bar med ikoner på én række */
   .hc-cmd-bar {

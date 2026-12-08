@@ -15,6 +15,16 @@ from .db import Database, utcnow_iso
 SESSION_COOKIE = "evledger_session"
 SESSION_TTL_DAYS = 14
 
+# API-nøgler: 'agent' er skrivebeskyttet og kun til AI-agenter (se agent_api.py).
+API_KEY_ROLES = ("admin", "family", "guest", "agent")
+
+
+def agent_request_allowed(method: str, path: str) -> bool:
+    """Hvad en agent-nøgle må: kun læsning af agent-endpoints, health og /auth/me."""
+    if method.upper() not in ("GET", "HEAD"):
+        return False
+    return path in ("/api/health", "/api/auth/me") or path.startswith("/api/agent/")
+
 
 def hash_password(password: str, salt: bytes | None = None) -> str:
     salt = salt or secrets.token_bytes(16)
@@ -104,6 +114,8 @@ class AuthManager:
             conn.execute("DELETE FROM auth_sessions WHERE token_hash = ?", (_sha256(raw_token),))
 
     def create_api_key(self, name: str, role: str = "admin") -> dict[str, Any]:
+        if role not in API_KEY_ROLES:
+            raise ValueError("Ugyldig rolle til API-nøgle.")
         raw = f"evl_{secrets.token_urlsafe(28)}"
         kid = uuid.uuid4().hex[:12]
         prefix = raw[:10]

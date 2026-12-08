@@ -616,10 +616,14 @@
         <!-- SUBTAB 4 (PART B): API KEYS FOR HA -->
         <div class="settings-pane hidden" data-pane="ha">
           <div class="card mt">
-            <h2>🔑 API-nøgler til Home Assistant-integrationen</h2>
-            <p class="muted small">Opret en API-nøgle her og indsæt den i Home Assistant → Tilføj integration → <strong>EV Ledger Server</strong>.</p>
+            <h2>🔑 API-nøgler</h2>
+            <p class="muted small"><strong>Home Assistant:</strong> opret en nøgle og indsæt den i Home Assistant → Tilføj integration → <strong>EV Ledger Server</strong>.<br /><strong>AI-agent (Antigravity, Codex, Claude):</strong> vælg <em>Agent – kun læsning</em>. Nøglen kan kun læse status, sessioner, selvtjek og fejllog — aldrig styre eller se indstillinger/tokens. Se <code>docs/AI-AGENTS.md</code>.</p>
             <form id="apikey-form" class="form-row mt-sm">
-              <input id="k-name" placeholder="Navn (fx Johns Home Assistant)" required />
+              <input id="k-name" placeholder="Navn (fx Johns Home Assistant eller Claude)" required />
+              <select id="k-role">
+                <option value="admin">Home Assistant / fuld adgang</option>
+                <option value="agent">Agent – kun læsning (AI)</option>
+              </select>
               <button type="submit" class="btn primary">Opret nøgle</button>
             </form>
             <div id="new-key-box" class="alert hidden"></div>
@@ -722,6 +726,6 @@
   </div>
   <div id="mob-sub-backdrop" class="mob-sub-backdrop hidden"></div>
   <div id="mob-sub-sheet" class="mob-sub-sheet hidden" role="menu" aria-label="Undermenu"></div>
-  <script src="static/app.js?v=20261208-0912"></script>
+  <script src="static/app.js?v=20261208-2355"></script>
 </body>
 </html>

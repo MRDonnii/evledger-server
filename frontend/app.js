@@ -2957,7 +2957,7 @@ async function loadSettings() {
 
   document.getElementById("apikeys-list").innerHTML = keys.map((k) => `
     <div class="list-item">
-      <div><strong>${k.name}</strong> <span class="muted small">(${k.prefix}…)</span></div>
+      <div><strong>${k.name}</strong> <span class="pill ${k.role === "agent" ? "blue" : ""}">${k.role === "agent" ? "agent · kun læsning" : k.role}</span> <span class="muted small">(${k.prefix}…)</span></div>
       <button class="btn danger small" onclick="delKey('${k.id}')">Fjern</button>
     </div>
   `).join("") || `<div class="muted small">Ingen API-nøgler oprettet endnu.</div>`;
@@ -3276,7 +3276,7 @@ function setupForms() {
     e.preventDefault();
     const res = await api("/api/api-keys", {
       method: "POST",
-      body: JSON.stringify({ name: document.getElementById("k-name").value, role: "admin" }),
+      body: JSON.stringify({ name: document.getElementById("k-name").value, role: document.getElementById("k-role").value || "admin" }),
     });
     const box = document.getElementById("new-key-box");
     box.textContent = `Ny API-nøgle (vises kun én gang): ${res.api_key}`;

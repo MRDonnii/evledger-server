@@ -13,12 +13,15 @@ from typing import Any
 
 import httpx
 from fastapi import Depends, FastAPI, File, HTTPException, Request, Response, UploadFile, WebSocket, WebSocketDisconnect
-from fastapi.responses import FileResponse, PlainTextResponse
+from fastapi.responses import FileResponse, JSONResponse, PlainTextResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
 from .afir_map import afir_map
-from .auth import SESSION_COOKIE, AuthManager, make_auth_deps
+import logging
+
+from .agent_api import RingLogHandler, register_agent_routes
+from .auth import SESSION_COOKIE, AuthManager, agent_request_allowed, make_auth_deps
 from .catalog.car_images import resolve_default_car_image
 from .catalog import (
     catalog_summary,
@@ -74,6 +77,19 @@ async def lifespan(app: FastAPI):
 
 
 app = FastAPI(title="EV Ledger Server", version="0.25.20", lifespan=lifespan)
+
+_agent_log = RingLogHandler()
+logging.getLogger().addHandler(_agent_log)
+
+
+@app.middleware("http")
+async def agent_key_guard(request: Request, call_next):
+    """En 'agent'-nøgle er skrivebeskyttet og må kun læse agent-endpoints (se agent_api.py)."""
+    if request.headers.get("authorization", "").lower().startswith("bearer "):
+        user = auth.resolve_request_user(request)
+        if user and user.get("role") == "agent" and not agent_request_allowed(request.method, request.url.path):
+            return JSONResponse(status_code=403, content={"detail": "Agent-nøglen er skrivebeskyttet"})
+    return await call_next(request)
 
 
 # --- Models ---
@@ -185,6 +201,9 @@ def delete_user(user_id: str, user: dict = Depends(require_admin)) -> dict[str, 
 
 
 # --- API Keys (for Home Assistant integration) ---
+register_agent_routes(app, engine, db, "0.25.20", current_user, _agent_log)
+
+
 @app.get("/api/api-keys")
 def list_api_keys(_: dict = Depends(require_admin)) -> list[dict[str, Any]]:
     return auth.list_api_keys()
@@ -192,7 +211,10 @@ def list_api_keys(_: dict = Depends(require_admin)) -> list[dict[str, Any]]:
 
 @app.post("/api/api-keys")
 def create_api_key(body: ApiKeyRequest, _: dict = Depends(require_admin)) -> dict[str, Any]:
-    return auth.create_api_key(body.name, body.role)
+    try:
+        return auth.create_api_key(body.name, body.role)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
 
 
 @app.delete("/api/api-keys/{key_id}")

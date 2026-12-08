@@ -302,15 +302,20 @@
 
         <div class="card" id="history-pane-charges">
           <div class="card-head">
-            <h2>📊 Laderegnskab (SQLite)</h2>
+            <div>
+              <h2>📊 Laderegnskab</h2>
+              <p class="muted small">Samlede ladesessioner inkl. nettarif, elafgift og moms — ingen splittede pauser.</p>
+            </div>
             <div style="display:flex;gap:8px;flex-wrap:wrap">
-              <a href="api/export/sessions.csv" class="btn primary small">Eksportér ladninger CSV</a>
-              <a href="api/backup/download" class="btn ghost small">💾 Download fuld backup (.zip)</a>
+              <button type="button" id="btn-consolidate-sessions" class="btn ghost small" title="Saml eventuelle splittede ladesessioner">🧹 Saml sessioner</button>
+              <a href="api/export/sessions.csv" class="btn primary small">Eksportér CSV</a>
+              <a href="api/backup/download" class="btn ghost small">💾 Backup (.zip)</a>
             </div>
           </div>
-          <div class="table-wrap">
-            <table>
-              <thead><tr><th>Start</th><th>Bil</th><th>Sted / Lader</th><th>Type</th><th>Batteri</th><th>kWh</th><th>Pris</th><th>Kr/kWh</th></tr></thead>
+          <div id="consolidate-msg" class="muted small hidden" style="margin-bottom:10px"></div>
+          <div class="table-wrap ledger-table-wrap">
+            <table class="ledger-table">
+              <thead><tr><th>Tid &amp; varighed</th><th>Bil &amp; sted</th><th>Batteri</th><th>Energi</th><th>Pris</th></tr></thead>
               <tbody id="sessions-body"></tbody>
             </table>
           </div>
@@ -324,8 +329,8 @@
               <a href="api/export/trips.csv" class="btn primary small">Eksportér ture CSV</a>
             </div>
           </div>
-          <div class="table-wrap">
-            <table>
+          <div class="table-wrap ledger-table-wrap">
+            <table class="ledger-table trips-table">
               <thead><tr><th>Start</th><th>Bil</th><th>Distance</th><th>Km-tæller</th><th>Batteri</th><th>Udetemp</th><th>Firma / Retur</th></tr></thead>
               <tbody id="trips-body"></tbody>
             </table>

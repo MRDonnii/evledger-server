@@ -81,6 +81,47 @@ input[type="range"] { padding: 0; accent-color: var(--accent); width: 100%; }
 .list-item { display: flex; justify-content: space-between; align-items: center; padding: .6rem .75rem; background: var(--card2); border: 1px solid var(--border); border-radius: 10px; margin-bottom: .5rem; gap: .5rem; }
 
 .table-wrap { overflow-x: auto; }
+.ledger-table-wrap { overflow-x: hidden; }
+.ledger-table { width: 100%; border-collapse: collapse; }
+.lc-main { font-weight: 650; color: #f8fafc; display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+.lc-sub { font-size: 11.5px; color: #94a3b8; margin-top: 2px; }
+.lc-price { font-weight: 700; color: #f8fafc; font-variant-numeric: tabular-nums; }
+.lc-pill { font-size: 10.5px; padding: 1px 7px; }
+@media (max-width: 760px) {
+  .ledger-table thead { display: none; }
+  .ledger-table, .ledger-table tbody { display: block; width: 100%; }
+  .ledger-table tr.ledger-row {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto;
+    grid-template-areas:
+      "time cost"
+      "place kwh"
+      "soc soc";
+    gap: 4px 10px;
+    padding: 11px 12px;
+    margin-bottom: 8px;
+    border-radius: 12px;
+    background: rgba(15, 23, 42, 0.58);
+    border: 1px solid rgba(148, 163, 184, 0.14);
+  }
+  .ledger-table tr.ledger-row td { border: 0; padding: 0; min-width: 0; }
+  .ledger-table .lc-time { grid-area: time; }
+  .ledger-table .lc-place { grid-area: place; }
+  .ledger-table .lc-soc { grid-area: soc; font-size: 11.5px; color: #94a3b8; }
+  .ledger-table .lc-kwh { grid-area: kwh; text-align: right; align-self: end; font-size: 12.5px; }
+  .ledger-table .lc-cost { grid-area: cost; text-align: right; }
+  .trips-table tr {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto;
+    gap: 4px 10px;
+    padding: 10px 12px;
+    margin-bottom: 8px;
+    border-radius: 12px;
+    background: rgba(15, 23, 42, 0.58);
+    border: 1px solid rgba(148, 163, 184, 0.14);
+  }
+  .trips-table tr td { border: 0; padding: 0; min-width: 0; }
+}
 table { width: 100%; border-collapse: collapse; font-size: .88rem; }
 th, td { text-align: left; padding: .6rem .5rem; border-bottom: 1px solid var(--border); }
 th { color: var(--muted); font-weight: 600; }

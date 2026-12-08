@@ -564,6 +564,162 @@ class Database:
             ).fetchall()
             return [dict(r) for r in rows]
 
+    @staticmethod
+    def _parse_iso_dt(val: str | None) -> datetime | None:
+        if not val:
+            return None
+        try:
+            dt = datetime.fromisoformat(str(val).replace("Z", "+00:00"))
+            return dt if dt.tzinfo else dt.replace(tzinfo=UTC)
+        except Exception:
+            return None
+
+    def _has_trip_between(self, conn: sqlite3.Connection, t1: datetime, t2: datetime, vehicle_id: str | None) -> bool:
+        rows = conn.execute("SELECT started_at, vehicle_id FROM trips ORDER BY started_at ASC").fetchall()
+        for r in rows:
+            if vehicle_id and r["vehicle_id"] and r["vehicle_id"] != vehicle_id:
+                continue
+            ts = self._parse_iso_dt(r["started_at"])
+            if ts and t1 <= ts <= t2:
+                return True
+        return False
+
+    def get_resumable_session(
+        self,
+        charger_id: str,
+        vehicle_id: str | None,
+        max_gap_hours: float = 8.0,
+    ) -> dict[str, Any] | None:
+        """Find the latest home session on this charger/vehicle that can be resumed after pause or restart."""
+        now = datetime.now(UTC)
+        with self.connect() as conn:
+            row = conn.execute(
+                "SELECT * FROM charge_sessions WHERE charger_id = ? AND kind = 'home' ORDER BY started_at DESC LIMIT 1",
+                (charger_id,),
+            ).fetchone()
+            if not row:
+                return None
+            sess = dict(row)
+            if vehicle_id and sess.get("vehicle_id") and sess["vehicle_id"] != vehicle_id:
+                return None
+            ref_dt = self._parse_iso_dt(sess.get("ended_at") or sess.get("started_at"))
+            if not ref_dt:
+                return None
+            gap_h = (now - ref_dt).total_seconds() / 3600.0
+            if gap_h < 0 or gap_h > max_gap_hours:
+                return None
+            if self._has_trip_between(conn, ref_dt, now, vehicle_id):
+                return None
+            return sess
+
+    def consolidate_sessions(self, max_gap_hours: float = 8.0) -> dict[str, int]:
+        """Merge consecutive home sessions split by pauses/restarts (when no trip occurred between them) and drop 0-kWh noise."""
+        with self.connect() as conn:
+            sessions = [
+                dict(r)
+                for r in conn.execute("SELECT * FROM charge_sessions ORDER BY started_at ASC").fetchall()
+            ]
+            if not sessions:
+                return {"before": 0, "after": 0, "merged": 0, "dropped": 0}
+            trips = [
+                dict(r)
+                for r in conn.execute("SELECT started_at, vehicle_id FROM trips ORDER BY started_at ASC").fetchall()
+            ]
+
+            def has_trip(t1: datetime, t2: datetime, vid: str | None) -> bool:
+                for tr in trips:
+                    if vid and tr.get("vehicle_id") and tr["vehicle_id"] != vid:
+                        continue
+                    ts = self._parse_iso_dt(tr.get("started_at"))
+                    if ts and t1 <= ts <= t2:
+                        return True
+                return False
+
+            keep: list[dict[str, Any]] = []
+            delete_ids: list[str] = []
+            dropped = 0
+            merged_count = 0
+
+            for s in sessions:
+                kwh_val = float(s.get("kwh") or 0.0)
+                cost_val = float(s.get("cost") or 0.0)
+                if kwh_val <= 0.02 and cost_val <= 0.02:
+                    # Drop finished 0-kWh noise rows (keep only if started within last 5 minutes)
+                    st_dt = self._parse_iso_dt(s.get("started_at"))
+                    if not st_dt or (datetime.now(UTC) - st_dt).total_seconds() > 300:
+                        delete_ids.append(s["id"])
+                        dropped += 1
+                        continue
+
+                if not keep:
+                    keep.append(s)
+                    continue
+
+                prev = keep[-1]
+                t_prev_end = self._parse_iso_dt(prev.get("ended_at") or prev.get("started_at"))
+                t_cur_start = self._parse_iso_dt(s.get("started_at"))
+                gap_h = (t_cur_start - t_prev_end).total_seconds() / 3600.0 if (t_prev_end and t_cur_start) else 999.0
+                same_group = (
+                    prev.get("kind") == "home"
+                    and s.get("kind") == "home"
+                    and prev.get("vehicle_id") == s.get("vehicle_id")
+                    and prev.get("charger_id") == s.get("charger_id")
+                    and 0.0 <= gap_h <= max_gap_hours
+                    and t_prev_end is not None
+                    and t_cur_start is not None
+                    and not has_trip(t_prev_end, t_cur_start, s.get("vehicle_id"))
+                )
+                if same_group:
+                    prev_kwh = float(prev.get("kwh") or 0.0)
+                    cur_kwh = float(s.get("kwh") or 0.0)
+                    tot_kwh = prev_kwh + cur_kwh
+                    if tot_kwh > 0:
+                        prev_solar = prev_kwh * float(prev.get("solar_share_pct") or 0.0)
+                        cur_solar = cur_kwh * float(s.get("solar_share_pct") or 0.0)
+                        prev["solar_share_pct"] = round((prev_solar + cur_solar) / tot_kwh, 1)
+                    prev["kwh"] = round(tot_kwh, 3)
+                    prev["cost"] = round(float(prev.get("cost") or 0.0) + float(s.get("cost") or 0.0), 2)
+                    if s.get("ended_at") or s.get("started_at"):
+                        prev["ended_at"] = s.get("ended_at") or s.get("started_at")
+                    if prev.get("start_soc") is None and s.get("start_soc") is not None:
+                        prev["start_soc"] = s["start_soc"]
+                    if s.get("end_soc") is not None:
+                        prev["end_soc"] = s["end_soc"]
+                    if s.get("avg_co2_g") is not None and prev.get("avg_co2_g") is None:
+                        prev["avg_co2_g"] = s["avg_co2_g"]
+                    prev["_dirty"] = True
+                    delete_ids.append(s["id"])
+                    merged_count += 1
+                else:
+                    keep.append(s)
+
+            for did in delete_ids:
+                conn.execute("DELETE FROM charge_sessions WHERE id = ?", (did,))
+            for row in keep:
+                if row.pop("_dirty", False):
+                    conn.execute(
+                        """UPDATE charge_sessions
+                           SET ended_at = ?, kwh = ?, cost = ?, solar_share_pct = ?,
+                               start_soc = ?, end_soc = ?, avg_co2_g = ?
+                           WHERE id = ?""",
+                        (
+                            row.get("ended_at"),
+                            row.get("kwh"),
+                            row.get("cost"),
+                            row.get("solar_share_pct"),
+                            row.get("start_soc"),
+                            row.get("end_soc"),
+                            row.get("avg_co2_g"),
+                            row["id"],
+                        ),
+                    )
+        return {
+            "before": len(sessions),
+            "after": len(keep),
+            "merged": merged_count,
+            "dropped": dropped,
+        }
+
     # --- Trips & Archive (imported from HA EV Ledger) ---
     def add_trip(self, data: dict[str, Any]) -> dict[str, Any]:
         tid = str(data.get("id") or uuid.uuid4().hex[:12])

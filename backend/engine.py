@@ -265,6 +265,15 @@ class ChargingEngine:
                     saved_wd.get("status", "ukendt"),
                 )
         await self.prices.refresh_if_due(self.db.get_settings(), force=True)
+        try:
+            res = self.db.consolidate_sessions()
+            if res.get("merged") or res.get("dropped"):
+                _LOGGER.info(
+                    "Laderegnskab samlet ved opstart: %s -> %s sessioner (%s samlet, %s tomme fjernet)",
+                    res["before"], res["after"], res["merged"], res["dropped"],
+                )
+        except Exception as exc:
+            _LOGGER.warning("Kunne ikke samle ladesessioner ved opstart: %s", exc)
         await self.tick()
         self._task = asyncio.create_task(self._loop(), name="evledger_engine")
 
@@ -1326,23 +1335,44 @@ class ChargingEngine:
     ) -> None:
         cid = ch["id"]
         active = self._active_sessions.get(cid)
+        veh_id = vehicle["id"] if vehicle else None
+        veh_soc = vehicle.get("soc") if vehicle else None
+        is_guest = bool(tel.rfid_tag and (not vehicle or vehicle.get("rfid_tag") != tel.rfid_tag))
+
         if tel.state == ChargerState.CHARGING:
             if active is None:
-                is_guest = bool(tel.rfid_tag and (not vehicle or vehicle.get("rfid_tag") != tel.rfid_tag))
-                active = self.db.add_session({
-                    "vehicle_id": None if is_guest else (vehicle["id"] if vehicle else None),
-                    "vehicle_name": "Gæstebil" if is_guest else (vehicle["name"] if vehicle else "Ukendt bil"),
-                    "charger_id": cid,
-                    "charger_name": ch["name"],
-                    "rfid_tag": tel.rfid_tag,
-                    "kind": "guest" if is_guest else "home",
-                    "currency": currency,
-                })
-                active["_last_energy"] = tel.energy_kwh
-                active["_solar_kwh"] = 0.0
-                self._active_sessions[cid] = active
+                resumed = None if is_guest else self.db.get_resumable_session(cid, veh_id)
+                if resumed:
+                    active = resumed
+                    active["_last_energy"] = tel.energy_kwh
+                    active["_solar_kwh"] = float(active.get("kwh") or 0.0) * (float(active.get("solar_share_pct") or 0.0) / 100.0)
+                    active["_disconnect_since"] = None
+                    if active.get("start_soc") is None and veh_soc is not None:
+                        active["start_soc"] = veh_soc
+                    if veh_soc is not None:
+                        active["end_soc"] = veh_soc
+                    self._active_sessions[cid] = active
+                else:
+                    active = self.db.add_session({
+                        "vehicle_id": None if is_guest else veh_id,
+                        "vehicle_name": "Gæstebil" if is_guest else (vehicle["name"] if vehicle else "Ukendt bil"),
+                        "charger_id": cid,
+                        "charger_name": ch["name"],
+                        "rfid_tag": tel.rfid_tag,
+                        "kind": "guest" if is_guest else "home",
+                        "currency": currency,
+                        "start_soc": None if is_guest else veh_soc,
+                        "end_soc": None if is_guest else veh_soc,
+                    })
+                    active["_last_energy"] = tel.energy_kwh
+                    active["_solar_kwh"] = 0.0
+                    active["_disconnect_since"] = None
+                    self._active_sessions[cid] = active
             else:
-                delta_kwh = max(0.0, tel.energy_kwh - float(active.get("_last_energy", tel.energy_kwh)))
+                active["_disconnect_since"] = None
+                last_e = float(active.get("_last_energy", tel.energy_kwh))
+                # Handle charger counter reset after a pause/reconnect
+                delta_kwh = max(0.0, tel.energy_kwh) if (tel.energy_kwh + 0.05 < last_e) else max(0.0, tel.energy_kwh - last_e)
                 if delta_kwh > 0:
                     solar_frac = min(1.0, max(0.0, sun_to_car_w / max(tel.power_w, 1.0))) if tel.power_w > 50 else 0.0
                     active["_solar_kwh"] = float(active.get("_solar_kwh", 0.0)) + delta_kwh * solar_frac
@@ -1351,12 +1381,33 @@ class ChargingEngine:
                     active["cost"] = round(float(active.get("cost", 0.0)) + grid_kwh * (price_now or 0.0), 2)
                     active["solar_share_pct"] = round((active["_solar_kwh"] / max(active["kwh"], 1e-6)) * 100.0, 1)
                     active["avg_co2_g"] = co2_now
-                    active["_last_energy"] = tel.energy_kwh
+                    active["ended_at"] = utcnow_iso()
+                if not is_guest and veh_soc is not None:
+                    if active.get("start_soc") is None:
+                        active["start_soc"] = veh_soc
+                    active["end_soc"] = veh_soc
+                active["_last_energy"] = tel.energy_kwh
+                if delta_kwh > 0:
                     self.db.add_session(active)
         elif active is not None:
-            active["ended_at"] = utcnow_iso()
-            self.db.add_session(active)
-            self._active_sessions.pop(cid, None)
+            # Keep the session open while paused/waiting with the cable plugged in; only close after confirmed unplug
+            if tel.state == ChargerState.DISCONNECTED and not (vehicle and vehicle.get("plugged")):
+                now_ts = time_mod.time()
+                disc_since = active.get("_disconnect_since")
+                if disc_since is None:
+                    active["_disconnect_since"] = now_ts
+                elif now_ts - float(disc_since) >= 90.0:
+                    if float(active.get("kwh") or 0.0) <= 0.02 and float(active.get("cost") or 0.0) <= 0.02:
+                        with self.db.connect() as conn:
+                            conn.execute("DELETE FROM charge_sessions WHERE id = ?", (active["id"],))
+                    else:
+                        active["ended_at"] = utcnow_iso()
+                        if not is_guest and veh_soc is not None:
+                            active["end_soc"] = veh_soc
+                        self.db.add_session(active)
+                    self._active_sessions.pop(cid, None)
+            else:
+                active["_disconnect_since"] = None
 
     async def _broadcast_ws(self) -> None:
         dead = []

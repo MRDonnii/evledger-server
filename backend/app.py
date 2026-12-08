@@ -707,6 +707,11 @@ def list_sessions(limit: int = 500, _: dict = Depends(current_user)) -> list[dic
     return db.list_sessions(min(max(limit, 1), 2000))
 
 
+@app.post("/api/sessions/consolidate")
+def consolidate_sessions_endpoint(_: dict = Depends(current_user)) -> dict[str, int]:
+    return db.consolidate_sessions()
+
+
 @app.get("/api/trips")
 def list_trips(limit: int = 1000, _: dict = Depends(current_user)) -> list[dict[str, Any]]:
     return db.list_trips(min(max(limit, 1), 5000))

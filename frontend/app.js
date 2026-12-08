@@ -2441,6 +2441,29 @@ async function loadSessions() {
     }
   }
   renderHistoryView();
+  const consBtn = document.getElementById("btn-consolidate-sessions");
+  if (consBtn && !consBtn.dataset.bound) {
+    consBtn.dataset.bound = "1";
+    consBtn.addEventListener("click", async () => {
+      consBtn.disabled = true;
+      const msgEl = document.getElementById("consolidate-msg");
+      try {
+        const res = await api("/api/sessions/consolidate", { method: "POST" });
+        if (msgEl) {
+          msgEl.classList.remove("hidden");
+          msgEl.textContent = `✅ Sessioner gennemgået: ${res.before} → ${res.after} samlede (${res.merged} lagt sammen, ${res.dropped} tomme fjernet).`;
+        }
+        await loadHistory();
+      } catch (e) {
+        if (msgEl) {
+          msgEl.classList.remove("hidden");
+          msgEl.textContent = `❌ Kunne ikke samle sessioner: ${e.message}`;
+        }
+      } finally {
+        consBtn.disabled = false;
+      }
+    });
+  }
 }
 
 function renderHistoryView() {
@@ -2484,23 +2507,44 @@ function renderHistoryView() {
 
   renderHistoryChart(fSessions, fTrips, yr, mo, MONTHS_DA);
 
+  const kindLabels = { home: "Hjemme", guest: "Gæst", supercharger: "Supercharger", public: "Ude", away: "Ude" };
+  const fmtHm = (iso) => iso ? new Date(iso).toLocaleTimeString("da-DK", { hour: "2-digit", minute: "2-digit" }) : "";
+  const fmtDay = (iso) => iso ? new Date(iso).toLocaleDateString("da-DK", { day: "numeric", month: "short" }) : "";
+  const fmtDur = (sIso, eIso) => {
+    if (!sIso || !eIso) return "";
+    const mins = Math.max(0, Math.round((new Date(eIso) - new Date(sIso)) / 60000));
+    if (mins < 1) return "";
+    const h = Math.floor(mins / 60), m = mins % 60;
+    return h > 0 ? `${h}t ${m}m` : `${m}m`;
+  };
+
   document.getElementById("sessions-body").innerHTML = fSessions.length ? fSessions.map((r) => {
     const socTxt = (r.start_soc != null && r.end_soc != null) ? `${Math.round(r.start_soc)}% → ${Math.round(r.end_soc)}%` : "–";
-    const krPerKwh = r.kwh > 0.05 ? `${(r.cost / r.kwh).toFixed(2).replace(".", ",")} kr` : "–";
+    const krPerKwh = r.kwh > 0.05 ? `${(r.cost / r.kwh).toFixed(2).replace(".", ",")} kr/kWh` : "–";
     const place = r.location_name || r.operator || r.charger_name || "–";
+    const kLbl = kindLabels[r.kind] || r.kind || "Hjemme";
+    const dur = fmtDur(r.started_at, r.ended_at);
+    const timeSpan = r.ended_at ? `${fmtHm(r.started_at)} – ${fmtHm(r.ended_at)}` : `${fmtHm(r.started_at)} → nu`;
+    const solarTxt = Number(r.solar_share_pct || 0) > 1 ? ` · ☀️ ${Math.round(r.solar_share_pct)}%` : "";
     return `
-      <tr>
-        <td>${new Date(r.started_at).toLocaleString("da-DK")}</td>
-        <td>${r.vehicle_name}</td>
-        <td>${place}</td>
-        <td><span class="pill">${r.kind}</span></td>
-        <td>${socTxt}</td>
-        <td>${Number(r.kwh).toFixed(2).replace(".", ",")} kWh</td>
-        <td>${Number(r.cost).toFixed(2).replace(".", ",")} ${r.currency}</td>
-        <td>${krPerKwh}</td>
+      <tr class="ledger-row">
+        <td class="lc-time">
+          <div class="lc-main">${fmtDay(r.started_at)} · ${timeSpan}</div>
+          <div class="lc-sub">${dur || "Aktiv"}${solarTxt}</div>
+        </td>
+        <td class="lc-place">
+          <div class="lc-main">${escapeHtml(r.vehicle_name || "Elbil")} <span class="pill lc-pill">${escapeHtml(kLbl)}</span></div>
+          <div class="lc-sub">${escapeHtml(place)}</div>
+        </td>
+        <td class="lc-soc">${socTxt}</td>
+        <td class="lc-kwh"><strong>${Number(r.kwh).toFixed(2).replace(".", ",")}</strong> <span class="muted">kWh</span></td>
+        <td class="lc-cost">
+          <div class="lc-price">${Number(r.cost).toFixed(2).replace(".", ",")} ${escapeHtml(r.currency || "kr")}</div>
+          <div class="lc-sub">${krPerKwh}</div>
+        </td>
       </tr>
     `;
-  }).join("") : `<tr><td colspan="8" class="muted">Ingen ladesessioner i denne periode.</td></tr>`;
+  }).join("") : `<tr><td colspan="5" class="muted">Ingen ladesessioner i denne periode.</td></tr>`;
 
   document.getElementById("trips-body").innerHTML = fTrips.length ? fTrips.map((t) => {
     const socTxt = (t.start_soc != null && t.end_soc != null) ? `${Math.round(t.start_soc)}% → ${Math.round(t.end_soc)}%` : "–";

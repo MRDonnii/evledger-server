@@ -448,8 +448,23 @@ function renderHeroCockpit() {
   const priceNow = state?.price_now != null ? `${Number(state.price_now).toFixed(2).replace(".", ",")} kr/kWh` : "–";
   const lastSync = v.last_api_sync ? new Date(v.last_api_sync).toLocaleTimeString("da-DK", { hour: "2-digit", minute: "2-digit" }) : "–";
 
-  const statusLabel = charging ? `Lader · ${(chPowerW / 1000).toFixed(1).replace(".", ",")} kW` : (plugged ? "Tilsluttet" : "Parkeret");
-  const statusCls = charging ? "charging" : (plugged ? "plugged" : "idle");
+  const cs = String(v.charge_status || "").toLowerCase();
+  const isStarting = !charging && plugged && (
+    v.charge_now || ["starting", "scheduled_charging", "charging_now", "emergency_min_soc", "cheap_price_override", "solar_charging"].includes(cs)
+  );
+  const statusMap = {
+    waiting_cheap: "Venter på billig strøm",
+    waiting_solar: "Venter på solstrøm",
+    waiting_cheap_or_solar: "Venter på sol/billig strøm",
+    paused: "Sat på pause",
+    manual: "Manuel styring",
+    target_reached: "Mål nået",
+    fuse_overload_protection: "Afventer sikring",
+  };
+  const statusLabel = charging
+    ? `Lader · ${(chPowerW / 1000).toFixed(1).replace(".", ",")} kW`
+    : (isStarting ? "Starter laderen…" : (plugged ? (statusMap[cs] || "Tilsluttet") : "Parkeret"));
+  const statusCls = charging ? "charging" : (isStarting ? "starting" : (plugged ? "plugged" : "idle"));
 
   // Auto-switch car photo: custom uploaded photo (with _charging.webp if present), otherwise built-in model SVG or neutral fallback
   const fallbackImg = v.default_image_url || "/static/cars/generic_sedan.svg";

@@ -121,16 +121,67 @@ async function startApp() {
   connectWs();
 }
 
+function closeMobileSubmenu() {
+  document.getElementById("mob-sub-sheet")?.classList.add("hidden");
+  document.getElementById("mob-sub-backdrop")?.classList.add("hidden");
+}
+
+function openMobileSubmenu(tab) {
+  const sheet = document.getElementById("mob-sub-sheet");
+  const backdrop = document.getElementById("mob-sub-backdrop");
+  if (!sheet || !backdrop) return;
+  const cfg = {
+    sessions: { title: "Regnskab", sel: "#history-subnav .subtab", activeCls: "active" },
+    settings: { title: "Indstillinger", sel: "#settings-subnav .subtab", activeCls: "active" },
+    catalog: { title: "Katalog", sel: "#cat-subtabs button", activeCls: "primary" },
+  }[tab];
+  if (!cfg) { closeMobileSubmenu(); return; }
+  const items = [...document.querySelectorAll(cfg.sel)];
+  if (!items.length) { closeMobileSubmenu(); return; }
+  sheet.innerHTML = `<div class="mob-sub-head"><span>${cfg.title}</span><span>Vælg</span></div>` + items.map((el, i) => {
+    const isAct = el.classList.contains(cfg.activeCls);
+    return `<button type="button" class="mob-sub-item${isAct ? " active" : ""}" data-sub-idx="${i}"><span>${el.textContent.trim()}</span></button>`;
+  }).join("");
+  sheet.querySelectorAll(".mob-sub-item").forEach((b) => {
+    b.onclick = () => {
+      const idx = Number(b.dataset.subIdx);
+      items[idx]?.click();
+      closeMobileSubmenu();
+      window.scrollTo({ top: 0, behavior: "smooth" });
+    };
+  });
+  sheet.classList.remove("hidden");
+  backdrop.classList.remove("hidden");
+}
+
 function setupNav() {
+  document.getElementById("mob-sub-backdrop")?.addEventListener("click", closeMobileSubmenu);
   document.querySelectorAll("#nav-tabs .tab").forEach((btn) => {
     btn.onclick = () => {
+      const tab = btn.dataset.tab;
+      const isMob = window.innerWidth <= 720;
+      const sheet = document.getElementById("mob-sub-sheet");
+      const wasActive = btn.classList.contains("active");
+      const hasSub = tab === "sessions" || tab === "settings" || tab === "catalog";
+
+      if (isMob && hasSub && wasActive && sheet && !sheet.classList.contains("hidden")) {
+        closeMobileSubmenu();
+        return;
+      }
+
       document.querySelectorAll("#nav-tabs .tab").forEach((b) => b.classList.remove("active"));
       btn.classList.add("active");
       document.querySelectorAll(".tab-panel").forEach((p) => p.classList.add("hidden"));
-      document.getElementById(`tab-${btn.dataset.tab}`).classList.remove("hidden");
-      if (btn.dataset.tab === "map") loadMapTab();
-      if (btn.dataset.tab === "sessions") loadSessions();
-      if (btn.dataset.tab === "settings") loadSettings();
+      document.getElementById(`tab-${tab}`).classList.remove("hidden");
+      if (tab === "map") loadMapTab();
+      if (tab === "sessions") loadSessions();
+      if (tab === "settings") loadSettings();
+
+      if (isMob && hasSub) {
+        openMobileSubmenu(tab);
+      } else {
+        closeMobileSubmenu();
+      }
     };
   });
   document.getElementById("btn-logout").onclick = async () => {

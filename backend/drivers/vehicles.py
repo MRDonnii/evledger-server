@@ -409,8 +409,8 @@ class TeslaFleetDriver(VehicleDriver):
             return {"ok": False, "command": cmd, "error": str(err)}
 
     async def poll(self) -> VehicleTelemetry:
-        # Respect Tesla sleep / API quota: 30s while driving, 5 min while parked/asleep
-        if self._cached and (time.time() - self._last_poll) < _poll_cache_ttl(self._cached):
+        # Respect Tesla Fleet API quota & sleep: keep 5 min cache
+        if self._cached and (time.time() - self._last_poll) < 300:
             return self._cached
         vin = str(self.cfg.get("vin") or "")
         if not vin or not self.cfg.get("accessToken"):

@@ -328,6 +328,15 @@
       const layout = this._config.layout || "full";
       const showTopBar = layout === "full" || layout === "compact";
       const showDetails = layout === "full" || layout === "details";
+      const plugId = String(this._config.entity || "").replace(/^sensor\./, "binary_sensor.").replace(/_commute_advisor$/, "_plugged_in");
+      const csId = String(this._config.entity || "").replace(/_commute_advisor$/, "_charge_status");
+      const pst = this._hass?.states?.[plugId];
+      const cst = this._hass?.states?.[csId];
+      const csVal = String(cst?.state || "").toLowerCase();
+      const isPlugged = Boolean(
+        pst?.state === "on"
+        || ["charging", "charging_now", "solar_charging", "emergency_min_soc", "cheap_price_override", "starting", "scheduled_charging"].includes(csVal)
+      );
 
       const prevH = this.offsetHeight;
       if (prevH > 0) this.style.minHeight = `${prevH}px`;
@@ -335,7 +344,7 @@
         <link rel="stylesheet" href="${LEAFLET_CSS}" />
         <style>
           :host { display: block; font-family: var(--paper-font-body1_-_font-family, system-ui, -apple-system, sans-serif); color: #e2e8f0; }
-          ha-card { background: rgba(15, 23, 42, 0.82); border: 1px solid rgba(148, 163, 184, 0.16); border-radius: 18px; padding: 16px; backdrop-filter: blur(12px); }
+          ha-card { background: rgba(15, 23, 42, 0.82); border: 1px solid rgba(148, 163, 184, 0.16); border-radius: 18px; padding: 12px 8px; backdrop-filter: blur(12px); }
           .head { display: flex; align-items: flex-start; justify-content: space-between; gap: 10px; }
           .head h2 { margin: 0; font-size: 16px; font-weight: 700; color: #f8fafc; }
           .muted { color: #94a3b8; }
@@ -414,7 +423,7 @@
           .mode-btn .m-prog { position: absolute; left: 0; bottom: 0; height: 3px; width: 100%; background: #38bdf8; transform-origin: left; animation: evlShrink 5s linear forwards; }
           @keyframes evlPulse { 0%,100% { box-shadow: 0 0 0 0 rgba(56,189,248,0.55); } 50% { box-shadow: 0 0 0 6px rgba(56,189,248,0); } }
           @keyframes evlShrink { from { transform: scaleX(1); } to { transform: scaleX(0); } }
-          .pc-wrap { margin-top: 12px; padding: 12px 14px; border-radius: 14px; background: rgba(15, 23, 42, 0.58); border: 1px solid rgba(148, 163, 184, 0.16); }
+          .pc-wrap { margin-top: 12px; padding: 10px 6px; border-radius: 14px; background: rgba(15, 23, 42, 0.58); border: 1px solid rgba(148, 163, 184, 0.16); }
           .pc-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap; margin-bottom: 8px; }
           .pc-title { font-size: 13px; font-weight: 700; color: #f8fafc; }
           .pc-ctrls { display: flex; gap: 5px; flex-wrap: wrap; align-items: center; }
@@ -453,7 +462,7 @@
             </div>
             <button type="button" class="btn" id="btn-toggle-edit">${this._editOpen ? "✕ Luk" : "⚙️ Redigér rute"}</button>
           </div>` : ""}
-          ${showTopBar ? (() => {
+          ${showTopBar && isPlugged ? (() => {
             const activeKey = this._activeModeKey();
             const otAct = Boolean(a.one_time_active);
             const modes = [
@@ -505,7 +514,7 @@
             const rdyStr = String(a.ready_by || "06:15").slice(0, 5);
             const todayKey = new Date().toISOString().slice(0, 10);
             const dismissed = localStorage.getItem("evl_ha_skip_dismissed") === todayKey;
-            const showAskSkip = a.action === "wait" && stratNow === "daily" && !dismissed && cheapOpt?.day_name;
+            const showAskSkip = isPlugged && a.action === "wait" && stratNow === "daily" && !dismissed && cheapOpt?.day_name;
             const askSkipHtml = showAskSkip ? `
               <div style="padding:9px 11px;border-radius:10px;background:rgba(15,23,42,.65);border:1px solid rgba(56,189,248,.45);display:grid;gap:6px">
                 <div style="font-size:12px;color:#f8fafc"><strong>💬 Vil du springe i nat over og vente til ${esc(cheapOpt.day_name.toLowerCase())} kl. ${esc(cheapOpt.hour || "")}?</strong></div>
@@ -517,16 +526,16 @@
               </div>
             ` : "";
             const sesTarget = a.session_target_soc != null ? Math.round(Number(a.session_target_soc)) : null;
-            const acts = [
+            const acts = isPlugged ? [
               (sesTarget !== 100 && Math.round(Number(a.target_soc || 80)) < 100) ? `<button type="button" class="pc-chip active" data-ses-target="100">💯 Lad til 100 % denne gang (billigst til kl. ${esc(rdyStr)})</button>` : "",
               bridgeOpt ? `<button type="button" class="pc-chip active" data-plan-target="${bridgeOpt.bridge_target_soc}">🔋 Lad kun til ${bridgeOpt.bridge_target_soc} % (midlertidigt)</button>` : "",
               (stretchAdv && stretchAdv.recommended && Math.round(Number(a.target_soc || 80)) !== stretchAdv.suggested_soc) ? `<button type="button" class="pc-chip active" data-plan-target="${stretchAdv.suggested_soc}">🔋 Sæt mål til ${stretchAdv.suggested_soc} %</button>` : "",
               stratNow !== "daily" ? `<button type="button" class="pc-chip active" data-plan-strat="daily">⚡ Skift tilbage til i morgen kl. ${esc(rdyStr)}</button>` : "",
-            ].filter(Boolean).join("");
+            ].filter(Boolean).join("") : "";
             const profs = Array.isArray(a.profiles) ? a.profiles : [];
             const rotMode = a.rotation_mode || "auto_week";
             const isoWk = a.current_iso_week || "";
-            const profBarHtml = profs.length > 1 ? `
+            const profBarHtml = isPlugged && profs.length > 1 ? `
               <div style="display:flex;gap:5px;flex-wrap:wrap;align-items:center">
                 <button type="button" class="pc-chip ${rotMode === "auto_week" ? "active" : ""}" data-ha-prof="auto_week|">🔄 Auto (uge ${isoWk} · ${isoWk % 2 === 0 ? "lige" : "ulige"})</button>
                 ${profs.map((p) => {
@@ -537,7 +546,7 @@
               </div>
             ` : "";
             const skipExp = a.skip_expensive_advice || null;
-            const skipExpHtml = sesTarget != null ? `
+            const skipExpHtml = !isPlugged ? "" : (sesTarget != null ? `
               <div style="padding:8px 10px;border-radius:9px;background:rgba(34,197,94,.14);border:1px solid rgba(74,222,128,.38);display:flex;justify-content:space-between;align-items:center;gap:6px;flex-wrap:wrap;font-size:11.5px;color:#bbf7d0">
                 <span>🎯 <strong>Kun denne opladning:</strong> ${sesTarget} % (vender tilbage til ${Math.round(Number(a.target_soc || 100))} % næste gang).</span>
                 <button type="button" class="pc-chip" id="btn-ha-ses-clear">✕ Fortryd</button>
@@ -547,22 +556,22 @@
                 <span>${esc(skipExp.text)}</span>
                 <button type="button" class="pc-chip active" id="btn-ha-ses-set" data-ses="${skipExp.skip_target_soc}">✂️ Nøjes med ${skipExp.skip_target_soc} % (spar ${String(skipExp.saved_kr).replace(".", ",")} kr)</button>
               </div>
-            ` : "");
+            ` : ""));
             return `
               <div style="margin-top:10px;padding:11px 13px;border-radius:13px;background:linear-gradient(135deg,rgba(14,165,233,.14),rgba(34,197,94,.10));border:1px solid rgba(56,189,248,.34);display:grid;gap:6px">
                 <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap">
                   <strong style="font-size:12.5px;color:#f8fafc">🧭 Din Lade-assistent${profs.length > 1 && a.active_profile_name ? ` · <span style="color:#7dd3fc">${esc(a.active_profile_name)}</span>` : ""}</strong>
-                  <span class="muted xxs">${stratNow === "daily" ? `Standard: klar kl. ${esc(rdyStr)}` : `Aktiv: ${stratNow === "week_cheapest" ? "⭐ Uge-Billigst" : "🛡️ Uge-Tryg"}`} · Kan vente ${a.can_wait_days} dage</span>
+                  <span class="muted xxs">${!isPlugged ? "Ikke tilsluttet" : (stratNow === "daily" ? `Standard: klar kl. ${esc(rdyStr)}` : `Aktiv: ${stratNow === "week_cheapest" ? "⭐ Uge-Billigst" : "🛡️ Uge-Tryg"}`)} · Kan vente ${a.can_wait_days} dage</span>
                 </div>
                 ${profBarHtml}
                 <div style="font-size:12.5px;color:#e2e8f0;line-height:1.42">${esc(a.headline)}</div>
                 ${skipExpHtml}
                 ${askSkipHtml}
-                ${bridgeOpt ? `<div style="font-size:11.5px;color:#fde68a;line-height:1.38">${esc(bridgeOpt.text)}</div>` : ""}
-                ${stretchAdv ? `<div style="font-size:11.5px;color:${stretchAdv.recommended ? "#bbf7d0" : "#cbd5e1"};line-height:1.38">${esc(stretchAdv.text)}</div>` : ""}
+                ${isPlugged && bridgeOpt ? `<div style="font-size:11.5px;color:#fde68a;line-height:1.38">${esc(bridgeOpt.text)}</div>` : ""}
+                ${isPlugged && stretchAdv ? `<div style="font-size:11.5px;color:${stretchAdv.recommended ? "#bbf7d0" : "#cbd5e1"};line-height:1.38">${esc(stretchAdv.text)}</div>` : ""}
                 ${acts ? `<div style="display:flex;gap:6px;flex-wrap:wrap;margin-top:2px">${acts}</div>` : ""}
               </div>
-              ${a.planned_charge_applied ? `
+              ${isPlugged && a.planned_charge_applied ? `
                 <div style="padding:8px 10px;border-radius:9px;background:rgba(56,189,248,.12);border:1px solid rgba(56,189,248,.35);font-size:11.5px;color:#e0f2fe;display:grid;gap:3px">
                   <div>⚡ <strong>Estimat efter planlagt ladning</strong> (${a.planned_from_soc} % → <strong>${a.planned_to_soc} %</strong> · +${String(a.planned_kwh || 0).replace(".", ",")} kWh · ca. ${Math.round(a.planned_cost || 0)} kr)</div>
                   <div class="muted xxs">Gammelt estimat før ladning (${a.planned_from_soc} %): tryg ${a.baseline_comfort_wait_days ?? "–"} dage${a.baseline_tomorrow_soc != null ? ` · i morgen ${a.baseline_tomorrow_soc} %` : ""}</div>
@@ -575,7 +584,7 @@
             <div class="pc-wrap">
               <div class="pc-head">
                 <div>
-                  <span class="pc-title">⚡ Elpris &amp; ladeplan</span>
+                  <span class="pc-title">${isPlugged ? "⚡ Elpris &amp; ladeplan" : "⚡ Elpris &amp; prognose"}</span>
                   <span class="muted xxs" id="pc-src">${this._chartData?.source ? ` · ${esc(this._chartData.source)}` : ""}</span>
                 </div>
                 <div class="pc-ctrls">
@@ -1226,7 +1235,7 @@
       ctx.scale(dpr, dpr);
       ctx.clearRect(0, 0, w, h);
 
-      const padL = 42, padR = 36, padT = 16, padB = 26;
+      const padL = 33, padR = 33, padT = 14, padB = 24;
       const plotW = w - padL - padR;
       const plotH = h - padT - padB;
       const yMax = Math.ceil(maxP * 1.15 * 10) / 10;
@@ -1245,11 +1254,11 @@
 
         ctx.fillStyle = "#94a3b8";
         ctx.textAlign = "right";
-        ctx.fillText(`${val.toFixed(1).replace(".", ",")} kr`, padL - 6, y + 3);
+        ctx.fillText(`${val.toFixed(1).replace(".", ",")} kr`, padL - 4, y + 3);
 
         ctx.fillStyle = "#a5b4fc";
         ctx.textAlign = "left";
-        ctx.fillText(`${Math.round(f * 100)}%`, w - padR + 6, y + 3);
+        ctx.fillText(`${Math.round(f * 100)}%`, w - padR + 4, y + 3);
       });
 
       // Dashed average price line

@@ -285,6 +285,7 @@ class ZaptecChargerDriver(ChargerDriver):
         self._token = ""
         self._token_exp = 0.0
         self._mode = ""  # Last ChargerOperationMode (StateId 710)
+        self._mode5_start_tries = 0
 
     async def _ensure_token(self, client: httpx.AsyncClient) -> str:
         if self._token and time.time() < self._token_exp - 60:
@@ -338,6 +339,8 @@ class ZaptecChargerDriver(ChargerDriver):
                 obs = {int(item["StateId"]): item.get("ValueAsString") for item in r.json() if "StateId" in item}
             mode = str(obs.get(710) or "")
             self._mode = mode
+            if mode != "5":
+                self._mode5_start_tries = 0
             mode_map = {
                 "1": ChargerState.DISCONNECTED,
                 "2": ChargerState.READY,
@@ -373,10 +376,27 @@ class ZaptecChargerDriver(ChargerDriver):
     async def start(self) -> bool:
         # Zaptec uses 507 (ResumeCharging) when paused in mode 5 (Connected_Finished after 506),
         # and /authorizecharge when awaiting authorization (mode 2 / Connected_Requesting).
-        # Keep 501 as final fallback for older/newer firmware variants.
+        # If Zaptec stays stuck in mode 5 after 507 (which returns 200 OK even when ignored),
+        # escalate to 501 (StartCharging) and then 10001 (DeauthorizeAndStop) + /authorizecharge.
+        import asyncio as _asyncio
+
         if self._mode == "5":
-            if await self._send_command(507):
-                return True
+            self._mode5_start_tries += 1
+            if self._mode5_start_tries == 1:
+                if await self._send_command(507):
+                    return True
+                if await self._send_command(501):
+                    return True
+                return await self._authorize_charge()
+            if self._mode5_start_tries == 2:
+                _LOGGER.warning("Zaptec %s stadig i mode 5 efter 507 — prøver 501 (StartCharging)", self.charger_id)
+                if await self._send_command(501):
+                    return True
+                return await self._send_command(507)
+            _LOGGER.warning("Zaptec %s stadig i mode 5 — nulstiller session (10001 + authorizecharge)", self.charger_id)
+            self._mode5_start_tries = 0
+            await self._send_command(10001)
+            await _asyncio.sleep(2.0)
             if await self._authorize_charge():
                 return True
             return await self._send_command(501)
@@ -478,6 +498,7 @@ class EaseeChargerDriver(ChargerDriver):
         self._token = ""
         self._token_exp = 0.0
         self._mode = ""  # Last ChargerOperationMode (StateId 710)
+        self._mode5_start_tries = 0
 
     async def _ensure_token(self, client: httpx.AsyncClient) -> str:
         if self._token and time.time() < self._token_exp - 60:
@@ -620,6 +641,7 @@ class WallboxChargerDriver(ChargerDriver):
         self._token = ""
         self._token_exp = 0.0
         self._mode = ""  # Last ChargerOperationMode (StateId 710)
+        self._mode5_start_tries = 0
 
     async def _ensure_token(self, client: httpx.AsyncClient) -> str:
         if self._token and time.time() < self._token_exp - 60:

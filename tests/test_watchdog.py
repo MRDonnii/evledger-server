@@ -17,7 +17,7 @@ if isinstance(sys.modules["cryptography.fernet"], MagicMock):
     _f.return_value.decrypt.side_effect = lambda b: b
 
 from backend.core.control import Action, ChargerState, Controller
-from backend.drivers.chargers import ChargerTelemetry
+from backend.drivers.chargers import ChargerTelemetry, ZaptecChargerDriver
 from backend.db import Database
 from backend.engine import ChargingEngine
 
@@ -132,6 +132,19 @@ class WatchdogTests(unittest.TestCase):
             asyncio.run(eng.tick())
             self.assertEqual(drv.start.await_count, 2)
             self.assertEqual(eng.controllers["chg1"].last_command, Action.START)
+
+    def test_zaptec_mode5_escalates_507_to_501_then_reauthorize(self) -> None:
+        drv = ZaptecChargerDriver({"charger_id": "z1", "user": "u", "password": "p"})
+        drv._mode = "5"
+        sent = []
+        drv._send_command = AsyncMock(side_effect=lambda cid: sent.append(cid) or True)
+        drv._authorize_charge = AsyncMock(side_effect=lambda: sent.append("auth") or True)
+
+        asyncio.run(drv.start())
+        asyncio.run(drv.start())
+        asyncio.run(drv.start())
+
+        self.assertEqual(sent, [507, 501, 10001, "auth"])
 
 
 if __name__ == "__main__":

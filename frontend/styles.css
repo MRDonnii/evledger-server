@@ -1776,10 +1776,11 @@ body {
   .mob-sub-sheet {
     position: fixed;
     left: 50%;
-    top: 50%;
-    transform: translate(-50%, -50%);
-    width: min(310px, calc(100vw - 40px));
-    max-height: min(76dvh, 620px);
+    top: auto;
+    bottom: calc(74px + env(safe-area-inset-bottom, 0px));
+    transform: translateX(-50%);
+    width: min(350px, calc(100vw - 24px));
+    max-height: min(74dvh, 600px);
     overflow-y: auto;
     z-index: 905;
     padding: 14px;
@@ -1862,7 +1863,7 @@ body {
     background: rgba(56, 189, 248, 0.28);
     color: #7dd3fc;
   }
-  @keyframes mobSubPop { from { opacity: 0; transform: translate(-50%, -46%) scale(.96); } to { opacity: 1; transform: translate(-50%, -50%) scale(1); } }
+  @keyframes mobSubPop { from { opacity: 0; transform: translate(-50%, 14px) scale(.97); } to { opacity: 1; transform: translate(-50%, 0) scale(1); } }
 
   .grid-2, .sim-grid, .wizard-grid, .cat-grid, .rules-grid, #map-split-layout {
     grid-template-columns: minmax(0, 1fr) !important;

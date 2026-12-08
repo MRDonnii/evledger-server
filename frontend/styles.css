@@ -1181,7 +1181,12 @@ body {
   animation: hcCableWait 3.6s ease-in-out infinite;
 }
 .hc-car-cable-overlay.wait .hc-cable-flow {
-  display: none;
+  stroke: #e0f2fe;
+  stroke-width: 2.2px;
+  stroke-dasharray: 12px 32px;
+  animation: hcCableFlow 2.2s linear infinite;
+  filter: drop-shadow(0 0 5px #38bdf8);
+  opacity: 0.9;
 }
 .hc-car-cable-overlay.wait .hc-cable-port {
   fill: #38bdf8;

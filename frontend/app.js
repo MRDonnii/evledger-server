@@ -454,7 +454,10 @@ function renderHeroCockpit() {
   // Auto-switch car photo: custom uploaded photo (with _charging.webp if present), otherwise built-in model SVG or neutral fallback
   const fallbackImg = v.default_image_url || "/static/cars/generic_sedan.svg";
   const baseImg = v.resolved_image_url || v.image_url || fallbackImg;
-  const rawCarImg = (charging || plugged) && baseImg.endsWith(".webp") ? baseImg.replace(/\.webp$/, "_charging.webp") : baseImg;
+  const cleanBase = baseImg.split("?")[0];
+  const rawCarImg = (charging || plugged) && cleanBase.endsWith(".webp")
+    ? (cleanBase.endsWith("_charging.webp") ? baseImg : baseImg.replace(/\.webp(\?.*)?$/, "_charging.webp$1"))
+    : baseImg;
   const carImg = rawCarImg.startsWith("/") && !rawCarImg.includes("?") ? `${rawCarImg}?v=20261207-2201` : rawCarImg;
 
   // Ring stroke calculation (r = 54, circumference = 339.3)
@@ -579,7 +582,7 @@ function renderHeroCockpit() {
       <div class="hc-car-stage">
         <div class="hc-car-wrap">
           <img src="${carImg}" onerror="this.onerror=null;this.src='${fallbackImg}'" alt="${v.name}" class="hc-car-img ${charging ? "is-charging" : ""}" />
-          ${(charging || plugged) && rawCarImg.endsWith("_charging.webp") ? `
+          ${(charging || plugged) && rawCarImg.includes("_charging.webp") ? `
             <svg class="hc-car-cable-overlay ${charging ? "" : "wait"}" viewBox="0 0 1376 768" aria-hidden="true">
               <path class="hc-cable-base" d="${carCablePath}" style="${charging && cableCol !== "#4ade80" ? `stroke:${cableCol};filter:drop-shadow(0 0 5px ${cableCol})` : ""}"/>
               <path class="hc-cable-flow" d="${carCablePath}" style="${charging ? `animation-duration:${flowDur}` : ""}"/>

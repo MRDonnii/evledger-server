@@ -81,6 +81,10 @@ class ChargingEngine:
         self._running = False
         self._last_limit_sync: dict[str, tuple[int, float]] = {}
         self._startup_grace_until: float = 0.0
+        self._watchdog_until: float = 0.0
+        self._watchdog_last_retry: dict[str, float] = {}
+        self._watchdog_pending: dict[str, dict[str, Any]] = {}
+        self._watchdog_verified: set[str] = set()
         self._active_trips: dict[str, dict[str, Any]] = {}
         self.reload_drivers()
 
@@ -243,7 +247,22 @@ class ChargingEngine:
 
     async def start(self) -> None:
         self._running = True
-        self._startup_grace_until = time_mod.time() + 25.0
+        now_ts = time_mod.time()
+        self._startup_grace_until = now_ts + 25.0
+        self._watchdog_until = now_ts + 240.0
+        self._watchdog_last_retry.clear()
+        self._watchdog_verified.clear()
+        self._watchdog_pending.clear()
+        for ch in self.db.list_rows("chargers"):
+            cid = ch["id"]
+            saved_wd = self.db.get_archive(f"watchdog_charge:{cid}")
+            if isinstance(saved_wd, dict) and saved_wd.get("desired"):
+                self._watchdog_pending[cid] = saved_wd
+                _LOGGER.warning(
+                    "Watchdog: %s havde aktiv ladning/plan (%s) før genstart — overvåger opstart",
+                    ch.get("name"),
+                    saved_wd.get("status", "ukendt"),
+                )
         await self.prices.refresh_if_due(self.db.get_settings(), force=True)
         await self.tick()
         self._task = asyncio.create_task(self._loop(), name="evledger_engine")
@@ -714,22 +733,52 @@ class ChargingEngine:
                             if vehicle["id"] in live_vehicles:
                                 live_vehicles[vehicle["id"]].setdefault("telemetry", {})["charge_limit_soc"] = eff_tgt
 
+            # Persist watchdog state when charging is desired, clear when stopped intentionally
+            wd_key = f"watchdog_charge:{cid}"
+            if desired and not dry_run and vehicle and vehicle.get("charge_mode") != "manual" and ch.get("enabled", True):
+                prev_wd = self._watchdog_pending.get(cid)
+                if not prev_wd or not prev_wd.get("desired") or prev_wd.get("vehicle_id") != vehicle["id"] or prev_wd.get("status") != status_text:
+                    wd_rec = {
+                        "desired": True,
+                        "vehicle_id": vehicle["id"],
+                        "status": status_text,
+                        "amps": round(max(min_ch_a, desired_amps)),
+                        "ts": now.isoformat(),
+                    }
+                    self._watchdog_pending[cid] = wd_rec
+                    self.db.set_archive(wd_key, wd_rec)
+            elif not desired and cid in self._watchdog_pending:
+                self._watchdog_pending.pop(cid, None)
+                self._watchdog_verified.discard(cid)
+                self.db.set_archive(wd_key, None)
+
             # Apply charger commands (or log shadow action in Dry-Run mode)
             ctrl.observe(tel.state, now)
             shadow_action: str | None = None
             if ch.get("enabled", True) and drv and (not vehicle or vehicle["charge_mode"] != "manual"):
                 action = ctrl.decide(desired, now)
+                now_ts = time_mod.time()
                 if action == Action.START:
                     a_cmd = round(max(min_ch_a, desired_amps))
                     if dry_run:
                         shadow_action = f"🧪 Dry-Run: Ville starte ladning ved {a_cmd} A"
                     else:
                         await drv.set_current(a_cmd)
-                        await drv.start()
+                        ok_start = await drv.start()
+                        self._watchdog_last_retry[cid] = now_ts
+                        if not ok_start:
+                            _LOGGER.warning(
+                                "Watchdog: start() på %s fejlede — nulstiller backoff så næste tick prøver igen",
+                                ch.get("name"),
+                            )
+                            ctrl.last_command = None
+                            ctrl.last_command_at = None
+                            ctrl.start_attempts = max(0, ctrl.start_attempts - 1)
+                            self._watchdog_last_retry.pop(cid, None)
                 elif action == Action.STOP:
                     # Survive server restarts cleanly: never send STOP during the first 25s startup grace
                     # unless explicitly paused/off, target reached, or fuse overload protection triggered.
-                    if time_mod.time() < self._startup_grace_until and status_text not in ("paused", "manual", "target_reached", "fuse_overload_protection"):
+                    if now_ts < self._startup_grace_until and status_text not in ("paused", "manual", "target_reached", "fuse_overload_protection"):
                         _LOGGER.info("Startup grace: keeping active charge on %s (status=%s)", ch.get("name"), status_text)
                     elif dry_run:
                         shadow_action = "🧪 Dry-Run: Ville stoppe ladning"
@@ -742,6 +791,42 @@ class ChargingEngine:
                             shadow_action = f"🧪 Dry-Run: Ville regulere ladestrøm til {target_a} A"
                         else:
                             await drv.set_current(target_a)
+
+                # Startup & recovery watchdog: verify charging actually starts after restart or hiccup
+                if desired and not dry_run:
+                    if tel.state == ChargerState.CHARGING:
+                        if cid not in self._watchdog_verified and (now_ts < self._watchdog_until or cid in self._watchdog_pending):
+                            _LOGGER.info("Watchdog: %s verificeret ladende (%d W)", ch.get("name"), round(tel.power_w))
+                            self._watchdog_verified.add(cid)
+                    elif now_ts < self._watchdog_until or cid in self._watchdog_pending:
+                        if not tel.online or tel.state == ChargerState.UNKNOWN:
+                            if (now_ts - self._watchdog_last_retry.get(cid, 0.0)) >= 30.0:
+                                self._watchdog_last_retry[cid] = now_ts
+                                _LOGGER.warning(
+                                    "Watchdog: %s er offline/ukendt (%s) — afventer forbindelse for at genoptage ladning",
+                                    ch.get("name"),
+                                    tel.state.value,
+                                )
+                        elif action == Action.NONE and tel.state in (ChargerState.READY, ChargerState.PAUSED):
+                            if (now_ts - self._watchdog_last_retry.get(cid, 0.0)) >= 20.0:
+                                self._watchdog_last_retry[cid] = now_ts
+                                a_cmd = round(max(min_ch_a, desired_amps))
+                                _LOGGER.warning(
+                                    "Watchdog: %s burde lade (%s), men står som %s — sender ny start-kommando (%d A)",
+                                    ch.get("name"),
+                                    status_text,
+                                    tel.state.value,
+                                    a_cmd,
+                                )
+                                await drv.set_current(a_cmd)
+                                ok_start = await drv.start()
+                                if ok_start:
+                                    ctrl.last_command = Action.START
+                                    ctrl.last_command_at = now
+                                else:
+                                    ctrl.last_command = None
+                                    ctrl.last_command_at = None
+                                    self._watchdog_last_retry.pop(cid, None)
 
             # Track active charging session in SQLite ledger
             self._track_session(ch, tel, vehicle, price_now, co2_now, sun_to_car_w, settings.get("currency", "DKK"))

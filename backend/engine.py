@@ -1193,6 +1193,8 @@ class ChargingEngine:
             efficiency=0.90,
             power_kw=11.0,
             price_factor=1.0,
+            charging=bool(v.get("charging")),
+            wake_h=0.02,
             timeline=timeline,
             constraints=(plan_core.Constraint(deadline.astimezone(UTC), eff_target),),
             price_cap=float(v.get("price_cap", 2.0)) if plan_mode == plan_core.MODE_PRICE_CAP else None,

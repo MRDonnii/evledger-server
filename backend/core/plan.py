@@ -225,7 +225,7 @@ ESTIMATE_DAYS_BACK = 7
 # A plan split into several blocks must be at least this much cheaper than the best single block;
 # every extra block is another start/stop of the charger and another wake-up of the car (0.5 %, user 2026-10-15:
 # "Lad til målet skal også dele ladning op" – a split saving 1.4 % was left out at 2 %).
-SPLIT_MIN_SAVING = 0.005
+SPLIT_MIN_SAVING = 0.03
 # A slot that would open a new charging period to make up for the time the car takes to wake up must give at least this
 # much charging (minutes of the energy still missing); a few minutes are added to a period instead.
 MIN_NEW_PERIOD_MINUTES = 15

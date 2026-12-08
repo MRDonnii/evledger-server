@@ -1727,7 +1727,7 @@ function renderPriceChart() {
   canvas.style.width = `${cssW}px`;
   canvas.style.height = `${cssH}px`;
 
-  const padL = isNarrow ? 28 : 52, padR = isNarrow ? 26 : 44, padT = isNarrow ? 16 : 24, padB = isNarrow ? 26 : 32;
+  const padL = isNarrow ? 4 : 52, padR = isNarrow ? 4 : 44, padT = isNarrow ? 16 : 24, padB = isNarrow ? 24 : 32;
   const plotW = cssW - padL - padR;
   const plotH = cssH - padT - padB;
   const stepX = plotW / points.length;
@@ -1750,13 +1750,15 @@ function renderPriceChart() {
       ctx.lineTo(cssW - padR, y);
       ctx.stroke();
 
-      ctx.fillStyle = "#94a3b8";
-      ctx.textAlign = "right";
-      ctx.fillText(`${pv.toFixed(1)} kr`, padL - 8, y + 4);
+      if (!isNarrow) {
+        ctx.fillStyle = "#94a3b8";
+        ctx.textAlign = "right";
+        ctx.fillText(`${pv.toFixed(1)} kr`, padL - 8, y + 4);
 
-      ctx.fillStyle = "#a5b4fc";
-      ctx.textAlign = "left";
-      ctx.fillText(`${Math.round(f * 100)}%`, cssW - padR + 8, y + 4);
+        ctx.fillStyle = "#a5b4fc";
+        ctx.textAlign = "left";
+        ctx.fillText(`${Math.round(f * 100)}%`, cssW - padR + 8, y + 4);
+      }
     });
 
     const ay = yPrice(avgP);
@@ -1858,10 +1860,10 @@ function renderPriceChart() {
             : (i === 0 || i % (points.length > 26 ? 3 : 2) === 0));
       if (showLbl) {
         ctx.fillStyle = i === 0 ? "#38bdf8" : "#94a3b8";
-        ctx.font = "11px system-ui, sans-serif";
-        ctx.textAlign = "center";
+        ctx.font = isNarrow ? "10px system-ui, sans-serif" : "11px system-ui, sans-serif";
+        ctx.textAlign = (isNarrow && i === 0) ? "left" : "center";
         const lbl = i === 0 ? "Nu" : (chartRangeHours >= 168 ? pt.dayShort : `${String(pt.hourNum).padStart(2, "0")}:00`);
-        ctx.fillText(lbl, x0 + stepX / 2, cssH - 10);
+        ctx.fillText(lbl, (isNarrow && i === 0) ? padL : (x0 + stepX / 2), cssH - (isNarrow ? 8 : 10));
       }
     });
 

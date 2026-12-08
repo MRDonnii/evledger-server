@@ -508,6 +508,14 @@ function renderHeroCockpit() {
   const isStarting = !charging && plugged && (
     v.charge_now || ["starting", "scheduled_charging", "charging_now", "emergency_min_soc", "cheap_price_override", "solar_charging"].includes(cs)
   );
+  const tel = v.telemetry || {};
+  const shiftState = String(tel.shift_state || v.shift_state || "").toUpperCase();
+  const speedKmh = Number(tel.speed_kmh ?? tel.speed ?? v.speed_kmh ?? 0);
+  const isDriving = ["D", "R", "N"].includes(shiftState) || speedKmh > 1;
+  const awayPwrKw = Number(tel.charger_power_kw ?? (Number(tel.charger_power_w || 0) / 1000) ?? 0);
+  const isAwayCharging = !charging && !plugged && (String(tel.charging_state || "").toLowerCase() === "charging" || awayPwrKw > 0.2);
+  const isAway = tel.is_home === false || tel.at_home === false || v.is_home === false || v.at_home === false;
+
   const statusMap = {
     waiting_cheap: "Venter på billig strøm",
     waiting_solar: "Venter på solstrøm",
@@ -517,10 +525,14 @@ function renderHeroCockpit() {
     target_reached: "Mål nået",
     fuse_overload_protection: "Afventer sikring",
   };
-  const statusLabel = charging
-    ? `Lader · ${(chPowerW / 1000).toFixed(1).replace(".", ",")} kW`
-    : (isStarting ? "Starter laderen…" : (plugged ? (statusMap[cs] || "Tilsluttet") : "Parkeret"));
-  const statusCls = charging ? "charging" : (isStarting ? "starting" : (plugged ? "plugged" : "idle"));
+  const statusLabel = isDriving
+    ? (speedKmh > 1 ? `Ude at køre · ${Math.round(speedKmh)} km/t` : (shiftState === "R" ? "Bakker" : "Ude at køre"))
+    : (charging
+      ? `Lader · ${(chPowerW / 1000).toFixed(1).replace(".", ",")} kW`
+      : (isAwayCharging
+        ? `Lader ude · ${awayPwrKw.toFixed(1).replace(".", ",")} kW`
+        : (isStarting ? "Starter laderen…" : (plugged ? (statusMap[cs] || "Tilsluttet") : (isAway ? "Parkeret ude" : "Parkeret")))));
+  const statusCls = isDriving ? "driving" : ((charging || isAwayCharging) ? "charging" : (isStarting ? "starting" : (plugged ? "plugged" : "idle")));
 
   // Auto-switch car photo: custom uploaded photo (with _charging.webp if present), otherwise built-in model SVG or neutral fallback
   const fallbackImg = v.default_image_url || "/static/cars/generic_sedan.svg";

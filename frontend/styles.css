@@ -1083,6 +1083,8 @@ body {
 }
 .hc-pill.charging { background: rgba(34, 197, 94, 0.22); color: #86efac; }
 .hc-pill.plugged { background: rgba(56, 189, 248, 0.22); color: #7dd3fc; }
+.hc-pill.driving { background: rgba(56, 189, 248, 0.24); color: #e0f2fe; border: 1px solid rgba(56, 189, 248, 0.55); }
+.hc-pill.driving .hc-dot { background: #38bdf8; box-shadow: 0 0 8px #38bdf8; animation: hcPortPulse 1.4s ease-in-out infinite; }
 .hc-pill.starting { background: rgba(250, 204, 21, 0.2); color: #fef08a; border: 1px solid rgba(250, 204, 21, 0.45); }
 .hc-pill.starting .hc-dot { background: #facc15; box-shadow: 0 0 8px #facc15; animation: hcPortPulse 1.1s ease-in-out infinite; }
 .hc-dot {

@@ -1157,16 +1157,15 @@ body {
   vector-effect: non-scaling-stroke;
 }
 .hc-cable-base {
-  stroke: color-mix(in srgb, #4ade80 78%, transparent);
-  stroke-width: 3.6px;
-  filter: drop-shadow(0 0 5px #4ade80);
+  stroke: color-mix(in srgb, #4ade80 80%, transparent);
+  stroke-width: 2.6px;
+  filter: drop-shadow(0 0 3px #4ade80) drop-shadow(0 0 7px rgba(74, 222, 128, 0.6));
 }
 .hc-cable-flow {
-  stroke: #eafff3;
-  stroke-width: 2.6px;
+  stroke: #fff;
+  stroke-width: 2.2px;
   stroke-dasharray: 14px 30px;
-  animation: hcCableFlow 1.05s linear infinite;
-  filter: drop-shadow(0 0 5px #4ade80) drop-shadow(0 0 2px #fff);
+  animation: hcCableFlow 0.95s linear infinite;
 }
 .hc-cable-port {
   fill: #4ade80;
@@ -1175,23 +1174,23 @@ body {
   transform-box: fill-box;
   transform-origin: center;
 }
+.hc-car-cable-overlay.wait {
+  animation: hcCableWait 4.2s ease-in-out infinite;
+}
 .hc-car-cable-overlay.wait .hc-cable-base {
-  stroke: color-mix(in srgb, #38bdf8 85%, transparent);
-  filter: drop-shadow(0 0 6px #38bdf8);
-  animation: hcCableWait 3.6s ease-in-out infinite;
+  stroke: color-mix(in srgb, #38bdf8 80%, transparent);
+  filter: none;
+  animation: none;
 }
 .hc-car-cable-overlay.wait .hc-cable-flow {
-  stroke: #e0f2fe;
-  stroke-width: 2.2px;
-  stroke-dasharray: 12px 32px;
-  animation: hcCableFlow 2.2s linear infinite;
-  filter: drop-shadow(0 0 5px #38bdf8);
-  opacity: 0.9;
+  display: none;
 }
 .hc-car-cable-overlay.wait .hc-cable-port {
   fill: #38bdf8;
-  filter: drop-shadow(0 0 7px #38bdf8);
+  filter: none;
+  animation: none;
 }
+@keyframes hcCableWait { 0%, 100% { opacity: 0.55; filter: drop-shadow(0 0 1px #38bdf8); } 50% { opacity: 1; filter: drop-shadow(0 0 6px #38bdf8); } }
 @keyframes hcCableFlow { to { stroke-dashoffset: 44px; } }
 @keyframes hcPortPulse { 50% { opacity: 0.45; transform: scale(1.6); } }
 @keyframes hcCableWait { 0%, 100% { opacity: 0.55; } 50% { opacity: 1; } }

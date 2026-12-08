@@ -1784,13 +1784,12 @@ body {
     box-shadow: 0 18px 44px rgba(0, 0, 0, 0.65), 0 1px 0 rgba(255, 255, 255, 0.08) inset;
     backdrop-filter: blur(22px);
     -webkit-backdrop-filter: blur(22px);
-    display: grid;
-    grid-template-columns: repeat(2, minmax(0, 1fr));
+    display: flex;
+    flex-direction: column;
     gap: 6px;
     animation: mobSubUp .16s ease-out;
   }
   .mob-sub-head {
-    grid-column: 1 / -1;
     display: flex;
     align-items: center;
     justify-content: space-between;
@@ -1804,14 +1803,16 @@ body {
   .mob-sub-item {
     display: flex;
     align-items: center;
-    gap: 6px;
-    padding: 10px 10px;
+    gap: 8px;
+    width: 100%;
+    min-height: 44px;
+    padding: 10px 14px;
     border-radius: 13px;
     border: 1px solid rgba(148, 163, 184, 0.16);
     background: rgba(30, 41, 59, 0.72);
     color: #e2e8f0;
     font: inherit;
-    font-size: 12.5px;
+    font-size: 14px;
     font-weight: 600;
     text-align: left;
     cursor: pointer;

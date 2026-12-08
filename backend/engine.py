@@ -1124,8 +1124,13 @@ class ChargingEngine:
             except Exception:
                 restored_blocks = None
 
+        restored_charge_now = False
         if restored_blocks is not None:
             blocks = restored_blocks
+            restored_charge_now = any(
+                datetime.fromisoformat(b["start"]).astimezone(UTC) <= now_utc < datetime.fromisoformat(b["end"]).astimezone(UTC)
+                for b in blocks
+            )
             nxt = None
             for b in blocks:
                 if datetime.fromisoformat(b["end"]).astimezone(UTC) > now_utc:
@@ -1204,9 +1209,9 @@ class ChargingEngine:
             "active_schedule_label": active_schedule_label,
             "deferred_reason": deferred_reason,
             "one_time_active": one_time_active,
-            "charge_now": False if (deferred_reason and (deadline - now_local).total_seconds() > 20 * 3600) else sched.charge_now,
-            "planned_kwh": round(sched.energy_kwh, 2),
-            "planned_cost": round(sched.cost, 2) if sched.cost is not None else None,
+            "charge_now": False if (deferred_reason and (deadline - now_local).total_seconds() > 20 * 3600) else (restored_charge_now if restored_blocks is not None else sched.charge_now),
+            "planned_kwh": round(sum(float(b.get("kwh") or 0) for b in blocks), 2) if restored_blocks is not None else round(sched.energy_kwh, 2),
+            "planned_cost": round(sum(float(b.get("cost") or 0) for b in blocks), 2) if restored_blocks is not None else (round(sched.cost, 2) if sched.cost is not None else None),
             "next_start": nxt.start.astimezone(LOCAL_TZ).isoformat() if nxt else None,
             "next_end": nxt.end.astimezone(LOCAL_TZ).isoformat() if nxt else None,
             "blocks": blocks,

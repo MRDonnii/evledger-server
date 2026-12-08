@@ -6,7 +6,7 @@
   <title>EV Ledger Server</title>
   <link rel="icon" type="image/png" href="static/icon.png" />
   <link rel="stylesheet" href="static/vendor/leaflet.css" />
-  <link rel="stylesheet" href="static/styles.css?v=20261208-0635" />
+  <link rel="stylesheet" href="static/styles.css?v=20261208-0637" />
   <script src="static/vendor/leaflet.js"></script>
 </head>
 <body>
@@ -313,11 +313,25 @@
             </div>
           </div>
           <div id="consolidate-msg" class="muted small hidden" style="margin-bottom:10px"></div>
+          <div class="sess-filter-bar">
+            <input type="search" id="sess-search" placeholder="Søg dato, bil, lader eller sted…" aria-label="Søg i ladesessioner" />
+            <div class="sess-date-row">
+              <input type="date" id="sess-from" title="Fra dato" aria-label="Fra dato" />
+              <span class="muted small">–</span>
+              <input type="date" id="sess-to" title="Til dato" aria-label="Til dato" />
+              <button type="button" id="sess-clear" class="btn ghost small hidden">Ryd</button>
+            </div>
+          </div>
           <div class="table-wrap ledger-table-wrap">
             <table class="ledger-table">
               <thead><tr><th>Tid &amp; varighed</th><th>Bil &amp; sted</th><th>Batteri</th><th>Energi</th><th>Pris</th></tr></thead>
               <tbody id="sessions-body"></tbody>
             </table>
+          </div>
+          <div id="sessions-pager" class="sess-pager hidden">
+            <button type="button" id="sess-prev" class="btn ghost small">‹ Forrige</button>
+            <span id="sess-page-info" class="muted small"></span>
+            <button type="button" id="sess-next" class="btn ghost small">Næste ›</button>
           </div>
         </div>
 
@@ -699,6 +713,6 @@
       </form>
     </div>
   </div>
-  <script src="static/app.js?v=20261208-0635"></script>
+  <script src="static/app.js?v=20261208-0637"></script>
 </body>
 </html>

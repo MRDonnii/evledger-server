@@ -2519,9 +2519,73 @@ function renderHistoryView() {
     return h > 0 ? `${h}t ${m}m` : `${m}m`;
   };
   window._expandedSessionIds = window._expandedSessionIds || new Set();
+  window._sessPage = window._sessPage || 1;
+  const SESS_PER_PAGE = 12;
+
+  const qSearch = (document.getElementById("sess-search")?.value || "").trim().toLowerCase();
+  const qFrom = document.getElementById("sess-from")?.value || "";
+  const qTo = document.getElementById("sess-to")?.value || "";
+  const clearBtn = document.getElementById("sess-clear");
+  if (clearBtn) clearBtn.classList.toggle("hidden", !qSearch && !qFrom && !qTo);
+
+  const filteredSessions = fSessions.filter((r) => {
+    const localDay = r.started_at ? new Date(r.started_at).toLocaleDateString("sv-SE") : "";
+    if (qFrom && (!localDay || localDay < qFrom)) return false;
+    if (qTo && (!localDay || localDay > qTo)) return false;
+    if (qSearch) {
+      const place = r.location_name || r.operator || r.charger_name || "";
+      const dayTxt = fmtDay(r.started_at);
+      const hay = `${localDay} ${dayTxt} ${r.vehicle_name || ""} ${place} ${kindLabels[r.kind] || r.kind || ""}`.toLowerCase();
+      if (!hay.includes(qSearch)) return false;
+    }
+    return true;
+  });
+
+  const totalPages = Math.max(1, Math.ceil(filteredSessions.length / SESS_PER_PAGE));
+  if (window._sessPage > totalPages) window._sessPage = totalPages;
+  if (window._sessPage < 1) window._sessPage = 1;
+  const startIdx = (window._sessPage - 1) * SESS_PER_PAGE;
+  const pageSessions = filteredSessions.slice(startIdx, startIdx + SESS_PER_PAGE);
+
+  const pager = document.getElementById("sessions-pager");
+  const prevBtn = document.getElementById("sess-prev");
+  const nextBtn = document.getElementById("sess-next");
+  const pageInfo = document.getElementById("sess-page-info");
+  if (pager) {
+    pager.classList.toggle("hidden", filteredSessions.length <= SESS_PER_PAGE);
+    if (pageInfo) pageInfo.textContent = `Side ${window._sessPage} af ${totalPages} (${filteredSessions.length} sessioner)`;
+    if (prevBtn) prevBtn.disabled = window._sessPage <= 1;
+    if (nextBtn) nextBtn.disabled = window._sessPage >= totalPages;
+  }
+
+  ["sess-search", "sess-from", "sess-to"].forEach((id) => {
+    const el = document.getElementById(id);
+    if (el && !el.dataset.bound) {
+      el.dataset.bound = "1";
+      el.addEventListener("input", () => { window._sessPage = 1; renderHistoryView(); });
+    }
+  });
+  if (clearBtn && !clearBtn.dataset.bound) {
+    clearBtn.dataset.bound = "1";
+    clearBtn.addEventListener("click", () => {
+      const s = document.getElementById("sess-search"); if (s) s.value = "";
+      const f = document.getElementById("sess-from"); if (f) f.value = "";
+      const t = document.getElementById("sess-to"); if (t) t.value = "";
+      window._sessPage = 1;
+      renderHistoryView();
+    });
+  }
+  if (prevBtn && !prevBtn.dataset.bound) {
+    prevBtn.dataset.bound = "1";
+    prevBtn.addEventListener("click", () => { if (window._sessPage > 1) { window._sessPage -= 1; renderHistoryView(); } });
+  }
+  if (nextBtn && !nextBtn.dataset.bound) {
+    nextBtn.dataset.bound = "1";
+    nextBtn.addEventListener("click", () => { window._sessPage += 1; renderHistoryView(); });
+  }
 
   const sessBody = document.getElementById("sessions-body");
-  sessBody.innerHTML = fSessions.length ? fSessions.map((r) => {
+  sessBody.innerHTML = pageSessions.length ? pageSessions.map((r) => {
     const sid = String(r.id || r.started_at || "");
     const isOpen = window._expandedSessionIds.has(sid);
     const socTxt = (r.start_soc != null && r.end_soc != null) ? `${Math.round(r.start_soc)}% → ${Math.round(r.end_soc)}%` : "–";

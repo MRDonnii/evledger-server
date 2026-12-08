@@ -2510,6 +2510,7 @@ function renderHistoryView() {
   const kindLabels = { home: "Hjemme", guest: "Gæst", supercharger: "Supercharger", public: "Ude", away: "Ude" };
   const fmtHm = (iso) => iso ? new Date(iso).toLocaleTimeString("da-DK", { hour: "2-digit", minute: "2-digit" }) : "";
   const fmtDay = (iso) => iso ? new Date(iso).toLocaleDateString("da-DK", { day: "numeric", month: "short" }) : "";
+  const fmtFull = (iso) => iso ? new Date(iso).toLocaleString("da-DK", { day: "numeric", month: "short", year: "numeric", hour: "2-digit", minute: "2-digit" }) : "Aktiv nu";
   const fmtDur = (sIso, eIso) => {
     if (!sIso || !eIso) return "";
     const mins = Math.max(0, Math.round((new Date(eIso) - new Date(sIso)) / 60000));
@@ -2517,19 +2518,29 @@ function renderHistoryView() {
     const h = Math.floor(mins / 60), m = mins % 60;
     return h > 0 ? `${h}t ${m}m` : `${m}m`;
   };
+  window._expandedSessionIds = window._expandedSessionIds || new Set();
 
-  document.getElementById("sessions-body").innerHTML = fSessions.length ? fSessions.map((r) => {
+  const sessBody = document.getElementById("sessions-body");
+  sessBody.innerHTML = fSessions.length ? fSessions.map((r) => {
+    const sid = String(r.id || r.started_at || "");
+    const isOpen = window._expandedSessionIds.has(sid);
     const socTxt = (r.start_soc != null && r.end_soc != null) ? `${Math.round(r.start_soc)}% → ${Math.round(r.end_soc)}%` : "–";
-    const krPerKwh = r.kwh > 0.05 ? `${(r.cost / r.kwh).toFixed(2).replace(".", ",")} kr/kWh` : "–";
+    const krNum = Number(r.cost || 0);
+    const kwhNum = Number(r.kwh || 0);
+    const krPerKwh = kwhNum > 0.05 ? `${(krNum / kwhNum).toFixed(2).replace(".", ",")} kr/kWh` : "–";
     const place = r.location_name || r.operator || r.charger_name || "–";
     const kLbl = kindLabels[r.kind] || r.kind || "Hjemme";
     const dur = fmtDur(r.started_at, r.ended_at);
     const timeSpan = r.ended_at ? `${fmtHm(r.started_at)} – ${fmtHm(r.ended_at)}` : `${fmtHm(r.started_at)} → nu`;
-    const solarTxt = Number(r.solar_share_pct || 0) > 1 ? ` · ☀️ ${Math.round(r.solar_share_pct)}%` : "";
+    const solarPct = Number(r.solar_share_pct || 0);
+    const solarKwh = kwhNum * (solarPct / 100);
+    const gridKwh = Math.max(0, kwhNum - solarKwh);
+    const solarTxt = solarPct > 1 ? ` · ☀️ ${Math.round(solarPct)}%` : "";
+    const cur = escapeHtml(r.currency || "kr");
     return `
-      <tr class="ledger-row">
+      <tr class="ledger-row${isOpen ? " is-open" : ""}" data-sid="${escapeHtml(sid)}">
         <td class="lc-time">
-          <div class="lc-main">${fmtDay(r.started_at)} · ${timeSpan}</div>
+          <div class="lc-main"><span class="lc-chev">▸</span> ${fmtDay(r.started_at)} · ${timeSpan}</div>
           <div class="lc-sub">${dur || "Aktiv"}${solarTxt}</div>
         </td>
         <td class="lc-place">
@@ -2537,14 +2548,46 @@ function renderHistoryView() {
           <div class="lc-sub">${escapeHtml(place)}</div>
         </td>
         <td class="lc-soc">${socTxt}</td>
-        <td class="lc-kwh"><strong>${Number(r.kwh).toFixed(2).replace(".", ",")}</strong> <span class="muted">kWh</span></td>
+        <td class="lc-kwh"><strong>${kwhNum.toFixed(2).replace(".", ",")}</strong> <span class="muted">kWh</span></td>
         <td class="lc-cost">
-          <div class="lc-price">${Number(r.cost).toFixed(2).replace(".", ",")} ${escapeHtml(r.currency || "kr")}</div>
+          <div class="lc-price">${krNum.toFixed(2).replace(".", ",")} ${cur}</div>
           <div class="lc-sub">${krPerKwh}</div>
+        </td>
+      </tr>
+      <tr class="ledger-detail-row${isOpen ? "" : " hidden"}" data-detail-for="${escapeHtml(sid)}">
+        <td colspan="5">
+          <div class="ledger-detail-card">
+            <div class="ld-item"><span>Start</span><strong>${fmtFull(r.started_at)}</strong></div>
+            <div class="ld-item"><span>Slut</span><strong>${fmtFull(r.ended_at)}</strong></div>
+            <div class="ld-item"><span>Varighed</span><strong>${dur || "I gang"}</strong></div>
+            <div class="ld-item"><span>Batteri</span><strong>${socTxt}</strong></div>
+            <div class="ld-item"><span>Elnet / Solstrøm</span><strong>${gridKwh.toFixed(2).replace(".", ",")} kWh · ☀️ ${solarKwh.toFixed(2).replace(".", ",")} kWh (${Math.round(solarPct)}%)</strong></div>
+            <div class="ld-item"><span>Gennemsnitspris</span><strong>${krPerKwh}</strong></div>
+            ${r.avg_co2_g != null ? `<div class="ld-item"><span>CO₂-aftryk</span><strong>${Math.round(Number(r.avg_co2_g))} g/kWh</strong></div>` : ""}
+            ${r.rfid_tag ? `<div class="ld-item"><span>RFID-brik</span><strong>${escapeHtml(r.rfid_tag)}</strong></div>` : ""}
+            ${r.operator ? `<div class="ld-item"><span>Operatør</span><strong>${escapeHtml(r.operator)}</strong></div>` : ""}
+            ${r.note ? `<div class="ld-item" style="grid-column:1/-1"><span>Note</span><strong>${escapeHtml(r.note)}</strong></div>` : ""}
+          </div>
         </td>
       </tr>
     `;
   }).join("") : `<tr><td colspan="5" class="muted">Ingen ladesessioner i denne periode.</td></tr>`;
+
+  if (!sessBody.dataset.clickBound) {
+    sessBody.dataset.clickBound = "1";
+    sessBody.addEventListener("click", (ev) => {
+      const row = ev.target?.closest?.("tr.ledger-row[data-sid]");
+      if (!row) return;
+      const sid = row.dataset.sid;
+      const det = sessBody.querySelector(`tr.ledger-detail-row[data-detail-for="${CSS.escape(sid)}"]`);
+      if (!det) return;
+      const open = det.classList.contains("hidden");
+      det.classList.toggle("hidden", !open);
+      row.classList.toggle("is-open", open);
+      if (open) window._expandedSessionIds.add(sid);
+      else window._expandedSessionIds.delete(sid);
+    });
+  }
 
   document.getElementById("trips-body").innerHTML = fTrips.length ? fTrips.map((t) => {
     const socTxt = (t.start_soc != null && t.end_soc != null) ? `${Math.round(t.start_soc)}% → ${Math.round(t.end_soc)}%` : "–";

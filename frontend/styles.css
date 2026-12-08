@@ -1167,7 +1167,7 @@ body {
   stroke: #a855f7;
   stroke-width: 2.6px;
   stroke-dasharray: 16px 32px;
-  animation: hcCableFlow 0.95s linear infinite;
+  animation: hcCableFlow 1.9s linear infinite;
   filter: drop-shadow(0 0 5px #a855f7) drop-shadow(0 0 9px rgba(168, 85, 247, 0.75));
 }
 .hc-cable-port {

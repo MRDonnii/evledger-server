@@ -406,7 +406,9 @@ class ChargingEngine:
             site_tel = await self.solar_drivers[active_site["id"]].poll(total_charger_w)
 
         surplus_res = solar_core.surplus(site_tel.grid_w, total_charger_w, site_tel.battery_w)
-        sun_to_car_w = solar_core.from_sun(site_tel.grid_w, total_charger_w, site_tel.battery_w)
+        has_pv_prod = active_site is not None and bool(getattr(site_tel, "pv_w", 0.0) and float(site_tel.pv_w) > 20.0)
+        raw_sun_w = solar_core.from_sun(site_tel.grid_w, total_charger_w, site_tel.battery_w) if has_pv_prod else 0.0
+        sun_to_car_w = min(raw_sun_w, float(site_tel.pv_w)) if has_pv_prod else 0.0
 
         # 3. Compute plan & control per charger/vehicle
         price_now = self.prices.current_price(now)

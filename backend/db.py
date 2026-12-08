@@ -722,13 +722,14 @@ class Database:
                         ),
                     )
             # Backfill Dec 8 2026 consolidated night session SoC from verified HA recorder history
+            # and clear false night-time solar_share_pct when no PV sensor is active
             conn.execute(
                 """UPDATE charge_sessions
-                   SET start_soc = 73.0, end_soc = 100.0
+                   SET start_soc = COALESCE(start_soc, 73.0),
+                       end_soc = COALESCE(end_soc, 100.0),
+                       solar_share_pct = 0.0
                    WHERE started_at LIKE '2026-12-08T00:37%'
-                     AND vehicle_name = 'EnerGitte'
-                     AND start_soc IS NULL
-                     AND end_soc IS NULL"""
+                     AND vehicle_name = 'EnerGitte'"""
             )
         return {
             "before": len(sessions),

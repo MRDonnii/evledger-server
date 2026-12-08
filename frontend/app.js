@@ -131,17 +131,22 @@ function openMobileSubmenu(tab) {
   const backdrop = document.getElementById("mob-sub-backdrop");
   if (!sheet || !backdrop) return;
   const cfg = {
-    sessions: { title: "Regnskab", sel: "#history-subnav .subtab", activeCls: "active" },
-    settings: { title: "Indstillinger", sel: "#settings-subnav .subtab", activeCls: "active" },
-    catalog: { title: "Katalog", sel: "#cat-subtabs button", activeCls: "primary" },
+    sessions: { title: "Regnskab", ico: "📊", sel: "#history-subnav .subtab", activeCls: "active" },
+    settings: { title: "Indstillinger", ico: "⚙️", sel: "#settings-subnav .subtab", activeCls: "active" },
+    catalog: { title: "Katalog", ico: "📚", sel: "#cat-subtabs button", activeCls: "primary" },
   }[tab];
   if (!cfg) { closeMobileSubmenu(); return; }
   const items = [...document.querySelectorAll(cfg.sel)];
   if (!items.length) { closeMobileSubmenu(); return; }
-  sheet.innerHTML = `<div class="mob-sub-head"><span>${cfg.title}</span><span>Vælg</span></div>` + items.map((el, i) => {
+  sheet.innerHTML = `<div class="mob-sub-head"><span class="mob-sub-title"><span>${cfg.ico}</span><span>${cfg.title}</span></span><button type="button" class="mob-sub-close" aria-label="Luk">✕</button></div>` + items.map((el, i) => {
     const isAct = el.classList.contains(cfg.activeCls);
-    return `<button type="button" class="mob-sub-item${isAct ? " active" : ""}" data-sub-idx="${i}"><span>${el.textContent.trim()}</span></button>`;
+    const raw = el.textContent.trim();
+    const sp = raw.indexOf(" ");
+    const ico = sp > 0 && sp <= 4 ? raw.slice(0, sp) : cfg.ico;
+    const lbl = sp > 0 && sp <= 4 ? raw.slice(sp + 1).trim() : raw;
+    return `<button type="button" class="mob-sub-item${isAct ? " active" : ""}" data-sub-idx="${i}"><span class="mob-sub-ico">${ico}</span><span class="mob-sub-lbl">${escapeHtml(lbl)}</span></button>`;
   }).join("");
+  sheet.querySelector(".mob-sub-close")?.addEventListener("click", closeMobileSubmenu);
   sheet.querySelectorAll(".mob-sub-item").forEach((b) => {
     b.onclick = () => {
       const idx = Number(b.dataset.subIdx);

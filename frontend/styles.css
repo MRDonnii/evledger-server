@@ -1767,64 +1767,100 @@ body {
     position: fixed;
     inset: 0;
     z-index: 890;
-    background: rgba(2, 6, 23, 0.45);
-    backdrop-filter: blur(2px);
-    -webkit-backdrop-filter: blur(2px);
+    background: rgba(2, 6, 23, 0.62);
+    backdrop-filter: blur(10px);
+    -webkit-backdrop-filter: blur(10px);
   }
   .mob-sub-sheet {
     position: fixed;
-    left: 10px;
-    right: 10px;
-    bottom: calc(74px + env(safe-area-inset-bottom, 0px));
+    left: 50%;
+    top: 50%;
+    transform: translate(-50%, -50%);
+    width: min(310px, calc(100vw - 40px));
+    max-height: min(76dvh, 620px);
+    overflow-y: auto;
     z-index: 905;
-    padding: 10px;
-    border-radius: 20px;
+    padding: 14px;
+    border-radius: 22px;
     background: rgba(15, 23, 42, 0.96);
-    border: 1px solid rgba(148, 163, 184, 0.28);
-    box-shadow: 0 18px 44px rgba(0, 0, 0, 0.65), 0 1px 0 rgba(255, 255, 255, 0.08) inset;
-    backdrop-filter: blur(22px);
-    -webkit-backdrop-filter: blur(22px);
+    border: 1px solid rgba(148, 163, 184, 0.22);
+    box-shadow: 0 24px 60px rgba(0, 0, 0, 0.72), 0 1px 0 rgba(255, 255, 255, 0.08) inset;
+    backdrop-filter: blur(24px);
+    -webkit-backdrop-filter: blur(24px);
     display: flex;
     flex-direction: column;
-    gap: 6px;
-    animation: mobSubUp .16s ease-out;
+    gap: 8px;
+    animation: mobSubPop .18s cubic-bezier(.2,.8,.2,1);
   }
   .mob-sub-head {
     display: flex;
     align-items: center;
     justify-content: space-between;
-    padding: 2px 6px 4px;
-    font-size: 11px;
-    font-weight: 700;
-    letter-spacing: .06em;
+    padding: 2px 4px 6px;
+  }
+  .mob-sub-title {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    font-size: 13px;
+    font-weight: 800;
+    letter-spacing: .08em;
     text-transform: uppercase;
-    color: #94a3b8;
+    color: #f8fafc;
+  }
+  .mob-sub-close {
+    width: 30px;
+    height: 30px;
+    display: grid;
+    place-items: center;
+    border: 0;
+    border-radius: 999px;
+    background: transparent;
+    color: #38bdf8;
+    font-size: 18px;
+    line-height: 1;
+    cursor: pointer;
   }
   .mob-sub-item {
     display: flex;
     align-items: center;
-    gap: 8px;
+    gap: 12px;
     width: 100%;
-    min-height: 44px;
-    padding: 10px 14px;
-    border-radius: 13px;
-    border: 1px solid rgba(148, 163, 184, 0.16);
-    background: rgba(30, 41, 59, 0.72);
-    color: #e2e8f0;
+    min-height: 52px;
+    padding: 9px 12px;
+    border-radius: 14px;
+    border: 1px solid rgba(148, 163, 184, 0.14);
+    background: rgba(30, 41, 59, 0.68);
+    color: #f1f5f9;
     font: inherit;
-    font-size: 14px;
-    font-weight: 600;
+    font-size: 14.5px;
+    font-weight: 650;
     text-align: left;
     cursor: pointer;
     min-width: 0;
   }
-  .mob-sub-item span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-  .mob-sub-item.active {
-    background: linear-gradient(145deg, rgba(56, 189, 248, 0.25), rgba(14, 165, 233, 0.14));
-    border-color: rgba(56, 189, 248, 0.55);
-    color: #f0f9ff;
+  .mob-sub-ico {
+    width: 34px;
+    height: 34px;
+    flex: 0 0 34px;
+    border-radius: 10px;
+    display: grid;
+    place-items: center;
+    background: rgba(56, 189, 248, 0.14);
+    color: #38bdf8;
+    font-size: 17px;
   }
-  @keyframes mobSubUp { from { opacity: 0; transform: translateY(8px); } to { opacity: 1; transform: translateY(0); } }
+  .mob-sub-item span.mob-sub-lbl { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .mob-sub-item.active {
+    background: linear-gradient(145deg, rgba(56, 189, 248, 0.24), rgba(14, 165, 233, 0.12));
+    border-color: rgba(56, 189, 248, 0.55);
+    color: #fff;
+  }
+  .mob-sub-item.active .mob-sub-ico {
+    background: rgba(56, 189, 248, 0.28);
+    color: #7dd3fc;
+  }
+  @keyframes mobSubPop { from { opacity: 0; transform: translate(-50%, -46%) scale(.96); } to { opacity: 1; transform: translate(-50%, -50%) scale(1); } }
 
   .grid-2, .sim-grid, .wizard-grid, .cat-grid, .rules-grid, #map-split-layout {
     grid-template-columns: minmax(0, 1fr) !important;

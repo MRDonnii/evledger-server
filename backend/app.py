@@ -1027,22 +1027,63 @@ def _get_installed_commit() -> str:
         return ""
 
 
+_UPDATE_CACHE: tuple[float, list[dict[str, str]]] | None = None
+
+
+async def _fetch_github_commits(client: httpx.AsyncClient, limit: int = 6) -> list[dict[str, str]]:
+    global _UPDATE_CACHE
+    import time as _time
+    import xml.etree.ElementTree as ET
+
+    now_ts = _time.time()
+    if _UPDATE_CACHE and (now_ts - _UPDATE_CACHE[0]) < 60.0 and len(_UPDATE_CACHE[1]) >= min(limit, 1):
+        return _UPDATE_CACHE[1][:limit]
+
+    try:
+        r = await client.get(
+            f"https://api.github.com/repos/{GITHUB_REPO}/commits",
+            params={"sha": "main", "per_page": limit},
+        )
+        if r.status_code == 200:
+            rows = r.json() or []
+            commits = [
+                {
+                    "sha": str(c.get("sha") or "")[:7],
+                    "message": str(((c.get("commit") or {}).get("message") or "").splitlines()[0]),
+                    "date": str((((c.get("commit") or {}).get("author") or {}).get("date") or "")),
+                }
+                for c in rows
+            ]
+            if commits:
+                _UPDATE_CACHE = (now_ts, commits)
+                return commits[:limit]
+    except Exception:
+        pass
+
+    # Fallback to public Atom feed (not subject to GitHub REST API 60 req/h limit)
+    ar = await client.get(f"https://github.com/{GITHUB_REPO}/commits/main.atom")
+    ar.raise_for_status()
+    root = ET.fromstring(ar.text)
+    ns = {"a": "http://www.w3.org/2005/Atom"}
+    commits: list[dict[str, str]] = []
+    for entry in root.findall("a:entry", ns)[:limit]:
+        eid = (entry.findtext("a:id", "", ns) or "").strip()
+        sha = eid.rsplit("/", 1)[-1][:7] if "/" in eid else eid[:7]
+        title = (entry.findtext("a:title", "", ns) or "").strip().splitlines()[0]
+        upd = (entry.findtext("a:updated", "", ns) or "").strip()
+        if sha:
+            commits.append({"sha": sha, "message": title, "date": upd})
+    if commits:
+        _UPDATE_CACHE = (now_ts, commits)
+    return commits[:limit]
+
+
 @app.get("/api/system/update/check")
 async def system_update_check(_: dict = Depends(current_user)) -> dict[str, Any]:
     installed = _get_installed_commit()
     try:
-        async with httpx.AsyncClient(timeout=10.0, headers={"User-Agent": "EVLedgerServer"}) as client:
-            r = await client.get(f"https://api.github.com/repos/{GITHUB_REPO}/commits", params={"sha": "main", "per_page": 6})
-            r.raise_for_status()
-            rows = r.json() or []
-        commits = [
-            {
-                "sha": str(c.get("sha") or "")[:7],
-                "message": str(((c.get("commit") or {}).get("message") or "").splitlines()[0]),
-                "date": str((((c.get("commit") or {}).get("author") or {}).get("date") or "")),
-            }
-            for c in rows
-        ]
+        async with httpx.AsyncClient(timeout=10.0, follow_redirects=True, headers={"User-Agent": "EVLedgerServer"}) as client:
+            commits = await _fetch_github_commits(client, limit=6)
         latest = commits[0]["sha"] if commits else ""
         update_available = bool(latest and (not installed or not latest.startswith(installed[:7])))
         return {
@@ -1079,9 +1120,12 @@ async def system_update_apply(_: dict = Depends(require_admin)) -> dict[str, Any
     latest_sha = ""
     try:
         async with httpx.AsyncClient(timeout=25.0, follow_redirects=True, headers={"User-Agent": "EVLedgerServer"}) as client:
-            cr = await client.get(f"https://api.github.com/repos/{GITHUB_REPO}/commits/main")
-            if cr.status_code == 200:
-                latest_sha = str((cr.json() or {}).get("sha") or "")[:7]
+            try:
+                commits = await _fetch_github_commits(client, limit=1)
+                if commits:
+                    latest_sha = commits[0]["sha"][:7]
+            except Exception:
+                latest_sha = ""
             tar_resp = await client.get(f"https://github.com/{GITHUB_REPO}/archive/refs/heads/main.tar.gz")
             tar_resp.raise_for_status()
 

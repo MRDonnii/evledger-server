@@ -1684,8 +1684,8 @@ body {
 
 /* === Komplet mobil-responsivitet (<= 720px) === */
 @media (max-width: 720px) {
-  html, body { overflow-x: clip; width: 100%; max-width: 100vw; touch-action: pan-y; }
-  #app { width: 100%; max-width: 100vw; overflow-x: clip; }
+  html, body { overflow-x: hidden; width: 100%; max-width: 100%; margin: 0; padding: 0; touch-action: pan-y; }
+  #app, .tab-panel, #hero-mode-bar, #commute-timeline-strip { width: 100%; max-width: 100%; min-width: 0; overflow-x: hidden; }
   *, *::before, *::after { box-sizing: border-box; }
   select, input, textarea { max-width: 100%; min-width: 0; }
   .container, .card, .hero-cockpit, .hc-grid, .hc-grid > *, .grid-2 > *, .grid-4 > *, .pv-two > *, .tab-panel {
@@ -1899,7 +1899,11 @@ body {
   .hc-info-col { grid-area: info; align-self: center; }
   .hc-info-col .hc-title-row { justify-content: flex-start; flex-wrap: wrap; gap: 6px; }
   .hc-info-col .hc-name { font-size: 24px; }
-  .hc-car-stage { grid-area: car; padding-left: 102px; }
+  .hc-car-stage { grid-area: car; padding-left: 88px; max-width: 100%; overflow: hidden; }
+  .hc-mode-bar { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)) !important; gap: 6px; width: 100%; max-width: 100%; }
+  .hc-mode-btn { min-width: 0; padding: 9px 4px; overflow: hidden; }
+  .hc-mode-btn .m-lbl, .hc-mode-btn .m-sub { max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .cm-strip-days, .cm-days-grid { max-width: 100%; overflow-x: auto; -webkit-overflow-scrolling: touch; }
   .hc-car-wrap { width: 100%; max-width: 260px; margin-left: auto; margin-right: 0; }
   .hc-ring-wrap { display: contents; }
   .hc-ring-col { grid-area: ring; width: 92px; height: 92px; margin: 0; align-self: center; }

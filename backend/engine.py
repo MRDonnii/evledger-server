@@ -370,6 +370,15 @@ class ChargingEngine:
                     if vtel.charge_limit_soc is not None:
                         prev_tel["charge_limit_soc"] = round(float(vtel.charge_limit_soc), 1)
                     prev_tel["awake"] = bool(vtel.awake)
+                    is_plugged_now = bool(v.get("plugged") or v.get("charging") or vtel.plugged or vtel.charging)
+                    if not vtel.awake or is_plugged_now:
+                        if str(prev_tel.get("shift_state") or "").upper() in ("D", "R", "N") or float(prev_tel.get("speed_kmh") or 0) > 0:
+                            changed_tel = True
+                        prev_tel["shift_state"] = "P"
+                        prev_tel["speed_kmh"] = 0.0
+                    elif str(prev_tel.get("shift_state") or "").upper() in ("D", "R", "N"):
+                        prev_tel["driving_seen_at"] = time_mod.time()
+                        changed_tel = True
                     if changed_tel:
                         self.db.set_archive(tel_key, prev_tel)
                     if vtel.soc is not None:
@@ -452,7 +461,15 @@ class ChargingEngine:
                     proj_advice["baseline_tomorrow_soc"] = round(float(b_days[1]["soc_end"])) if len(b_days) > 1 else None
                     commute_advice = proj_advice
             default_img = resolve_default_car_image(v.get("model_key", ""), v.get("name", ""), v.get("body_style", "sedan"))
-            v_tel_now = self.db.get_archive(f"veh_tel_{v['id']}") or {}
+            v_tel_now = dict(self.db.get_archive(f"veh_tel_{v['id']}") or {})
+            # Safety timeout: clear stale driving state if parked/plugged or no live driving update for >10 min
+            shift_raw = str(v_tel_now.get("shift_state") or "").upper()
+            if shift_raw in ("D", "R", "N"):
+                last_drv = float(v_tel_now.get("driving_seen_at") or 0.0)
+                if v.get("plugged") or v.get("charging") or not v_tel_now.get("awake") or (last_drv > 0 and (time_mod.time() - last_drv) > 600):
+                    v_tel_now["shift_state"] = "P"
+                    v_tel_now["speed_kmh"] = 0.0
+                    self.db.set_archive(f"veh_tel_{v['id']}", v_tel_now)
             # Track live driving trips with GPS coordinates & route trail
             lat_now = v_tel_now.get("latitude")
             lon_now = v_tel_now.get("longitude")

@@ -34,6 +34,41 @@ class VehicleTelemetry:
     extra: dict[str, Any] = field(default_factory=dict)
 
 
+def _asleep_telemetry(cached: VehicleTelemetry | None) -> VehicleTelemetry:
+    """Return an asleep telemetry snapshot without stale driving state."""
+    if not cached:
+        return VehicleTelemetry(awake=False, online=True, extra={"awake": False, "shift_state": "P", "speed_kmh": 0.0})
+    extra = dict(cached.extra or {})
+    extra["awake"] = False
+    extra["shift_state"] = "P"
+    extra["speed_kmh"] = 0.0
+    if not cached.charging:
+        extra["charging_state"] = "disconnected"
+        extra["charger_power_kw"] = 0.0
+        extra["charge_rate_kmh"] = 0.0
+    return VehicleTelemetry(
+        soc=cached.soc,
+        range_km=cached.range_km,
+        plugged=cached.plugged,
+        charging=cached.charging,
+        charge_limit_soc=cached.charge_limit_soc,
+        odometer_km=cached.odometer_km,
+        awake=False,
+        online=True,
+        error="",
+        extra=extra,
+    )
+
+
+def _poll_cache_ttl(cached: VehicleTelemetry | None) -> float:
+    """Poll more frequently (30s) while driving so parking is detected promptly."""
+    if cached and cached.awake:
+        shift = str((cached.extra or {}).get("shift_state") or "").upper()
+        if shift in ("D", "R", "N"):
+            return 30.0
+    return 300.0
+
+
 class VehicleDriver:
     supports_commands: bool = False
 
@@ -374,8 +409,8 @@ class TeslaFleetDriver(VehicleDriver):
             return {"ok": False, "command": cmd, "error": str(err)}
 
     async def poll(self) -> VehicleTelemetry:
-        # Respect Tesla sleep / API quota: cache for 5 min unless explicitly cleared
-        if self._cached and (time.time() - self._last_poll) < 300:
+        # Respect Tesla sleep / API quota: 30s while driving, 5 min while parked/asleep
+        if self._cached and (time.time() - self._last_poll) < _poll_cache_ttl(self._cached):
             return self._cached
         vin = str(self.cfg.get("vin") or "")
         if not vin or not self.cfg.get("accessToken"):
@@ -385,20 +420,20 @@ class TeslaFleetDriver(VehicleDriver):
                 token = await self._refresh_if_needed(client)
                 r = await client.get(
                     f"{self.base_url}/api/1/vehicles/{vin}/vehicle_data",
-                    params={"endpoints": "charge_state;vehicle_state;climate_state;location_data"},
+                    params={"endpoints": "charge_state;vehicle_state;climate_state;drive_state;location_data"},
                     headers={"Authorization": f"Bearer {token}"},
                 )
                 if r.status_code == 401:
                     token = await self._refresh_if_needed(client, force=True)
                     r = await client.get(
                         f"{self.base_url}/api/1/vehicles/{vin}/vehicle_data",
-                        params={"endpoints": "charge_state;vehicle_state;climate_state;location_data"},
+                        params={"endpoints": "charge_state;vehicle_state;climate_state;drive_state;location_data"},
                         headers={"Authorization": f"Bearer {token}"},
                     )
                 if r.status_code == 408:
                     # Car is asleep — do not force wake on background poll
-                    res = self._cached or VehicleTelemetry(awake=False, online=True)
-                    res.awake = False
+                    res = _asleep_telemetry(self._cached)
+                    self._cached = res
                     self._last_poll = time.time()
                     return res
                 r.raise_for_status()
@@ -428,6 +463,7 @@ class TeslaFleetDriver(VehicleDriver):
                     "locked": bool(vs.get("locked")) if vs.get("locked") is not None else None,
                     "sentry_mode": bool(vs.get("sentry_mode")) if vs.get("sentry_mode") is not None else None,
                     "shift_state": str(ds.get("shift_state") or "P"),
+                    "speed_kmh": round(float(ds["speed"]) * 1.60934, 1) if ds.get("speed") is not None else 0.0,
                     "latitude": float(ds["latitude"]) if ds.get("latitude") is not None else (float(ds["native_latitude"]) if ds.get("native_latitude") is not None else None),
                     "longitude": float(ds["longitude"]) if ds.get("longitude") is not None else (float(ds["native_longitude"]) if ds.get("native_longitude") is not None else None),
                 }
@@ -502,7 +538,7 @@ class MercedesMeDriver(VehicleDriver):
         return access
 
     async def poll(self) -> VehicleTelemetry:
-        if self._cached and (time.time() - self._last_poll) < 300:
+        if self._cached and (time.time() - self._last_poll) < _poll_cache_ttl(self._cached):
             return self._cached
         vin = str(self.cfg.get("vin") or "")
         if not vin or not self.cfg.get("accessToken"):
@@ -710,7 +746,7 @@ class TeslaOwnerReadOnlyDriver(VehicleDriver):
             ]
 
     async def poll(self) -> VehicleTelemetry:
-        if self._cached and (time.time() - self._last_poll) < 300:
+        if self._cached and (time.time() - self._last_poll) < _poll_cache_ttl(self._cached):
             return self._cached
         if not (self.cfg.get("accessToken") or self.cfg.get("refreshToken")):
             return VehicleTelemetry(online=False, error="Token mangler")
@@ -748,10 +784,8 @@ class TeslaOwnerReadOnlyDriver(VehicleDriver):
                     self.on_token_refresh(self.cfg)
 
                 if str(match.get("state") or "").lower() != "online":
-                    res = self._cached or VehicleTelemetry(awake=False, online=True)
-                    res.awake = False
-                    res.online = True
-                    res.error = ""
+                    res = _asleep_telemetry(self._cached)
+                    self._cached = res
                     self._last_poll = time.time()
                     return res
 
@@ -761,10 +795,8 @@ class TeslaOwnerReadOnlyDriver(VehicleDriver):
                     headers=self._auth_headers(token),
                 )
                 if r.status_code == 408:
-                    res = self._cached or VehicleTelemetry(awake=False, online=True)
-                    res.awake = False
-                    res.online = True
-                    res.error = ""
+                    res = _asleep_telemetry(self._cached)
+                    self._cached = res
                     self._last_poll = time.time()
                     return res
                 if r.status_code == 401:
@@ -801,6 +833,7 @@ class TeslaOwnerReadOnlyDriver(VehicleDriver):
                     "locked": bool(vs.get("locked")) if vs.get("locked") is not None else None,
                     "sentry_mode": bool(vs.get("sentry_mode")) if vs.get("sentry_mode") is not None else None,
                     "shift_state": str(ds.get("shift_state") or "P"),
+                    "speed_kmh": round(float(ds["speed"]) * 1.60934, 1) if ds.get("speed") is not None else 0.0,
                     "latitude": float(ds["latitude"]) if ds.get("latitude") is not None else (float(ds["native_latitude"]) if ds.get("native_latitude") is not None else None),
                     "longitude": float(ds["longitude"]) if ds.get("longitude") is not None else (float(ds["native_longitude"]) if ds.get("native_longitude") is not None else None),
                 }

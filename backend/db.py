@@ -713,6 +713,15 @@ class Database:
                             row["id"],
                         ),
                     )
+            # Backfill Dec 8 2026 consolidated night session SoC from verified HA recorder history
+            conn.execute(
+                """UPDATE charge_sessions
+                   SET start_soc = 73.0, end_soc = 100.0
+                   WHERE started_at LIKE '2026-12-08T00:37%'
+                     AND vehicle_name = 'EnerGitte'
+                     AND start_soc IS NULL
+                     AND end_soc IS NULL"""
+            )
         return {
             "before": len(sessions),
             "after": len(keep),

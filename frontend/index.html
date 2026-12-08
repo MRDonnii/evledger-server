@@ -3,16 +3,23 @@
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
-  <title>EV Ledger Server</title>
-  <link rel="icon" type="image/png" href="static/icon.png" />
+  <title>EV Ledger</title>
+  <meta name="theme-color" content="#0b1220" />
+  <meta name="apple-mobile-web-app-capable" content="yes" />
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
+  <meta name="apple-mobile-web-app-title" content="EV Ledger" />
+  <link rel="manifest" href="static/manifest.json?v=20261208-0655" />
+  <link rel="icon" type="image/png" sizes="32x32" href="static/favicon-32.png?v=20261208-0655" />
+  <link rel="icon" type="image/png" sizes="512x512" href="static/icon.png?v=20261208-0655" />
+  <link rel="apple-touch-icon" sizes="180x180" href="static/apple-touch-icon.png?v=20261208-0655" />
   <link rel="stylesheet" href="static/vendor/leaflet.css" />
-  <link rel="stylesheet" href="static/styles.css?v=20261208-0650" />
+  <link rel="stylesheet" href="static/styles.css?v=20261208-0655" />
   <script src="static/vendor/leaflet.js"></script>
 </head>
 <body>
   <div id="auth-screen" class="auth-wrap hidden">
     <div class="auth-card">
-      <div class="brand-badge">⚡ EV Ledger Server</div>
+      <div class="brand-badge"><img src="static/icon-192.png?v=20261208-0655" alt="" class="brand-ico" /> EV Ledger</div>
       <h1 id="auth-title">Log ind</h1>
       <p id="auth-subtitle" class="muted">Selvstændig elbil-, solcelle- og energistyring</p>
       <form id="auth-form">
@@ -28,7 +35,7 @@
   <div id="app" class="hidden">
     <header class="topbar">
       <div class="topbar-left">
-        <span class="logo">⚡ EV Ledger</span>
+        <span class="logo"><img src="static/icon-192.png?v=20261208-0655" alt="" class="brand-ico" /> EV Ledger</span>
         <span class="pill" id="pill-price">– kr/kWh</span>
         <span class="pill green" id="pill-co2">– g CO₂</span>
         <span class="pill standalone" id="pill-ha-mode">🟢 Selvstændig drift</span>
@@ -715,6 +722,6 @@
   </div>
   <div id="mob-sub-backdrop" class="mob-sub-backdrop hidden"></div>
   <div id="mob-sub-sheet" class="mob-sub-sheet hidden" role="menu" aria-label="Undermenu"></div>
-  <script src="static/app.js?v=20261208-0650"></script>
+  <script src="static/app.js?v=20261208-0655"></script>
 </body>
 </html>

@@ -1249,6 +1249,21 @@ async def ws_endpoint(ws: WebSocket) -> None:
 if FRONTEND_DIR.exists():
     app.mount("/static", StaticFiles(directory=str(FRONTEND_DIR)), name="static")
 
+    @app.get("/favicon.ico", include_in_schema=False)
+    def serve_favicon():
+        p = FRONTEND_DIR / "favicon.ico"
+        return FileResponse(p if p.exists() else FRONTEND_DIR / "icon.png")
+
+    @app.get("/apple-touch-icon.png", include_in_schema=False)
+    @app.get("/apple-touch-icon-precomposed.png", include_in_schema=False)
+    def serve_apple_icon():
+        p = FRONTEND_DIR / "apple-touch-icon.png"
+        return FileResponse(p if p.exists() else FRONTEND_DIR / "icon.png")
+
+    @app.get("/manifest.json", include_in_schema=False)
+    def serve_manifest():
+        return FileResponse(FRONTEND_DIR / "manifest.json", media_type="application/manifest+json")
+
     @app.get("/{full_path:path}")
     def serve_spa(full_path: str):
         if full_path.startswith("api/"):

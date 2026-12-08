@@ -39,7 +39,9 @@ input[type="range"] { padding: 0; accent-color: var(--accent); width: 100%; }
 
 .topbar { position: sticky; top: 0; z-index: 20; display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: .75rem; padding: .75rem 1.25rem; background: rgba(11,16,23,.92); backdrop-filter: blur(10px); border-bottom: 1px solid var(--border); }
 .topbar-left, .topbar-right { display: flex; align-items: center; gap: .6rem; }
-.logo { font-weight: 800; font-size: 1.1rem; color: var(--accent); letter-spacing: -.02em; }
+.logo { font-weight: 800; font-size: 1.1rem; color: var(--accent); letter-spacing: -.02em; display: inline-flex; align-items: center; gap: 8px; }
+.brand-badge { display: inline-flex; align-items: center; gap: 8px; }
+.brand-ico { width: 24px; height: 24px; border-radius: 7px; object-fit: cover; flex: 0 0 24px; box-shadow: 0 2px 8px rgba(0,0,0,.35); }
 .pill { padding: .25rem .6rem; border-radius: 999px; background: var(--card2); border: 1px solid var(--border); font-size: .8rem; font-weight: 600; }
 .pill.green { color: var(--accent); border-color: rgba(52,211,153,.35); }
 .pill.warn { color: var(--warn); border-color: rgba(251,191,36,.4); }

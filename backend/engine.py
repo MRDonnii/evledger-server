@@ -83,6 +83,7 @@ class ChargingEngine:
         self._startup_grace_until: float = 0.0
         self._watchdog_until: float = 0.0
         self._watchdog_last_retry: dict[str, float] = {}
+        self._watchdog_last_veh_start: dict[str, float] = {}
         self._watchdog_pending: dict[str, dict[str, Any]] = {}
         self._watchdog_verified: set[str] = set()
         self._active_trips: dict[str, dict[str, Any]] = {}
@@ -823,6 +824,17 @@ class ChargingEngine:
                                 if ok_start:
                                     ctrl.last_command = Action.START
                                     ctrl.last_command_at = now
+                                    # If charger stays paused/connected_finished after start(), the car itself may be
+                                    # asleep or stopped — send vehicle charge_start as fallback (throttled to 60s).
+                                    if vehicle and (now_ts - self._watchdog_last_veh_start.get(vehicle["id"], 0.0)) >= 60.0:
+                                        vdrv_cmd = self.vehicle_drivers.get(vehicle["id"])
+                                        if vdrv_cmd and getattr(vdrv_cmd, "supports_commands", False):
+                                            self._watchdog_last_veh_start[vehicle["id"]] = now_ts
+                                            _LOGGER.warning(
+                                                "Watchdog: sender også charge_start til bilen %s for at vække/starte ladning",
+                                                vehicle.get("name"),
+                                            )
+                                            await self.send_vehicle_command(vehicle["id"], "charge_start", {})
                                 else:
                                     ctrl.last_command = None
                                     ctrl.last_command_at = None

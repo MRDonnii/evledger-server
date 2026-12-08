@@ -42,6 +42,8 @@ def _asleep_telemetry(cached: VehicleTelemetry | None) -> VehicleTelemetry:
     extra["awake"] = False
     extra["shift_state"] = "P"
     extra["speed_kmh"] = 0.0
+    extra["climate_on"] = False
+    extra["defrost_on"] = False
     if not cached.charging:
         extra["charging_state"] = "disconnected"
         extra["charger_power_kw"] = 0.0

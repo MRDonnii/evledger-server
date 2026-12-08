@@ -376,6 +376,11 @@ class ChargingEngine:
                             changed_tel = True
                         prev_tel["shift_state"] = "P"
                         prev_tel["speed_kmh"] = 0.0
+                        if not vtel.awake:
+                            if prev_tel.get("climate_on") or prev_tel.get("defrost_on"):
+                                changed_tel = True
+                            prev_tel["climate_on"] = False
+                            prev_tel["defrost_on"] = False
                     elif str(prev_tel.get("shift_state") or "").upper() in ("D", "R", "N"):
                         prev_tel["driving_seen_at"] = time_mod.time()
                         changed_tel = True

@@ -599,8 +599,8 @@ function renderHeroCockpit() {
           <img src="${carImg}" onerror="this.onerror=null;this.src='${fallbackImg}'" alt="${v.name}" class="hc-car-img ${charging ? "is-charging" : ""}" />
           ${(charging || plugged) && rawCarImg.includes("_charging.webp") ? `
             <svg class="hc-car-cable-overlay ${charging ? "" : "wait"}" viewBox="0 0 1376 768" aria-hidden="true">
-              <path class="hc-cable-base" d="${carCablePath}"/>
-              <path class="hc-cable-flow" d="${carCablePath}" style="${charging ? `animation-duration:${flowDur}` : ""}"/>
+              <path class="hc-cable-base" pathLength="1" d="${carCablePath}"/>
+              <path class="hc-cable-flow" pathLength="1" d="${carCablePath}"/>
               <circle class="hc-cable-port" cx="812.6" cy="391.6" r="10"/>
             </svg>
           ` : ""}

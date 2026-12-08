@@ -693,6 +693,14 @@ class Database:
                 else:
                     keep.append(s)
 
+            if delete_ids:
+                self.set_archive(
+                    "sessions_pre_consolidate_backup",
+                    {
+                        "backed_up_at": datetime.now(UTC).isoformat(),
+                        "deleted_rows": [s for s in sessions if s["id"] in set(delete_ids)],
+                    },
+                )
             for did in delete_ids:
                 conn.execute("DELETE FROM charge_sessions WHERE id = ?", (did,))
             for row in keep:

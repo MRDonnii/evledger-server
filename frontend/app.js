@@ -2936,6 +2936,8 @@ async function loadSettings() {
   document.getElementById("s-ha-url").value = s.ha_url || "";
   document.getElementById("s-ha-token").value = "";
   document.getElementById("s-phase-switch").checked = (s.phase_switch_enabled || "1") === "1";
+  const fuseBox = document.getElementById("s-fuse-protection");
+  if (fuseBox) fuseBox.checked = (s.fuse_protection_enabled || "0") === "1";
   document.getElementById("s-phase-delay").value = s.phase_switch_delay_s || "180";
   document.getElementById("s-batt-lock").checked = (s.battery_grid_lock || "1") === "1";
   document.getElementById("s-cloud-buf").value = s.solar_cloud_buffer_s || "180";
@@ -3222,6 +3224,7 @@ function setupForms() {
         ha_url: document.getElementById("s-ha-url").value,
         ha_token: document.getElementById("s-ha-token").value,
         phase_switch_enabled: document.getElementById("s-phase-switch").checked ? "1" : "0",
+        fuse_protection_enabled: document.getElementById("s-fuse-protection")?.checked ? "1" : "0",
         phase_switch_delay_s: document.getElementById("s-phase-delay").value || "180",
         battery_grid_lock: document.getElementById("s-batt-lock").checked ? "1" : "0",
         solar_cloud_buffer_s: document.getElementById("s-cloud-buf").value || "180",

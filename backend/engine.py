@@ -15,6 +15,7 @@ from .commute import compute_commute_advice, fetch_weather_forecast
 from .core import plan as plan_core
 from .core import solar as solar_core
 from .core.control import Action, ChargerState, Controller
+from .core.governor import STOP_COMMANDS, TOGGLE_COMMANDS, CommandGovernor
 from .core.eventlog import event
 from .db import Database, utcnow_iso
 from .drivers.chargers import (
@@ -53,6 +54,7 @@ _LOGGER = logging.getLogger(__name__)
 FRESH_DATA_HOLD_S = 60.0          # after offline/unknown: act only on data that has been good this long
 TOGGLE_WINDOW_S = 1800.0          # anti-toggle guard window ...
 TOGGLE_MAX_COMMANDS = 6           # ... at most this many start/stop commands per charger in it
+PLAN_CURRENT_RESEND_S = 600.0     # never resend the same current within 10 min
 RAMP_HOLD_S = 120.0               # no current changes while the car ramps up after a start
 REGULATE_MIN_INTERVAL_S = 60.0    # at most one current change a minute
 FAULT_AFTER_S = 900.0             # plan wants charging, car takes nothing this long -> fault + notification
@@ -106,11 +108,17 @@ class ChargingEngine:
         self._cmd_times: dict[str, list[float]] = {}
         self._last_start_cmd: dict[str, float] = {}
         self._last_regulate: dict[str, float] = {}
-        self._last_set_a: dict[str, float] = {}
+        self._last_set_a: dict[str, tuple[float, float]] = {}
         self._not_charging_since: dict[str, float] = {}
         self._offline_since: dict[str, float] = {}
         self._fault_notified: dict[str, set[str]] = {}
         self.charger_faults: dict[str, dict[str, Any]] = {}
+        # Every charger and car command goes through this gate (see backend/core/governor.py and CLAUDE.md).
+        self.governor = CommandGovernor()
+        self._governor_notified: set[str] = set()
+        self._cheap_active: dict[str, bool] = {}
+        self._manual_hold: dict[str, dict[str, Any]] = {}
+        self._limit_sync_tasks: dict[str, asyncio.Task] = {}
         self.reload_drivers()
 
     def reload_drivers(self) -> None:
@@ -221,7 +229,7 @@ class ChargingEngine:
             prev_tel = dict(self.db.get_archive(f"veh_tel_{vehicle_id}") or {})
             prev_tel.update(tel.extra or {})
             prev_tel["awake"] = bool(tel.awake)
-            self.db.set_archive(f"veh_tel_{vehicle_id}", prev_tel)
+            self._safe_archive(f"veh_tel_{vehicle_id}", prev_tel)
             self.db.save_vehicle(upd, vehicle_id)
         return {
             "ok": tel.online,
@@ -243,6 +251,13 @@ class ChargingEngine:
             return {"ok": False, "error": "Ukendt bil"}
         if not getattr(drv, "supports_commands", False):
             return {"ok": False, "error": "Bilen er ikke opsat med Tesla Fleet styring"}
+        gov_value = self._gov_value(command, params)
+        decision = self.governor.check(f"vehicle:{vehicle_id}", command, gov_value)
+        if not decision.allowed:
+            await self._governor_refused(f"vehicle:{vehicle_id}", self._vehicle_name(vehicle_id), command, decision,
+                                         source=source, reason=reason)
+            return {"ok": False, "error": f"Holdt tilbage for at beskytte bilen: {decision.reason}", "refused": True}
+        self.governor.record(f"vehicle:{vehicle_id}", command, gov_value)
         try:
             res = await drv.send_command(command, params or {})
         except Exception as exc:
@@ -277,7 +292,7 @@ class ChargingEngine:
                 prev_tel["defrost_on"] = False
             elif cmd == "set_charge_limit" and p.get("percent") is not None:
                 prev_tel["charge_limit_soc"] = max(50, min(100, int(p["percent"])))
-            self.db.set_archive(tel_key, prev_tel)
+            self._safe_archive(tel_key, prev_tel)
         return res
 
     # ---------------------------------------------------------------- event log helpers
@@ -338,7 +353,14 @@ class ChargingEngine:
             )
 
     async def _charger_cmd(self, ch: dict[str, Any], name: str, func: Any, *args: Any, reason: str = "", **ctx: Any) -> bool:
-        """Send one command to a charger and record it (with the engine's reason) in the event log."""
+        """Send one command to a charger through the command governor and record it in the event log."""
+        target = f"charger:{ch['id']}"
+        value = args[0] if args else None
+        decision = self.governor.check(target, name, value)
+        if not decision.allowed:
+            await self._governor_refused(target, ch.get("name") or "Laderen", name, decision, reason=reason, args=list(args))
+            return False
+        self.governor.record(target, name, value)
         try:
             ok = bool(await func(*args))
             err = ""
@@ -351,7 +373,113 @@ class ChargingEngine:
         )
         return ok
 
+    @staticmethod
+    def _gov_value(command: str, params: dict[str, Any] | None) -> Any:
+        p = params or {}
+        for key in ("percent", "amps", "charging_amps", "temp", "driver_temp", "value"):
+            if key in p:
+                return p[key]
+        return tuple(sorted((k, str(v)) for k, v in p.items())) or None
+
+    def _vehicle_name(self, vehicle_id: str) -> str:
+        try:
+            row = self.db.get_row("vehicles", vehicle_id)
+        except Exception:
+            row = None
+        return (row or {}).get("name") or "Bilen"
+
+    async def _governor_refused(self, target: str, name: str, command: str, decision: Any, **ctx: Any) -> None:
+        """Log every refused command; tell the user once when a start/stop was held back by the limits."""
+        event("governor", f"{name}: {command} holdt tilbage – {decision.reason}", level=logging.WARNING,
+              target=target, command=command, rule=decision.rule, refused=True, **ctx)
+        if command not in TOGGLE_COMMANDS or decision.rule in ("offline", "stale"):
+            return
+        if target in self._governor_notified:
+            return
+        self._governor_notified.add(target)
+        what = "stoppe" if command in STOP_COMMANDS else "starte"
+        title = f"{name}: EV Ledger holder igen"
+        message = (f"EV Ledger ville {what} opladningen, men har allerede sendt mange kommandoer på kort tid. "
+                   "Den venter lidt, så bilen ikke går i ladefejl. Se efter bilen, hvis den ikke lader som planlagt.")
+        self.charger_faults[target.split(":", 1)[1]] = {
+            "kind": "governor", "title": title, "message": message,
+            "since": datetime.now(UTC).isoformat(),
+        }
+        await self._send_notification(title, message)
+
     # ---------------------------------------------------------------- charging safety helpers
+    @staticmethod
+    def _plan_block_amps(blocks: list[dict[str, Any]], now: datetime, min_a: float, max_a: float) -> tuple[float, str]:
+        """Current the plan wants right now: full, or the running block's planned (reduced) amps."""
+        for blk in blocks:
+            try:
+                b_start = datetime.fromisoformat(blk["start"]).astimezone(UTC)
+                b_end = datetime.fromisoformat(blk["end"]).astimezone(UTC)
+            except Exception:
+                continue
+            if b_start <= now < b_end:
+                # Only a current the planner explicitly chose for this block ("reduced_amps"). The "amps"/"throttled" display
+                # fields come from wake-time losses in short blocks, not from a decision to charge slower.
+                amps = blk.get("reduced_amps")
+                if amps is not None and float(amps) < max_a:
+                    amps = max(min_a, min(max_a, float(amps)))
+                    span = f"{b_start.astimezone(LOCAL_TZ):%H:%M}–{b_end.astimezone(LOCAL_TZ):%H:%M}"
+                    return amps, f"plan: nedsat til {amps:.0f} A i perioden {span} for at spare penge"
+                break
+        return max_a, "plan: fuld strøm"
+
+    async def _apply_plan_current(self, ch: dict[str, Any], drv: Any, tel: Any, target_a: float, reason: str,
+                                  now_ts: float, dry_run: bool) -> str | None:
+        """Set the charger current to the plan's value once, only if the charger's setting differs."""
+        cid = ch["id"]
+        if not tel.online or tel.state == ChargerState.UNKNOWN:
+            return None
+        last = self._last_set_a.get(cid)  # (amps, ts) of our last accepted setting
+        setpoint = tel.setpoint_a if tel.setpoint_a is not None else (last[0] if last else None)
+        if setpoint is None and tel.state != ChargerState.CHARGING:
+            return None  # charger cannot tell its setting: it is set at the next start
+        if setpoint is not None and abs(float(setpoint) - target_a) < 0.5:
+            return None
+        if tel.state == ChargerState.CHARGING and now_ts - self._last_start_cmd.get(cid, 0.0) < RAMP_HOLD_S:
+            return None  # let the car ramp up after a start
+        if now_ts - self._last_regulate.get(cid, 0.0) < REGULATE_MIN_INTERVAL_S:
+            return None
+        if last and abs(last[0] - target_a) < 0.5 and now_ts - last[1] < PLAN_CURRENT_RESEND_S:
+            return None  # just sent this value; the cloud may still show the old setting
+        if dry_run:
+            return f"🧪 Dry-Run: Ville sætte ladestrømmen til {target_a:.0f} A ({reason})"
+        self._last_regulate[cid] = now_ts
+        if await self._charger_cmd(ch, "set_current", drv.set_current, target_a, reason=reason,
+                                   setpoint_a=setpoint, measured_a=round(float(tel.current_a or 0), 1)):
+            self._last_set_a[cid] = (float(target_a), now_ts)
+        return None
+
+    async def _sync_charge_limit(self, vehicle_id: str, want: float, car_lim: Any) -> None:
+        try:
+            res = await asyncio.wait_for(self.send_vehicle_command(
+                vehicle_id, "set_charge_limit", {"percent": want}, source="auto",
+                reason=f"bilens grænse {car_lim} % er under planens mål {want} %"), timeout=60)
+        except Exception as exc:
+            event("command", f"Bil {vehicle_id}: set_charge_limit gav op ({exc.__class__.__name__})", level=logging.WARNING,
+                  target="vehicle", vehicle_id=vehicle_id, command="set_charge_limit", ok=False)
+            return
+        live = (self.live_state.get("vehicles") or {}).get(vehicle_id) if isinstance(self.live_state, dict) else None
+        if res.get("ok") and isinstance(live, dict):
+            live.setdefault("telemetry", {})["charge_limit_soc"] = want
+
+    def _clear_manual_hold(self, cid: str) -> None:
+        if self._manual_hold.pop(cid, None) is not None:
+            self._safe_archive(f"manual_hold:{cid}", None)
+
+    def _safe_archive(self, key: str, value: Any) -> None:
+        """A state write that failed (e.g. database locked) is logged; it must not skip the charger commands."""
+        try:
+            self.db.set_archive(key, value)
+        except Exception as exc:
+            _LOGGER.warning("Could not save %s: %s", key, exc)
+            event("error", f"Kunne ikke gemme {key.split(':')[0]} ({exc.__class__.__name__})", level=logging.WARNING,
+                  key=key, error=str(exc)[:300])
+
     def _command_budget_ok(self, cid: str, now_ts: float) -> bool:
         recent = [t for t in self._cmd_times.get(cid, []) if now_ts - t < TOGGLE_WINDOW_S]
         self._cmd_times[cid] = recent
@@ -364,7 +492,11 @@ class ChargingEngine:
                                   now_ts: float, data_fresh: bool) -> None:
         cid = ch["id"]
         if tel.state == ChargerState.DISCONNECTED:
-            # A new plug-in starts clean: faults can be reported again.
+            # A new plug-in starts clean: faults can be reported again, and the start/stop budget is reset (the user
+            # replugs to clear a fault; the next plug-in must be allowed to start at once).
+            self._cmd_times.pop(cid, None)
+            self.governor.reset(f"charger:{cid}")
+            self._governor_notified.discard(f"charger:{cid}")
             self._not_charging_since.pop(cid, None)
             self._fault_notified.pop(cid, None)
             if self.charger_faults.pop(cid, None):
@@ -474,7 +606,17 @@ class ChargingEngine:
                 )
         except Exception as exc:
             _LOGGER.warning("Kunne ikke samle ladesessioner ved opstart: %s", exc)
-        await self.tick()
+        try:  # a charge the user started survives a restart (it is not stopped when the start-up grace ends)
+            for ch_row in self.db.list_rows("chargers"):
+                val = self.db.get_archive(f"manual_hold:{ch_row['id']}")
+                if isinstance(val, dict):
+                    self._manual_hold[ch_row["id"]] = val
+        except Exception as exc:
+            _LOGGER.warning("Could not restore manual holds: %s", exc)
+        try:
+            await self.tick()
+        except Exception:
+            _LOGGER.exception("First engine tick failed; the loop keeps trying")
         self._task = asyncio.create_task(self._loop(), name="evledger_engine")
 
     async def stop(self) -> None:
@@ -542,6 +684,15 @@ class ChargingEngine:
         return self._ha_status
 
     async def tick(self) -> dict[str, Any]:
+        """One control round. Rounds never overlap: the API also calls tick() after a settings change, and two rounds
+        at once would both see "not charging" and both send a start."""
+        lock = getattr(self, "_tick_lock", None)
+        if lock is None:
+            lock = self._tick_lock = asyncio.Lock()
+        async with lock:
+            return await self._tick()
+
+    async def _tick(self) -> dict[str, Any]:
         now = datetime.now(UTC)
         now_local = now.astimezone(LOCAL_TZ)
         # Daily consistent SQLite online backup (runs at most once per calendar day)
@@ -586,7 +737,7 @@ class ChargingEngine:
                         prev_tel["driving_seen_at"] = time_mod.time()
                         changed_tel = True
                     if changed_tel:
-                        self.db.set_archive(tel_key, prev_tel)
+                        self._safe_archive(tel_key, prev_tel)
                     if vtel.soc is not None:
                         v["soc"] = round(vtel.soc, 1)
                         upd: dict[str, Any] = {"soc": v["soc"], "last_api_sync": utcnow_iso()}
@@ -677,7 +828,7 @@ class ChargingEngine:
                 if v.get("plugged") or v.get("charging") or not v_tel_now.get("awake") or (last_drv > 0 and (time_mod.time() - last_drv) > 600):
                     v_tel_now["shift_state"] = "P"
                     v_tel_now["speed_kmh"] = 0.0
-                    self.db.set_archive(f"veh_tel_{v['id']}", v_tel_now)
+                    self._safe_archive(f"veh_tel_{v['id']}", v_tel_now)
             # Track live driving trips with GPS coordinates & route trail
             lat_now = v_tel_now.get("latitude")
             lon_now = v_tel_now.get("longitude")
@@ -778,6 +929,7 @@ class ChargingEngine:
         if self.ocpp is not None:
             self.ocpp.upstream_url = str(settings.get("ocpp_upstream_url") or "").strip()
         phase_switch_enabled = settings.get("phase_switch_enabled", "1") == "1"
+        fuse_protection = str(settings.get("fuse_protection_enabled") or "0").lower() in ("1", "true", "yes", "on")
         phase_switch_delay_s = int(settings.get("phase_switch_delay_s") or 180)
         cloud_buffer_s = int((active_site or {}).get("cloud_buffer_s") or settings.get("solar_cloud_buffer_s") or 180)
 
@@ -812,9 +964,12 @@ class ChargingEngine:
             max_ch_a = float(ch.get("max_current") or 16.0)
             min_ch_a = max(6.0, float(ch.get("min_current") or 6.0))
             phases = int(tel.phases or ch.get("phases") or 3)
-            fuse_limit_a = min(max_ch_a, circuit_budgets.get(cid, max_ch_a))
-            fuse_throttled = cid in circuit_budgets and circuit_budgets[cid] < max_ch_a
-            if site_tel.phase_a is not None:
+            # Load balancing (main fuse headroom from the house meter, circuit budgets) only when the user has
+            # explicitly turned it on (setting fuse_protection_enabled, default off): otherwise the current
+            # follows the plan and nothing else.
+            fuse_limit_a = min(max_ch_a, circuit_budgets.get(cid, max_ch_a)) if fuse_protection else max_ch_a
+            fuse_throttled = fuse_protection and cid in circuit_budgets and circuit_budgets[cid] < max_ch_a
+            if fuse_protection and site_tel.phase_a is not None:
                 charger_per_phase_a = tel.power_w / (230.0 * max(phases, 1)) if tel.state == ChargerState.CHARGING else 0.0
                 house_max_phase_a = max(0.0, max(site_tel.phase_a) - charger_per_phase_a)
                 headroom_a = max(0.0, main_fuse_a - house_max_phase_a - 1.0)  # 1 A safety margin
@@ -853,6 +1008,7 @@ class ChargingEngine:
             # Desired charging decision
             desired = False
             desired_amps = min(max_ch_a, fuse_limit_a)
+            current_reason = "plan: fuld strøm"
             status_text = "idle"
             if vehicle:
                 v_live = live_vehicles[vehicle["id"]]
@@ -877,13 +1033,31 @@ class ChargingEngine:
                 bonus_soc = float(vehicle.get("bonus_soc") or eff_target)
                 bonus_cap = max(eff_target, min(100.0, bonus_soc))
                 cheap_limit = vehicle.get("cheap_price_limit")
+                # Hysteresis: once a cheap run has started it keeps going until the price is clearly above the limit,
+                # so a price that wobbles around the limit every quarter does not start/stop the car every 15 min.
+                cheap_was_on = self._cheap_active.get(vehicle["id"], False)
+                cheap_margin = 0.0 if not cheap_was_on else max(0.10, 0.10 * abs(float(cheap_limit or 0)))
                 cheap_override = (
                     cheap_limit is not None
                     and price_now is not None
-                    and price_now <= float(cheap_limit)
+                    and price_now <= float(cheap_limit) + cheap_margin
                     and soc < bonus_cap - 0.5
                     and mode in ("smart", "cheapest", "solar", "solar_cheapest")
                 )
+                self._cheap_active[vehicle["id"]] = bool(cheap_override)
+                # The car stops by itself at its own charge limit. SoC here is usable_battery_level, which can be
+                # 1-3 % below the level the car's limit applies to, so a car that stopped near its limit is full –
+                # not a stop to fight (old integration: car_full).
+                car_lim_now = ((v_live.get("telemetry") or {}).get("charge_limit_soc"))
+                car_full = (
+                    car_lim_now is not None
+                    and tel.state in (ChargerState.PAUSED, ChargerState.READY)
+                    and (soc >= float(car_lim_now) - 3.0 or soc >= 99.5)
+                )
+                manual_hold = self._manual_hold.get(cid)
+                if manual_hold and (tel.state == ChargerState.DISCONNECTED or manual_hold.get("mode") != mode):
+                    self._clear_manual_hold(cid)
+                    manual_hold = None
 
                 if not ch.get("enabled", True) or mode in ("off", "pause", "manual"):
                     desired = False
@@ -891,6 +1065,16 @@ class ChargingEngine:
                 elif soc >= eff_target - 0.5 and not cheap_override and not (mode in ("solar", "solar_cheapest") and solar_on and soc < bonus_cap - 0.5):
                     desired = False
                     status_text = "target_reached"
+                elif car_full:
+                    desired = False
+                    status_text = "target_reached"
+                    if self._changed(f"carfull:{cid}", True):
+                        event("decision", f"{vehicle.get('name')}: bilen har stoppet ved sin egen ladegrænse ({car_lim_now:.0f} %)",
+                              charger_id=cid, vehicle_id=vehicle["id"], soc=soc, car_limit=car_lim_now)
+                elif manual_hold:
+                    desired = True
+                    any_grid_charging = True
+                    status_text = "user_started"
                 elif fuse_limit_a < min_ch_a:
                     desired = False
                     status_text = "fuse_overload_protection"
@@ -935,24 +1119,17 @@ class ChargingEngine:
                     status_text = "scheduled_charging" if desired else "waiting_cheap"
 
                 if status_text == "scheduled_charging" and desired:
-                    # Price-adaptive power scaling: run full amps in cheapest full blocks (best efficiency),
-                    # and automatically throttle down in the most expensive partial/marginal block so we
-                    # never draw more expensive energy than strictly needed.
-                    for blk in (v_live.get("blocks") or []):
-                        try:
-                            b_start = datetime.fromisoformat(blk["start"]).astimezone(UTC)
-                            b_end = datetime.fromisoformat(blk["end"]).astimezone(UTC)
-                            if b_start <= now < b_end:
-                                dur_h = max(0.05, (b_end - b_start).total_seconds() / 3600.0)
-                                needed_w = (float(blk.get("kwh") or 0.0) / dur_h) * 1000.0
-                                max_w = max_ch_a * phases * 230.0
-                                if 0 < needed_w < max_w * 0.92:
-                                    opt_a = needed_w / (phases * 230.0)
-                                    desired_amps = max(min_ch_a, min(fuse_limit_a, max_ch_a, opt_a))
-                                break
-                        except Exception:
-                            pass
+                    # The plan decides the current, and only the plan: full current, unless the block that is running
+                    # now was planned as a reduced block (to use the cheapest hours); then that block's amps.
+                    plan_amps, current_reason = self._plan_block_amps(v_live.get("blocks") or [], now, min_ch_a, max_ch_a)
+                    desired_amps = min(plan_amps, fuse_limit_a)
+                elif mode in ("solar", "solar_cheapest") and status_text == "solar_charging":
+                    current_reason = "solcelle-tilstand: strøm efter overskud"
+                if fuse_limit_a < max_ch_a and desired_amps >= fuse_limit_a - 0.05 and status_text != "solar_charging":
+                    current_reason = f"hovedsikring: kun {fuse_limit_a:.0f} A ledig"
 
+                if not car_full:
+                    self._evl_last.pop(f"carfull:{cid}", None)
                 v_live["charge_status"] = status_text
 
             # Auto-sync vehicle charge_limit_soc (e.g. 80% -> 100%) when EV Ledger plans/starts charging
@@ -970,15 +1147,17 @@ class ChargingEngine:
                     except Exception:
                         pass
                     fresh_car = tel_age_s is not None and tel_age_s <= 900  # never act on a limit read long ago
-                    if fresh_car and (car_lim is None or abs(float(car_lim) - eff_tgt) >= 1.0) and (last_lim != eff_tgt or now_ts - last_ts > 3600):
-                        res_lim = await self.send_vehicle_command(
-                            vehicle["id"], "set_charge_limit", {"percent": eff_tgt}, source="auto",
-                            reason=f"bilens grænse {car_lim} % ≠ planens mål {eff_tgt} %",
-                        )
-                        if res_lim.get("ok"):
-                            self._last_limit_sync[vehicle["id"]] = (eff_tgt, now_ts)
-                            if vehicle["id"] in live_vehicles:
-                                live_vehicles[vehicle["id"]].setdefault("telemetry", {})["charge_limit_soc"] = eff_tgt
+                    # Only ever RAISE the car's own limit to the plan's target (the plan stops the charge itself); a lower
+                    # limit written to the car made it stop on its own, which then looked like a fault. One attempt per
+                    # hour per value, recorded also when it fails, and sent in the background so a sleeping car that
+                    # needs waking never holds up the control of the chargers.
+                    want_lim = max(eff_tgt, round(bonus_cap)) if cheap_override else eff_tgt
+                    task = self._limit_sync_tasks.get(vehicle["id"])
+                    if (fresh_car and car_lim is not None and float(car_lim) < want_lim - 0.5
+                            and (last_lim != want_lim or now_ts - last_ts > 3600) and (task is None or task.done())):
+                        self._last_limit_sync[vehicle["id"]] = (want_lim, now_ts)
+                        self._limit_sync_tasks[vehicle["id"]] = asyncio.create_task(
+                            self._sync_charge_limit(vehicle["id"], want_lim, car_lim), name=f"evl_limit_{vehicle['id']}")
 
             # Persist watchdog state when charging is desired, clear when stopped intentionally
             wd_key = f"watchdog_charge:{cid}"
@@ -993,11 +1172,11 @@ class ChargingEngine:
                         "ts": now.isoformat(),
                     }
                     self._watchdog_pending[cid] = wd_rec
-                    self.db.set_archive(wd_key, wd_rec)
+                    self._safe_archive(wd_key, wd_rec)
             elif not desired and cid in self._watchdog_pending:
                 self._watchdog_pending.pop(cid, None)
                 self._watchdog_verified.discard(cid)
-                self.db.set_archive(wd_key, None)
+                self._safe_archive(wd_key, None)
 
             self._log_decision(
                 ch, vehicle, desired, status_text, desired_amps,
@@ -1009,6 +1188,13 @@ class ChargingEngine:
             )
             # Apply charger commands (or log shadow action in Dry-Run mode)
             ev_ctrl = ctrl.observe(tel.state, now)
+            if ev_ctrl is not None and ev_ctrl.value == "manual_start" and vehicle and vehicle.get("charge_mode") not in ("off", "pause", "manual"):
+                # The user started charging from the car or the charger's app: follow the user until the cable is
+                # unplugged or the mode is changed, instead of stopping it again (old integration: Charge now).
+                self._manual_hold[cid] = {"mode": vehicle.get("charge_mode"), "since": now.isoformat()}
+                self._safe_archive(f"manual_hold:{cid}", self._manual_hold[cid])
+                event("decision", f"{ch.get('name')}: opladning startet af brugeren – EV Ledger lader den fortsætte",
+                      charger_id=cid, vehicle_id=vehicle.get("id"))
             if ev_ctrl is not None:
                 event("charger_state", f"{ch.get('name')}: {ev_ctrl.value}", charger_id=cid, controller_event=ev_ctrl.value,
                       state=tel.state.value, last_command=str(ctrl.last_command), blocked=ctrl.blocked,
@@ -1023,6 +1209,7 @@ class ChargingEngine:
             data_fresh = (cid in self._online_since and now_ts - self._online_since[cid] >= FRESH_DATA_HOLD_S) or (
                 now_ts < self._startup_grace_until + FRESH_DATA_HOLD_S and tel.online and tel.state != ChargerState.UNKNOWN
             )
+            self.governor.note_health(f"charger:{cid}", tel.online and tel.state != ChargerState.UNKNOWN, data_fresh)
             shadow_action: str | None = None
             if ch.get("enabled", True) and drv and (not vehicle or vehicle["charge_mode"] != "manual"):
                 if not data_fresh:
@@ -1046,7 +1233,9 @@ class ChargingEngine:
                         shadow_action = f"🧪 Dry-Run: Ville starte ladning ved {a_cmd} A"
                     else:
                         self._note_command(cid, now_ts)
-                        await self._charger_cmd(ch, "set_current", drv.set_current, a_cmd, reason=f"start ({status_text})")
+                        if await self._charger_cmd(ch, "set_current", drv.set_current, a_cmd,
+                                                   reason=f"start ({status_text}) – {current_reason}"):
+                            self._last_set_a[cid] = (float(a_cmd), now_ts)
                         ok_start = await self._charger_cmd(ch, "start", drv.start, reason=status_text,
                                                            state=tel.state.value, attempt=ctrl.start_attempts)
                         self._last_start_cmd[cid] = now_ts
@@ -1065,28 +1254,26 @@ class ChargingEngine:
                     else:
                         self._note_command(cid, now_ts)
                         await self._charger_cmd(ch, "stop", drv.stop, reason=status_text, state=tel.state.value)
-                elif desired and data_fresh and tel.state == ChargerState.CHARGING:
-                    # Regulate against the charger's SETTING, never against what the car draws: a car that takes less
-                    # than offered (taper, its own amps setting) made the old code re-write maxChargeCurrent every 10 s.
-                    target_a = max(min_ch_a, min(max_ch_a, round(desired_amps)))
-                    setpoint = tel.setpoint_a if tel.setpoint_a is not None else self._last_set_a.get(cid)
-                    ramp_done = now_ts - self._last_start_cmd.get(cid, 0.0) >= RAMP_HOLD_S
-                    rate_ok = now_ts - self._last_regulate.get(cid, 0.0) >= REGULATE_MIN_INTERVAL_S
-                    if (setpoint is None or abs(target_a - setpoint) >= 1.0) and ramp_done and rate_ok:
-                        if dry_run:
-                            shadow_action = f"🧪 Dry-Run: Ville regulere ladestrøm til {target_a} A"
-                        else:
-                            self._last_regulate[cid] = now_ts
-                            if await self._charger_cmd(ch, "set_current", drv.set_current, target_a, reason="regulering",
-                                                       setpoint_a=setpoint, measured_a=round(float(tel.current_a or 0), 1)):
-                                self._last_set_a[cid] = target_a
+                elif data_fresh and action == Action.NONE:
+                    # The charger current follows the plan and nothing else (never what the car happens to draw):
+                    # full current, or a planned reduced block's amps for exactly that block. Also after a restart or
+                    # a lost connection: set it once to what the plan says now, and only if the charger differs.
+                    target_a = round(max(min_ch_a, desired_amps)) if desired else round(max_ch_a)
+                    reason = current_reason if desired else "plan: fuld strøm (ingen nedsat periode nu)"
+                    shadow = await self._apply_plan_current(ch, drv, tel, target_a, reason, now_ts, dry_run)
+                    shadow_action = shadow or shadow_action
 
                 # Fault guard: the plan wants charging, the charger is online and connected, but the car takes no current.
                 # No more commands are sent for it (the controller's slow retry is the only one); the user is told at once.
                 await self._check_charge_fault(ch, vehicle, tel, desired, now_ts, data_fresh)
 
             # Track active charging session in SQLite ledger
-            self._track_session(ch, tel, vehicle, price_now, co2_now, sun_to_car_w, settings.get("currency", "DKK"))
+            try:
+                self._track_session(ch, tel, vehicle, price_now, co2_now, sun_to_car_w, settings.get("currency", "DKK"))
+            except Exception as exc:  # the ledger must never stop the charging control
+                _LOGGER.exception("Session tracking failed for %s", cid)
+                event("error", f"{ch.get('name')}: kunne ikke gemme ladesessionen ({exc.__class__.__name__})",
+                      level=logging.ERROR, charger_id=cid, error=str(exc)[:300])
 
             # Auto-reset one-session target SoC back to vehicle default once unplugged
             if vehicle and vehicle.get("session_target_soc") is not None and tel.state == ChargerState.DISCONNECTED and not vehicle.get("plugged"):
@@ -1431,7 +1618,8 @@ class ChargingEngine:
             power_kw=11.0,
             price_factor=1.0,
             charging=bool(v.get("charging")),
-            wake_h=0.02,
+            wake_h=5.0 / 60.0,  # the car takes minutes to wake and start (old integration: measured, default 5 min)
+            margin_h=0.25,  # be ready 15 min before the ready-by time (old integration)
             timeline=timeline,
             constraints=(plan_core.Constraint(deadline.astimezone(UTC), eff_target),),
             price_cap=float(v.get("price_cap", 2.0)) if plan_mode == plan_core.MODE_PRICE_CAP else None,
@@ -1504,7 +1692,7 @@ class ChargingEngine:
             nxt = sched.next_block(now_utc)
 
         if v.get("plugged") and blocks:
-            self.db.set_archive(plan_key, {
+            self._safe_archive(plan_key, {
                 "mode": mode,
                 "target_soc": eff_target,
                 "deadline": deadline.astimezone(UTC).isoformat(),
@@ -1512,7 +1700,7 @@ class ChargingEngine:
             })
         elif not v.get("plugged"):
             if saved_plan is not None:
-                self.db.set_archive(plan_key, None)
+                self._safe_archive(plan_key, None)
         skip_advice: dict[str, Any] | None = None
         if v.get("session_target_soc") is None and len(blocks) >= 2 and v.get("soc") is not None:
             cur_soc_f = float(v["soc"])

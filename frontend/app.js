@@ -17,6 +17,90 @@ let ws = null;
 
 const BASE_PATH = location.pathname.replace(/\/+$/, "");
 
+// Read a theme colour (CSS custom property) for canvas drawing.
+function cssVar(name) {
+  return getComputedStyle(document.documentElement).getPropertyValue(name).trim() || "#94a3b8";
+}
+function cssRgba(name, alpha) {
+  return `rgba(${cssVar(name)}, ${alpha})`;
+}
+function isLightTheme() {
+  return getComputedStyle(document.documentElement).colorScheme.trim() === "light";
+}
+
+// Light/dark look: "auto" follows the device, otherwise the user's choice is remembered.
+const THEME_ORDER = ["auto", "light", "dark"];
+const THEME_TITLES = { auto: "Udseende: følger enheden", light: "Udseende: lyst", dark: "Udseende: mørkt" };
+function applyTheme(mode) {
+  const root = document.documentElement;
+  if (mode === "light" || mode === "dark") root.setAttribute("data-theme", mode);
+  else root.removeAttribute("data-theme");
+  const btn = document.getElementById("btn-theme");
+  if (btn) {
+    btn.dataset.mode = mode;
+    btn.title = THEME_TITLES[mode] + " (tryk for at skifte)";
+  }
+  document.dispatchEvent(new CustomEvent("evl-theme-change"));
+}
+function currentThemeMode() {
+  try { const t = localStorage.getItem("evl_theme"); return THEME_ORDER.includes(t) ? t : "auto"; } catch { return "auto"; }
+}
+applyTheme(currentThemeMode());
+document.getElementById("btn-theme")?.addEventListener("click", () => {
+  const next = THEME_ORDER[(THEME_ORDER.indexOf(currentThemeMode()) + 1) % THEME_ORDER.length];
+  try { localStorage.setItem("evl_theme", next); } catch {}
+  applyTheme(next);
+});
+
+
+// --- Plain-Danish display helpers (UI only) ---
+function fmtNum(n, digits = 0) {
+  const v = Number(n);
+  if (!Number.isFinite(v)) return "–";
+  const r = Number(v.toFixed(digits));
+  return (Object.is(r, -0) ? 0 : r).toLocaleString("da-DK", { minimumFractionDigits: digits, maximumFractionDigits: digits });
+}
+function fmtKr(n, digits = 2) {
+  return `${fmtNum(n, digits)} kr`;
+}
+function chargerStateLabel(st) {
+  return {
+    charging: "lader", paused: "på pause", idle: "ledig", available: "ledig", connected: "bil tilsluttet",
+    plugged: "bil tilsluttet", suspended: "venter", finished: "færdig", offline: "ikke forbundet",
+    error: "fejl", faulted: "fejl", unavailable: "ikke tilgængelig", unknown: "ukendt",
+  }[String(st || "").toLowerCase()] || st || "";
+}
+function driverLabel(d) {
+  return { simulator: "simulator", ocpp: "OCPP", zaptec: "Zaptec", easee: "Easee", ha_switch: "Home Assistant", manual: "manuel" }[d] || d || "";
+}
+function fmtDateDa(iso) {
+  const m = /^(\d{4})-(\d{2})-(\d{2})/.exec(String(iso || ""));
+  return m ? `${Number(m[3])}.${Number(m[2])}.${m[1]}` : (iso || "");
+}
+function fmtMonthDa(ym) {
+  const m = /^(\d{4})-(\d{2})$/.exec(String(ym || ""));
+  if (!m) return ym || "";
+  const names = ["januar", "februar", "marts", "april", "maj", "juni", "juli", "august", "september", "oktober", "november", "december"];
+  return `${names[Number(m[2]) - 1]} ${m[1]}`;
+}
+function roleLabel(role) {
+  return { admin: "administrator", family: "familie", guest: "gæst", agent: "agent", ha: "Home Assistant" }[role] || role || "";
+}
+function priceSourceLabel(src) {
+  if (!src) return "";
+  const [kind, area] = String(src).split(":");
+  const names = { energidataservice: "Energi Data Service", stromligning: "Strømligning", ha: "Home Assistant", manual: "Manuel pris", demo: "Eksempelpriser" };
+  const areas = { DK1: "Vestdanmark", DK2: "Østdanmark" };
+  const name = names[kind] || kind;
+  return area ? `${name} · ${areas[area] || area}` : name;
+}
+function modelLabel(v) {
+  const m = (typeof catalog !== "undefined" && Array.isArray(catalog)) ? catalog.find((c) => c.key === v.model_key) : null;
+  if (m) return `${m.brand} ${m.name}`;
+  if (v.model_key === "tesla_m3_rwd_lfp_60") return "Tesla Model 3 RWD (LFP)";
+  return "Elbil";
+}
+
 // Ensure all collapsible sections start closed on every page load
 function closeAllFolds() {
   document.querySelectorAll("details.evl-fold").forEach((d) => {
@@ -106,7 +190,7 @@ function showAuth(isSetup) {
 async function startApp() {
   document.getElementById("auth-screen").classList.add("hidden");
   document.getElementById("app").classList.remove("hidden");
-  document.getElementById("user-badge").textContent = `${currentUser.display_name || currentUser.username} (${currentUser.role})`;
+  document.getElementById("user-badge").textContent = `${currentUser.display_name || currentUser.username} (${roleLabel(currentUser.role)})`;
   const isAdmin = currentUser.role === "admin";
   document.querySelectorAll(".admin-only").forEach((el) => el.classList.toggle("hidden", !isAdmin));
 
@@ -225,7 +309,7 @@ async function refreshAll() {
 function renderDashboard() {
   if (!state) return;
   const s = state.site || {};
-  document.getElementById("pill-price").textContent = state.price_now != null ? `${state.price_now.toFixed(2)} ${state.currency || "kr"}/kWh` : "–";
+  document.getElementById("pill-price").textContent = state.price_now != null ? `${fmtKr(state.price_now)}/kWh` : "–";
   document.getElementById("pill-co2").textContent = state.co2_now != null ? `${Math.round(state.co2_now)} g CO₂` : "– g CO₂";
 
   const hasSolar = s.has_solar !== false && (s.has_solar === true || Number(s.pv_w || 0) > 5);
@@ -317,12 +401,12 @@ function renderDashboard() {
               const bonS = Math.max(tgtS, Math.min(100, Math.round(v.bonus_soc || tgtS)));
               return `
                 <div style="position:relative;height:26px;border-radius:10px;overflow:hidden;background:rgba(148,163,184,.16);display:flex;border:1px solid rgba(148,163,184,.25)">
-                  <div style="width:${minS}%;background:linear-gradient(90deg,#ef4444,#f59e0b);display:flex;align-items:center;justify-content:center;font-size:10px;font-weight:800;color:#fff;overflow:hidden" title="0–${minS}%: Nød-ladning straks">🚨 ${minS}%</div>
-                  <div style="width:${Math.max(0, tgtS - minS)}%;background:linear-gradient(90deg,#16a34a,#22c55e);display:flex;align-items:center;justify-content:center;font-size:10px;font-weight:800;color:#fff;overflow:hidden" title="${minS}–${tgtS}%: Smart billigst / skema">⚡ ${tgtS}%</div>
-                  ${bonS > tgtS ? `<div style="width:${bonS - tgtS}%;background:linear-gradient(90deg,#0284c7,#38bdf8);display:flex;align-items:center;justify-content:center;font-size:10px;font-weight:800;color:#fff;overflow:hidden" title="${tgtS}–${bonS}%: Bonus ved prisloft / sol">💸 ${bonS}%</div>` : ""}
+                  <div style="width:${minS}%;background:linear-gradient(90deg,#ef4444,#f59e0b);display:flex;align-items:center;justify-content:center;font-size:10px;font-weight:800;color:var(--tx-fff);overflow:hidden" title="0–${minS}%: Nød-ladning straks">🚨 ${minS}%</div>
+                  <div style="width:${Math.max(0, tgtS - minS)}%;background:linear-gradient(90deg,#16a34a,#22c55e);display:flex;align-items:center;justify-content:center;font-size:10px;font-weight:800;color:var(--tx-fff);overflow:hidden" title="${minS}–${tgtS}%: Smart billigst / skema">⚡ ${tgtS}%</div>
+                  ${bonS > tgtS ? `<div style="width:${bonS - tgtS}%;background:linear-gradient(90deg,#0284c7,#38bdf8);display:flex;align-items:center;justify-content:center;font-size:10px;font-weight:800;color:var(--tx-fff);overflow:hidden" title="${tgtS}–${bonS}%: Bonus ved prisloft / sol">💸 ${bonS}%</div>` : ""}
                   <div style="position:absolute;top:0;bottom:0;left:${curS}%;width:3px;background:#ffffff;box-shadow:0 0 8px #fff;transform:translateX(-50%)" title="Nuværende batteri: ${curS} %"></div>
                 </div>
-                <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;margin-top:6px;font-size:11px;color:#94a3b8">
+                <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;margin-top:6px;font-size:11px;color:var(--tx-94a3b8)">
                   <span>🚨 0–${minS}% Nød-straks · ⚡ ${minS}–${tgtS}% Billigst${bonS > tgtS ? ` · 💸 ${tgtS}–${bonS}% Prisloft/Sol` : ""}${v.taper_extra_min ? ` · 📊 BMS-tapering +${v.taper_extra_min} min` : ""}</span>
                   <div style="display:flex;gap:4px;align-items:center">
                     <span>Bonus-loft:</span>
@@ -344,7 +428,7 @@ function renderDashboard() {
               <div class="dep-card">
                 <div class="dep-head">
                   <span class="dep-label">🔋 Mål-batteri</span>
-                  <span class="dep-val" style="color:#facc15">${Math.round(v.target_soc)} %</span>
+                  <span class="dep-val" style="color:var(--tx-facc15)">${Math.round(v.target_soc)} %</span>
                 </div>
                 <div class="dep-help">Hvor mange procent bilen skal lades op til ved normal opladning.</div>
                 <input type="range" min="30" max="100" step="5" value="${v.target_soc}" onchange="updateVehicleField('${v.id}', {target_soc: Number(this.value)})" />
@@ -357,11 +441,11 @@ function renderDashboard() {
               <div class="dep-card">
                 <div class="dep-head">
                   <span class="dep-label">🕒 Klar senest</span>
-                  <span class="dep-val" style="color:#38bdf8">${v.active_schedule_label ? v.active_schedule_label.split(" ")[2] || v.ready_by : v.ready_by}</span>
+                  <span class="dep-val" style="color:var(--tx-38bdf8)">${v.active_schedule_label ? v.active_schedule_label.split(" ")[2] || v.ready_by : v.ready_by}</span>
                 </div>
                 <div class="dep-help">Tidspunktet bilen skal være færdigladet til — EV Ledger finder de billigste timer inden da.</div>
                 ${v.active_schedule_label ? `
-                  <div class="muted small" style="margin-bottom:8px">📅 Styres af kalenderskema: <strong style="color:#e0f2fe">${v.active_schedule_label}</strong></div>
+                  <div class="muted small" style="margin-bottom:8px">📅 Styres af kalenderskema: <strong style="color:var(--tx-e0f2fe)">${v.active_schedule_label}</strong></div>
                   <div class="dep-presets"><button type="button" class="dep-chip active" onclick="openWeekScheduleTab()">📅 Åbn kalenderskema</button></div>
                 ` : `
                   <input type="time" class="dep-time-input" value="${v.ready_by}" onchange="updateVehicleField('${v.id}', {ready_by: this.value})" />
@@ -393,7 +477,7 @@ function renderDashboard() {
                 <div class="strat-card-desc">Maksimer besparelsen — venter til ugens absolut billigste nat (ned til dit nød-minimum).</div>
               </button>
             </div>
-            ${v.deferred_reason ? `<div class="muted small" style="margin-top:8px;color:#7dd3fc">${escapeHtml(v.deferred_reason)}</div>` : ""}
+            ${v.deferred_reason ? `<div class="muted small" style="margin-top:8px;color:var(--tx-7dd3fc)">${escapeHtml(v.deferred_reason)}</div>` : ""}
           </div>
 
           <div class="goal-section">
@@ -405,7 +489,7 @@ function renderDashboard() {
               <div class="dep-card">
                 <div class="dep-head">
                   <span class="dep-label">🚨 Nød-minimum</span>
-                  <span class="dep-val" style="color:#fbbf24">${Math.round(v.min_soc || 20)} %</span>
+                  <span class="dep-val" style="color:var(--tx-fbbf24)">${Math.round(v.min_soc || 20)} %</span>
                 </div>
                 <div class="dep-help">Sikkerhedsnet: Er batteriet under denne grænse, lader bilen <strong>straks</strong> op hertil uanset elprisen.</div>
                 <div class="dep-presets">
@@ -416,7 +500,7 @@ function renderDashboard() {
               <div class="dep-card">
                 <div class="dep-head">
                   <span class="dep-label">💸 Prisloft (billig strøm)</span>
-                  <span class="dep-val" style="color:#4ade80">${v.cheap_price_limit != null ? Number(v.cheap_price_limit).toFixed(2).replace(".", ",") + " kr" : "Fra"}</span>
+                  <span class="dep-val" style="color:var(--tx-4ade80)">${v.cheap_price_limit != null ? Number(v.cheap_price_limit).toFixed(2).replace(".", ",") + " kr" : "Fra"}</span>
                 </div>
                 <div class="dep-help">Bonus-opladning: Falder elprisen under dette beløb (fx gratis/negativ strøm), fylder den straks op til dit mål.</div>
                 <div class="dep-presets">
@@ -428,13 +512,13 @@ function renderDashboard() {
               <div class="dep-card">
                 <div class="dep-head">
                   <span class="dep-label">🚀 Engangs-langtur</span>
-                  <span class="dep-val" style="color:#a78bfa">${v.one_time_active ? `${Math.round(v.one_time_target_soc || 100)} %` : "Ingen"}</span>
+                  <span class="dep-val" style="color:var(--tx-a78bfa)">${v.one_time_active ? `${Math.round(v.one_time_target_soc || 100)} %` : "Ingen"}</span>
                 </div>
                 <div class="dep-help">Skal du på tur en enkelt dag? Overtrumfer midlertidigt ugeplanen og nulstilles automatisk bagefter.</div>
                 ${v.one_time_active ? `
                   <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap">
-                    <div class="small" style="color:#e9d5ff"><strong>${escapeHtml(v.active_schedule_label || v.one_time_deadline)}</strong></div>
-                    <button type="button" class="dep-chip" style="border-color:rgba(248,113,113,.5);color:#fca5a5" onclick="updateVehicleField('${v.id}', {one_time_deadline:'', one_time_target_soc:null})">✕ Annullér</button>
+                    <div class="small" style="color:var(--tx-e9d5ff)"><strong>${escapeHtml(v.active_schedule_label || v.one_time_deadline)}</strong></div>
+                    <button type="button" class="dep-chip" style="border-color:rgba(248,113,113,.5);color:var(--tx-fca5a5)" onclick="updateVehicleField('${v.id}', {one_time_deadline:'', one_time_target_soc:null})">✕ Annullér</button>
                   </div>
                 ` : `
                   <div style="display:flex;gap:6px;flex-wrap:wrap;align-items:center">
@@ -454,7 +538,7 @@ function renderDashboard() {
             <div class="dep-card mt-sm">
               <div class="dep-head">
                 <span class="dep-label">💸 Makspris (Prisloft)</span>
-                <span class="dep-val" style="color:#4ade80">${Number(v.price_cap || 2.0).toFixed(2).replace(".", ",")} kr/kWh</span>
+                <span class="dep-val" style="color:var(--tx-4ade80)">${Number(v.price_cap || 2.0).toFixed(2).replace(".", ",")} kr/kWh</span>
               </div>
               <input type="range" min="0.5" max="5.0" step="0.1" value="${v.price_cap || 2.0}" onchange="updateVehicleField('${v.id}', {price_cap: Number(this.value)})" />
             </div>
@@ -619,7 +703,7 @@ function renderHeroCockpit() {
       </defs>
       <rect x="11" y="2" width="12" height="3.2" rx="1.4" fill="${c}"/>
       <rect x="5" y="5.5" width="24" height="31" rx="5" fill="url(#bat-ch)" stroke="${c}" stroke-width="1.4"/>
-      <rect x="9.5" y="10" width="15" height="20" rx="2.5" fill="rgba(15,23,42,.85)"/>
+      <rect x="9.5" y="10" width="15" height="20" rx="2.5" fill="rgba(var(--rgb-15-23-42), .85)"/>
       <rect x="9.5" y="${barY.toFixed(1)}" width="15" height="${barH.toFixed(1)}" rx="2.2" fill="${active ? "#38bdf8" : "rgba(56,189,248,.45)"}"/>
       ${active ? `<rect x="9.5" y="${barY.toFixed(1)}" width="15" height="${barH.toFixed(1)}" rx="2.2" fill="#bae6fd" opacity="0.25"/>` : ""}
     </svg>`;
@@ -644,15 +728,15 @@ function renderHeroCockpit() {
 
   heroEl.className = `card hero-cockpit ${statusCls}`;
   heroEl.innerHTML = `
-    ${state.dry_run ? `<div style="margin-bottom:10px;padding:10px 14px;border-radius:12px;background:rgba(239,68,68,.18);border:1px solid rgba(248,113,113,.55);display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap;font-size:13px;color:#fecaca"><span>⚠️ <strong>ADVARSEL: Prøvekørsel (Dry-Run) er AKTIV — BILEN BLIVER IKKE LADET!</strong> EV Ledger simulerer kun og sender ingen kommandoer til ladeboksen.${ch?.shadow_action ? ` (${escapeHtml(ch.shadow_action)})` : ""}</span><button type="button" class="btn danger small" onclick="toggleDryRun(false)">Slå Dry-Run fra nu</button></div>` : ""}
+    ${state.dry_run ? `<div style="margin-bottom:10px;padding:10px 14px;border-radius:12px;background:rgba(239,68,68,.18);border:1px solid rgba(248,113,113,.55);display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap;font-size:13px;color:var(--tx-fecaca)"><span>⚠️ <strong>ADVARSEL: Prøvekørsel er AKTIV — BILEN BLIVER IKKE LADET!</strong> EV Ledger simulerer kun og sender ingen kommandoer til ladeboksen.${ch?.shadow_action ? ` (${escapeHtml(ch.shadow_action)})` : ""}</span><button type="button" class="btn danger small" onclick="toggleDryRun(false)">Slå Dry-Run fra nu</button></div>` : ""}
     <div class="hc-grid">
       <div class="hc-info-col">
         <div class="hc-title-row">
           <h2 class="hc-name">${v.name}</h2>
           <span class="hc-pill ${statusCls}"><i class="hc-dot"></i>${statusLabel}</span>
         </div>
-        <div class="hc-model-sub">${v.model_key === "tesla_m3_rwd_lfp_60" ? "Tesla Model 3 RWD (LFP)" : (v.model_key || "Elbil")} · ${v.capacity_kwh} kWh</div>
-        <div class="hc-updated">Sidst opdateret ${lastSync}</div>
+        <div class="hc-model-sub">${escapeHtml(modelLabel(v))} · ${fmtNum(v.capacity_kwh, 1)} kWh</div>
+        ${v.last_api_sync ? `<div class="hc-updated">Sidst opdateret kl. ${lastSync}</div>` : ""}
       </div>
 
       <div class="hc-facts">
@@ -664,10 +748,11 @@ function renderHeroCockpit() {
 
       <div class="hc-car-stage">
         <div class="hc-car-wrap">
-          <img src="${carImg}" onerror="this.onerror=null;this.src='${fallbackImg}'" alt="${v.name}" class="hc-car-img ${charging ? "is-charging" : ""}" />
+          <img src="${carImg}" onerror="this.onerror=null;this.src='${fallbackImg}'" alt="${escapeHtml(v.name || "")}" class="hc-car-img ${charging ? "is-charging" : ""}" />
           ${(charging || plugged) && rawCarImg.includes("_charging.webp") ? `
             <svg class="hc-car-cable-overlay ${charging ? "" : "wait"}" viewBox="0 0 1376 768" aria-hidden="true">
               <path class="hc-cable-base" pathLength="1" d="${carCablePath}"/>
+              <path class="hc-cable-glow" d="${carCablePath}"/>
               <path class="hc-cable-flow" pathLength="1" d="${carCablePath}"/>
               <circle class="hc-cable-port" cx="812.6" cy="391.6" r="10"/>
             </svg>
@@ -800,15 +885,15 @@ function renderHeroCockpit() {
       return new Date(d.getTime() - d.getTimezoneOffset() * 60000).toISOString().slice(0, 16);
     })();
     const otDrawerHtml = window._heroOtOpen ? `
-      <div style="margin-top:10px;padding:12px 14px;border-radius:14px;background:rgba(30,41,59,.82);border:1px solid rgba(167,139,250,.45);display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap">
+      <div style="margin-top:10px;padding:12px 14px;border-radius:14px;background:rgba(var(--rgb-30-41-59), .82);border:1px solid rgba(167,139,250,.45);display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap">
         <div>
-          <strong style="font-size:13px;color:#e9d5ff">🗺️ Planlæg engangstur</strong>
+          <strong style="font-size:13px;color:var(--tx-e9d5ff)">🗺️ Planlæg engangstur</strong>
           <div class="muted small">Overtrumfer midlertidigt ugeplanen og nulstilles automatisk efter afgang.</div>
         </div>
         ${otAct ? `
           <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap">
-            <span class="small" style="color:#e9d5ff"><strong>${escapeHtml(v.active_schedule_label || v.one_time_deadline)}</strong></span>
-            <button type="button" class="dep-chip" style="border-color:rgba(248,113,113,.5);color:#fca5a5" id="hc-ot-cancel">✕ Annullér engangstur</button>
+            <span class="small" style="color:var(--tx-e9d5ff)"><strong>${escapeHtml(v.active_schedule_label || v.one_time_deadline)}</strong></span>
+            <button type="button" class="dep-chip" style="border-color:rgba(248,113,113,.5);color:var(--tx-fca5a5)" id="hc-ot-cancel">✕ Annullér engangstur</button>
             <button type="button" class="dep-chip" id="hc-ot-close">Luk</button>
           </div>
         ` : `
@@ -921,8 +1006,8 @@ function renderHistoryOverview() {
       <div class="cm-tier-card">
         <div class="muted small" style="margin-bottom:6px"><strong>ØKONOMI</strong></div>
         <div class="hc-fact"><span>Pris pr. km</span><strong>${costKm} kr/km</strong></div>
-        <div class="hc-fact"><span>Effektivitetsscore</span><strong style="color:#4ade80">${h.battery_efficiency_score || 100} %</strong></div>
-        <div class="hc-fact"><span>Månedlig performance</span><strong style="color:#4ade80">↑ ${h.monthly_performance || 100} %</strong></div>
+        <div class="hc-fact"><span>Effektivitetsscore</span><strong style="color:var(--tx-4ade80)">${h.battery_efficiency_score || 100} %</strong></div>
+        <div class="hc-fact"><span>Månedlig performance</span><strong style="color:var(--tx-4ade80)">↑ ${h.monthly_performance || 100} %</strong></div>
         <div class="hc-fact"><span>Antal opladninger</span><strong>${h.sessions_count || 0}</strong></div>
       </div>
       <div class="cm-tier-card">
@@ -969,7 +1054,7 @@ function renderCommuteAdvisor() {
           <span class="cm-tier-badge safe">🛡️ Tryg ladning (≥ ${safeOpt.comfort_soc} % buffer)</span>
           <strong>${safeOpt.price != null ? `${safeOpt.price.toFixed(2).replace(".", ",")} kr/kWh` : "Pris ej ude"}</strong>
         </div>
-        <div class="cm-tier-main">${safeOpt.day_name}${safeOpt.hour ? ` kl. ${safeOpt.hour}` : ""}${safeOpt.est_cost_dkk != null ? ` · <span style="color:#7dd3fc">≈ ${Math.round(safeOpt.est_cost_dkk)} kr</span>` : ""}</div>
+        <div class="cm-tier-main">${safeOpt.day_name}${safeOpt.hour ? ` kl. ${safeOpt.hour}` : ""}${safeOpt.est_cost_dkk != null ? ` · <span style="color:var(--tx-7dd3fc)">≈ ${Math.round(safeOpt.est_cost_dkk)} kr</span>` : ""}</div>
         <div class="muted" style="font-size:11px">
           Batteri efter dagens tur: ca. <strong>${Math.round(safeOpt.soc_after)} %</strong>${safeOpt.charge_kwh ? ` (mangler ~${String(safeOpt.charge_kwh).replace(".", ",")} kWh op til ${safeOpt.target_soc || 100} %)` : ""}
           ${safeOpt.same_as_cheapest
@@ -984,7 +1069,7 @@ function renderCommuteAdvisor() {
           <span class="cm-tier-badge cheapest">⭐ Absolut billigst (≥ ${cheapOpt.min_soc} % reserve)</span>
           <strong>${cheapOpt.price != null ? `${cheapOpt.price.toFixed(2).replace(".", ",")} kr/kWh` : "Pris ej ude"}</strong>
         </div>
-        <div class="cm-tier-main">${cheapOpt.day_name}${cheapOpt.hour ? ` kl. ${cheapOpt.hour}` : ""}${cheapOpt.est_cost_dkk != null ? ` · <span style="color:#86efac">≈ ${Math.round(cheapOpt.est_cost_dkk)} kr</span>` : ""}</div>
+        <div class="cm-tier-main">${cheapOpt.day_name}${cheapOpt.hour ? ` kl. ${cheapOpt.hour}` : ""}${cheapOpt.est_cost_dkk != null ? ` · <span style="color:var(--tx-86efac)">≈ ${Math.round(cheapOpt.est_cost_dkk)} kr</span>` : ""}</div>
         <div class="muted" style="font-size:11px">
           Batteri efter dagens tur: ca. <strong>${Math.round(cheapOpt.soc_after)} %</strong>${cheapOpt.charge_kwh ? ` (mangler ~${String(cheapOpt.charge_kwh).replace(".", ",")} kWh op til ${cheapOpt.target_soc || 100} %)` : ""}
           ${cheapOpt.savings_vs_today_dkk >= 2 ? ` · Sparer ca. <strong>${Math.round(cheapOpt.savings_vs_today_dkk)} kr</strong> ift. i dag` : " · Laveste pris i dit vindue"}
@@ -998,7 +1083,7 @@ function renderCommuteAdvisor() {
   const smartTipsHtml = (bridgeOpt || stretchAdv) ? `
     <div style="display:grid;gap:8px;margin-top:8px">
       ${bridgeOpt ? `
-        <div style="padding:10px 12px;border-radius:12px;background:rgba(245,158,11,.13);border:1px solid rgba(251,191,36,.42);display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap;font-size:12px;color:#fde68a">
+        <div style="padding:10px 12px;border-radius:12px;background:rgba(245,158,11,.13);border:1px solid rgba(251,191,36,.42);display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap;font-size:12px;color:var(--tx-fde68a)">
           <span>${escapeHtml(bridgeOpt.text)}</span>
           <button type="button" class="dep-chip active" onclick="updateVehicleField('${v.id}', {target_soc:${bridgeOpt.bridge_target_soc}})">🔋 Sæt midlertidigt mål til ${bridgeOpt.bridge_target_soc} %</button>
         </div>
@@ -1034,9 +1119,9 @@ function renderCommuteAdvisor() {
         <div class="muted" style="font-size:10.5px">${d.is_commute ? `−${d.km} km · ${String(d.kwh_day).replace(".", ",")} kWh` : "Ingen pendling"}</div>
         ${preheatPill}
         <div class="cm-day-price">${d.best_price != null ? `${d.best_price.toFixed(2).replace(".", ",")} kr · ${d.best_hour}` : "Pris ej ude"}</div>
-        ${d.est_charge_cost_dkk != null ? `<div style="font-size:11px;font-weight:700;color:#e2e8f0;margin-top:2px">≈ ${Math.round(d.est_charge_cost_dkk)} kr <span class="muted" style="font-weight:400">(${String(d.charge_kwh).replace(".", ",")} kWh)</span></div>` : ""}
+        ${d.est_charge_cost_dkk != null ? `<div style="font-size:11px;font-weight:700;color:var(--tx-e2e8f0);margin-top:2px">≈ ${Math.round(d.est_charge_cost_dkk)} kr <span class="muted" style="font-weight:400">(${String(d.charge_kwh).replace(".", ",")} kWh)</span></div>` : ""}
         ${badgeHtml}
-        ${d.below_reserve ? `<span class="cm-day-badge" style="background:rgba(239,68,68,0.25);color:#fca5a5">Lad før</span>` : ""}
+        ${d.below_reserve ? `<span class="cm-day-badge" style="background:rgba(239,68,68,0.25);color:var(--tx-fca5a5)">Lad før</span>` : ""}
       </div>
     `;
   }).join("");
@@ -1044,7 +1129,7 @@ function renderCommuteAdvisor() {
   const actualRows = (adv.recent_actual_days || []).map((r) => `
     <div class="cm-actual-row">
       <span><strong>${r.date.slice(5)}</strong> · ${r.km} km (${r.trips}t)</span>
-      <span>${r.kwh > 0 ? `<strong style="color:#4ade80">${r.kwh.toFixed(1).replace(".", ",")} kWh</strong>` : "–"}${r.wh_per_km ? ` · ${r.wh_per_km} Wh/km` : ""}${r.avg_temp_c != null ? ` · ${r.avg_temp_c}°C` : ""}</span>
+      <span>${r.kwh > 0 ? `<strong style="color:var(--tx-4ade80)">${r.kwh.toFixed(1).replace(".", ",")} kWh</strong>` : "–"}${r.wh_per_km ? ` · ${r.wh_per_km} Wh/km` : ""}${r.avg_temp_c != null ? ` · ${r.avg_temp_c}°C` : ""}</span>
     </div>
   `).join("") || `<div class="muted small">Ingen nylige køreture fundet endnu.</div>`;
 
@@ -1062,8 +1147,8 @@ function renderCommuteAdvisor() {
     const dismissed = localStorage.getItem("evl_skip_prompt_dismissed") === todayKey;
     const showAskSkip = isPlugged && adv.action === "wait" && stratNow === "daily" && !dismissed && cheapOpt?.day_name;
     const askSkipHtml = showAskSkip ? `
-      <div style="padding:10px 12px;border-radius:11px;background:rgba(15,23,42,.65);border:1px solid rgba(56,189,248,.45);display:grid;gap:7px">
-        <div style="font-size:12.5px;color:#f8fafc"><strong>💬 Vil du springe i nat over og vente til ${escapeHtml(cheapOpt.day_name.toLowerCase())} kl. ${escapeHtml(cheapOpt.hour || "")}?</strong></div>
+      <div style="padding:10px 12px;border-radius:11px;background:rgba(var(--rgb-15-23-42), .65);border:1px solid rgba(56,189,248,.45);display:grid;gap:7px">
+        <div style="font-size:12.5px;color:var(--tx-f8fafc)"><strong>💬 Vil du springe i nat over og vente til ${escapeHtml(cheapOpt.day_name.toLowerCase())} kl. ${escapeHtml(cheapOpt.hour || "")}?</strong></div>
         <div class="muted small">Standardplanen gør bilen klar i morgen kl. <strong>${escapeHtml(v.ready_by || "06:15")}</strong> i de billigste timer. Venter du til ${escapeHtml(cheapOpt.day_name.toLowerCase())} (${cheapOpt.price != null ? cheapOpt.price.toFixed(2).replace(".", ",") : "?"} kr/kWh), sparer du ca. <strong>${Math.round(cheapOpt.savings_vs_today_dkk || adv.savings_dkk || 0)} kr</strong>.</div>
         <div style="display:flex;gap:7px;flex-wrap:wrap">
           <button type="button" class="dep-chip active" onclick="updateVehicleField('${v.id}', {plan_strategy:'week_cheapest'})">✅ Ja, vent til ${escapeHtml(cheapOpt.day_name.toLowerCase())}</button>
@@ -1087,19 +1172,19 @@ function renderCommuteAdvisor() {
         ${profs.map((p) => {
           const isAct = p.id === adv.active_profile_id;
           const wkTag = p.weeks === "odd" ? " · ulige" : (p.weeks === "even" ? " · lige" : "");
-          return `<button type="button" class="dep-chip ${rotMode === "manual" && isAct ? "active" : ""}" style="font-size:11px;padding:3px 9px;${isAct && rotMode === "auto_week" ? "border-color:rgba(74,222,128,.65);color:#bbf7d0" : ""}" onclick="switchCommuteProfile('${v.id}', 'manual', '${p.id}')">📍 ${escapeHtml(p.name)} (${Math.round(p.round_trip_km)} km${wkTag})</button>`;
+          return `<button type="button" class="dep-chip ${rotMode === "manual" && isAct ? "active" : ""}" style="font-size:11px;padding:3px 9px;${isAct && rotMode === "auto_week" ? "border-color:rgba(74,222,128,.65);color:var(--tx-bbf7d0)" : ""}" onclick="switchCommuteProfile('${v.id}', 'manual', '${p.id}')">📍 ${escapeHtml(p.name)} (${Math.round(p.round_trip_km)} km${wkTag})</button>`;
         }).join("")}
       </div>
     ` : "";
     const skipExp = v.skip_expensive_advice || null;
     const sesTarget = v.session_target_soc != null ? Math.round(Number(v.session_target_soc)) : null;
     const skipExpHtml = !isPlugged ? "" : (sesTarget != null ? `
-      <div style="padding:8px 11px;border-radius:10px;background:rgba(34,197,94,.14);border:1px solid rgba(74,222,128,.38);display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;font-size:12px;color:#bbf7d0">
+      <div style="padding:8px 11px;border-radius:10px;background:rgba(34,197,94,.14);border:1px solid rgba(74,222,128,.38);display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;font-size:12px;color:var(--tx-bbf7d0)">
         <span>🎯 <strong>Kun denne opladning:</strong> Lader til <strong>${sesTarget} %</strong> (vender automatisk tilbage til ${Math.round(v.target_soc || 100)} % når kablet tages ud).</span>
         <button type="button" class="dep-chip" onclick="updateVehicleField('${v.id}', {session_target_soc:null})">✕ Fortryd (lad til ${Math.round(v.target_soc || 100)} %)</button>
       </div>
     ` : (skipExp ? `
-      <div style="padding:9px 11px;border-radius:10px;background:rgba(245,158,11,.13);border:1px solid rgba(251,191,36,.42);display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;font-size:12px;color:#fde68a">
+      <div style="padding:9px 11px;border-radius:10px;background:rgba(245,158,11,.13);border:1px solid rgba(251,191,36,.42);display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;font-size:12px;color:var(--tx-fde68a)">
         <span>${escapeHtml(skipExp.text)}</span>
         <button type="button" class="dep-chip active" onclick="updateVehicleField('${v.id}', {session_target_soc:${skipExp.skip_target_soc}})">✂️ Nøjes med ${skipExp.skip_target_soc} % denne gang (spar ${String(skipExp.saved_kr).replace(".", ",")} kr)</button>
       </div>
@@ -1107,20 +1192,20 @@ function renderCommuteAdvisor() {
     const assistantHtml = `
       <div style="margin-bottom:10px;padding:12px 14px;border-radius:14px;background:linear-gradient(135deg,rgba(14,165,233,.14),rgba(34,197,94,.10));border:1px solid rgba(56,189,248,.34);display:grid;gap:7px">
         <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap">
-          <strong style="font-size:13px;color:#f8fafc">🧭 Din Lade-assistent${profs.length > 1 && adv.active_profile_name ? ` · <span style="color:#7dd3fc">${escapeHtml(adv.active_profile_name)}</span>` : ""}</strong>
+          <strong style="font-size:13px;color:var(--tx-f8fafc)">🧭 Din Lade-assistent${profs.length > 1 && adv.active_profile_name ? ` · <span style="color:var(--tx-7dd3fc)">${escapeHtml(adv.active_profile_name)}</span>` : ""}</strong>
           <span class="muted small">${!isPlugged ? "Ikke tilsluttet" : (stratNow === "daily" ? `Standard: klar i morgen kl. ${escapeHtml(v.ready_by || "06:15")}` : `Aktiv strategi: ${stratNow === "week_cheapest" ? "⭐ Uge-Billigst" : "🛡️ Uge-Tryg"}`)} · Kan vente ${adv.can_wait_days} dage</span>
         </div>
         ${isPlugged ? profBarHtml : ""}
-        <div style="font-size:13px;color:#e2e8f0;line-height:1.45">${escapeHtml(adv.headline)}</div>
+        <div style="font-size:13px;color:var(--tx-e2e8f0);line-height:1.45">${escapeHtml(adv.headline)}</div>
         ${skipExpHtml}
         ${askSkipHtml}
-        ${isPlugged && bridgeOpt ? `<div style="font-size:12px;color:#fde68a;line-height:1.4">${escapeHtml(bridgeOpt.text)}</div>` : ""}
+        ${isPlugged && bridgeOpt ? `<div style="font-size:12px;color:var(--tx-fde68a);line-height:1.4">${escapeHtml(bridgeOpt.text)}</div>` : ""}
         ${isPlugged && stretchAdv ? `<div style="font-size:12px;color:${stretchAdv.recommended ? "#bbf7d0" : "#cbd5e1"};line-height:1.4">${escapeHtml(stretchAdv.text)}</div>` : ""}
         ${assistantActions ? `<div style="display:flex;gap:6px;flex-wrap:wrap;margin-top:2px">${assistantActions}</div>` : ""}
       </div>
     `;
     const estBanner = (isPlugged && adv.planned_charge_applied) ? `
-      <div style="margin-bottom:8px;padding:8px 11px;border-radius:10px;background:rgba(56,189,248,.12);border:1px solid rgba(56,189,248,.35);font-size:12px;color:#e0f2fe;display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap">
+      <div style="margin-bottom:8px;padding:8px 11px;border-radius:10px;background:rgba(56,189,248,.12);border:1px solid rgba(56,189,248,.35);font-size:12px;color:var(--tx-e0f2fe);display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap">
         <span>⚡ <strong>Estimat efter planlagt ladning i nat</strong> (${adv.planned_from_soc} % → <strong>${adv.planned_to_soc} %</strong> · +${String(adv.planned_kwh).replace(".", ",")} kWh · ca. ${Math.round(adv.planned_cost)} kr)</span>
         <span class="muted small">Før ladning (${adv.planned_from_soc} %): tryg ${adv.baseline_comfort_wait_days ?? "–"} dage${adv.baseline_tomorrow_soc != null ? ` · i morgen ${adv.baseline_tomorrow_soc} %` : ""}</span>
       </div>
@@ -1165,17 +1250,17 @@ function renderCommuteAdvisor() {
         <div class="cm-kpi-pair">
           <div class="cm-kpi">
             <span>Forventet forbrug ${adv.weather_active ? "(vejr-justeret)" : ""}</span>
-            <strong style="color:#38bdf8">${adv.expected_wh_per_km} Wh/km</strong>
+            <strong style="color:var(--tx-38bdf8)">${adv.expected_wh_per_km} Wh/km</strong>
             <div class="muted" style="font-size:10.5px">${String(adv.kwh_per_day).replace(".", ",")} kWh/dag${adv.preheat_enabled ? " · inkl. varme" : ""}</div>
           </div>
           <div class="cm-kpi">
             <span>Faktisk gns. (seneste dage)</span>
-            <strong style="color:#4ade80">${adv.actual_avg_wh_per_km ? adv.actual_avg_wh_per_km + " Wh/km" : "–"}</strong>
+            <strong style="color:var(--tx-4ade80)">${adv.actual_avg_wh_per_km ? adv.actual_avg_wh_per_km + " Wh/km" : "–"}</strong>
             <div class="muted" style="font-size:10.5px">${adv.actual_avg_wh_per_km ? ((adv.actual_avg_wh_per_km * adv.round_trip_km) / 1000).toFixed(1).replace(".", ",") + " kWh / dag" : "Beregnes fra ture"}</div>
           </div>
         </div>
         <div class="muted small" style="margin-top:2px"><strong>Faktisk kørsel &amp; forbrug de seneste dage:</strong></div>
-        ${adv.learning?.active ? `<div class="muted" style="font-size:11px;color:#7dd3fc">🧠 Selvlært fra <strong>${adv.learning.trips_used} ture</strong> (${adv.learning.route_matches} på ruten): ${adv.learning.wh_at_18c} Wh/km @18°C → ${adv.learning.wh_at_0c} Wh/km @0°C</div>` : ""}
+        ${adv.learning?.active ? `<div class="muted" style="font-size:11px;color:var(--tx-7dd3fc)">🧠 Selvlært fra <strong>${adv.learning.trips_used} ture</strong> (${adv.learning.route_matches} på ruten): ${adv.learning.wh_at_18c} Wh/km @18°C → ${adv.learning.wh_at_0c} Wh/km @0°C</div>` : ""}
         <div class="cm-actual-list">${actualRows}</div>
       </div>
     </div>
@@ -1200,8 +1285,9 @@ function renderCommuteAdvisor() {
         { maxZoom: 18 }
       );
       const darkLayer = L.tileLayer(
-        "https://{s}.basemaps.cartocdn.com/dark_all/{z}/{x}/{y}{r}.png",
-        { maxZoom: 18 }
+        // CARTO's dark tiles now need an API key, so the dark map is the street map, darkened in CSS.
+        "https://tile.openstreetmap.org/{z}/{x}/{y}.png",
+        { maxZoom: 18, className: "evl-tiles-dark" }
       );
       const savedStyle = localStorage.getItem("evl_map_style") || "sat";
       (savedStyle === "osm" ? osmLayer : savedStyle === "dark" ? darkLayer : satGroup).addTo(_commuteMap);
@@ -1285,7 +1371,7 @@ function renderTyresOverview() {
           <span>${s.active ? `<span class="cm-tier-badge cheapest">Aktiv</span>` : ""}</span>
         </div>
         <div class="muted small" style="margin-top:4px">
-          Kørt: <strong>${Number(s.km_total || 0).toLocaleString("da-DK")} km</strong> · Forbrug: <strong style="color:#38bdf8">${s.wh_per_km ? `${s.wh_per_km} Wh/km` : "–"}</strong> · Ture: <strong>${s.trips || 0}</strong>${s.avg_temp_c != null ? ` · Gns. temp: <strong>${s.avg_temp_c} °C</strong>` : ""}
+          Kørt: <strong>${Number(s.km_total || 0).toLocaleString("da-DK")} km</strong> · Forbrug: <strong style="color:var(--tx-38bdf8)">${s.wh_per_km ? `${s.wh_per_km} Wh/km` : "–"}</strong> · Ture: <strong>${s.trips || 0}</strong>${s.avg_temp_c != null ? ` · Gns. temp: <strong>${s.avg_temp_c} °C</strong>` : ""}
         </div>
         ${bandsHtml}
         ${s.note ? `<div class="muted small" style="margin-top:6px">📝 ${s.note}</div>` : ""}
@@ -1346,7 +1432,7 @@ function renderBatteryVisual(v, soc, isCharging, isPlugged) {
             <stop offset="100%" stop-color="${tone[1]}" />
           </linearGradient>
         </defs>
-        <rect x="8" y="14" width="184" height="68" rx="14" fill="rgba(15,23,42,0.85)" stroke="rgba(148,163,184,0.35)" stroke-width="2" />
+        <rect x="8" y="14" width="184" height="68" rx="14" fill="rgba(var(--rgb-15-23-42), 0.85)" stroke="rgba(148,163,184,0.35)" stroke-width="2" />
         <rect x="194" y="34" width="10" height="28" rx="4" fill="rgba(148,163,184,0.45)" />
         <rect x="18" y="24" width="164" height="48" rx="9" fill="rgba(255,255,255,0.04)" />
         ${fillWidth > 0 ? `<rect x="18" y="24" width="${fillWidth}" height="48" rx="9" fill="url(#${uid})" class="${isCharging ? "batt-fill-pulse" : ""}" />` : ""}
@@ -1393,7 +1479,7 @@ function renderSocGuide(v) {
         <div><strong>🔋 LFP-batteri (anbefaling):</strong> Det er sundt at lade helt op til <strong>100 %</strong> jævnligt (gerne 1× ugentligt). Så kan bilens BMS kalibrere cellerne og vise præcis batteri-% og rækkevidde.</div>
         <div class="soc-guide-row">
           <span>${statusTxt}</span>
-          <label style="display:inline-flex;align-items:center;gap:5px;color:#94a3b8">Kalibrér:
+          <label style="display:inline-flex;align-items:center;gap:5px;color:var(--tx-94a3b8)">Kalibrér:
             <select onchange="updateVehicleField('${v.id}', {lfp_calibration_days: Number(this.value)})">
               <option value="7" ${calDays === 7 ? "selected" : ""}>Hver 7. dag</option>
               <option value="14" ${calDays === 14 ? "selected" : ""}>Hver 14. dag</option>
@@ -1439,7 +1525,7 @@ function renderBatteryBar(ch, v, soc, isCharging, isPlugged) {
           <span class="batt-soc-big">${pct} %</span>
           <span class="muted small" style="margin-left:6px">${storedKwh.toFixed(1).replace(".", ",")} / ${cap.toFixed(0)} kWh${v.range_km ? ` · ${Math.round(v.range_km)} km` : ""}</span>
         </div>
-        <span class="muted small">${isCharging ? "⚡ Lader aktivt" : (isPlugged ? "🔌 Tilsluttet" : "Ikke tilsluttet")} · Mål <strong style="color:#facc15">${tgt} %</strong></span>
+        <span class="muted small">${isCharging ? "⚡ Lader aktivt" : (isPlugged ? "🔌 Tilsluttet" : "Ikke tilsluttet")} · Mål <strong style="color:var(--tx-facc15)">${tgt} %</strong></span>
       </div>
       <div class="batt-bar-track">
         <div class="batt-bar-fill ${isCharging ? "is-charging" : ""}" style="width:${pct}%"></div>
@@ -1449,7 +1535,7 @@ function renderBatteryBar(ch, v, soc, isCharging, isPlugged) {
       <div class="charge-telemetry-grid">
         <div class="ct-cell">
           <span>Ladet på nu</span>
-          <strong style="color:#4ade80">${sessionKwh.toFixed(2).replace(".", ",")} kWh</strong>
+          <strong style="color:var(--tx-4ade80)">${sessionKwh.toFixed(2).replace(".", ",")} kWh</strong>
           <small>Denne session</small>
         </div>
         <div class="ct-cell">
@@ -1459,7 +1545,7 @@ function renderBatteryBar(ch, v, soc, isCharging, isPlugged) {
         </div>
         <div class="ct-cell">
           <span>Forventet færdig</span>
-          <strong style="color:#38bdf8">${finishTxt}</strong>
+          <strong style="color:var(--tx-38bdf8)">${finishTxt}</strong>
           <small>${etaSub}</small>
         </div>
         <div class="ct-cell">
@@ -1500,8 +1586,8 @@ function renderEnergyFlow(s) {
   const sumEl = document.getElementById("flow-summary");
   if (sumEl) {
     sumEl.innerHTML = hasSolar
-      ? `Selvforsyning: <strong style="color:#4ade80">${selfSuff} %</strong> · Samlet forbrug: <strong>${fmtW(totalLoad)}</strong>`
-      : `Samlet forbrug: <strong>${fmtW(totalLoad)}</strong> · Hus: <strong>${fmtW(house)}</strong> · Elbil: <strong style="color:#4ade80">${fmtW(car)}</strong>`;
+      ? `Selvforsyning: <strong style="color:var(--tx-4ade80)">${selfSuff} %</strong> · Samlet forbrug: <strong>${fmtW(totalLoad)}</strong>`
+      : `Samlet forbrug: <strong>${fmtW(totalLoad)}</strong> · Hus: <strong>${fmtW(house)}</strong> · Elbil: <strong style="color:var(--tx-4ade80)">${fmtW(car)}</strong>`;
   }
 
   const pvOn = hasSolar && pv > 30;
@@ -1556,7 +1642,7 @@ function renderEnergyFlow(s) {
           </filter>
           <radialGradient id="centerGlow" cx="50%" cy="50%" r="50%">
             <stop offset="0%" stop-color="rgba(56,189,248,0.22)" />
-            <stop offset="100%" stop-color="rgba(15,23,42,0.9)" />
+            <stop offset="100%" stop-color="rgba(var(--rgb-15-23-42), 0.9)" />
           </radialGradient>
         </defs>
 
@@ -1565,7 +1651,7 @@ function renderEnergyFlow(s) {
 
         <!-- LEFT: GRID -->
         <g transform="translate(115, 75)">
-          <circle r="46" fill="rgba(15,23,42,0.92)" stroke="${gridOn ? gridCol : "rgba(148,163,184,0.22)"}" stroke-width="${gridOn ? "2.5" : "1.5"}" />
+          <circle r="46" fill="rgba(var(--rgb-15-23-42), 0.92)" stroke="${gridOn ? gridCol : "rgba(148,163,184,0.22)"}" stroke-width="${gridOn ? "2.5" : "1.5"}" />
           <text y="-16" text-anchor="middle" font-size="18">🔌</text>
           <text y="6" text-anchor="middle" fill="${gridCol}" font-size="10.5" font-weight="700">ELNET</text>
           <text y="25" text-anchor="middle" fill="#f8fafc" font-size="14" font-weight="800">${fmtW(Math.abs(grid))}</text>
@@ -1582,7 +1668,7 @@ function renderEnergyFlow(s) {
 
         <!-- RIGHT: EV CHARGER -->
         <g transform="translate(705, 75)">
-          <circle r="46" fill="rgba(15,23,42,0.92)" stroke="rgba(148,163,184,0.2)" stroke-width="4" />
+          <circle r="46" fill="rgba(var(--rgb-15-23-42), 0.92)" stroke="rgba(148,163,184,0.2)" stroke-width="4" />
           ${carSoc != null ? `<circle r="46" fill="none" stroke="${carOn ? "#22c55e" : "#38bdf8"}" stroke-width="4" stroke-linecap="round" transform="rotate(-90)" ${ringArc(46, carSoc)} />` : ""}
           <text y="-16" text-anchor="middle" font-size="18">🚗</text>
           <text y="6" text-anchor="middle" fill="#4ade80" font-size="10.5" font-weight="700">ELBIL ${carSoc != null ? carSoc + "%" : ""}</text>
@@ -1602,7 +1688,7 @@ function renderEnergyFlow(s) {
         </filter>
         <radialGradient id="centerGlow" cx="50%" cy="50%" r="50%">
           <stop offset="0%" stop-color="rgba(56,189,248,0.22)" />
-          <stop offset="100%" stop-color="rgba(15,23,42,0.9)" />
+          <stop offset="100%" stop-color="rgba(var(--rgb-15-23-42), 0.9)" />
         </radialGradient>
       </defs>
 
@@ -1615,7 +1701,7 @@ function renderEnergyFlow(s) {
       <!-- TOP-LEFT: SOLAR -->
       ${hasSolar ? `
       <g transform="translate(95, 72)">
-        <circle r="44" fill="rgba(15,23,42,0.9)" stroke="${pvOn ? "#facc15" : "rgba(148,163,184,0.22)"}" stroke-width="${pvOn ? "2.5" : "1.5"}" />
+        <circle r="44" fill="rgba(var(--rgb-15-23-42), 0.9)" stroke="${pvOn ? "#facc15" : "rgba(148,163,184,0.22)"}" stroke-width="${pvOn ? "2.5" : "1.5"}" />
         <text y="-15" text-anchor="middle" font-size="18">☀️</text>
         <text y="6" text-anchor="middle" fill="#fde047" font-size="10.5" font-weight="700">SOLCELLER</text>
         <text y="24" text-anchor="middle" fill="#f8fafc" font-size="13.5" font-weight="800">${fmtW(pv)}</text>
@@ -1623,7 +1709,7 @@ function renderEnergyFlow(s) {
 
       <!-- BOTTOM-LEFT: GRID -->
       <g transform="translate(95, 198)">
-        <circle r="44" fill="rgba(15,23,42,0.9)" stroke="${gridOn ? gridCol : "rgba(148,163,184,0.22)"}" stroke-width="${gridOn ? "2.5" : "1.5"}" />
+        <circle r="44" fill="rgba(var(--rgb-15-23-42), 0.9)" stroke="${gridOn ? gridCol : "rgba(148,163,184,0.22)"}" stroke-width="${gridOn ? "2.5" : "1.5"}" />
         <text y="-15" text-anchor="middle" font-size="17">🔌</text>
         <text y="6" text-anchor="middle" fill="${gridCol}" font-size="10.5" font-weight="700">${gridExport ? "EKSPORT" : "ELNET"}</text>
         <text y="24" text-anchor="middle" fill="#f8fafc" font-size="13.5" font-weight="800">${fmtW(Math.abs(grid))}</text>
@@ -1641,7 +1727,7 @@ function renderEnergyFlow(s) {
 
       <!-- TOP-RIGHT: EV CHARGER -->
       <g transform="translate(725, 72)">
-        <circle r="44" fill="rgba(15,23,42,0.9)" stroke="rgba(148,163,184,0.2)" stroke-width="4" />
+        <circle r="44" fill="rgba(var(--rgb-15-23-42), 0.9)" stroke="rgba(148,163,184,0.2)" stroke-width="4" />
         ${carSoc != null ? `<circle r="44" fill="none" stroke="${carOn ? "#22c55e" : "#38bdf8"}" stroke-width="4" stroke-linecap="round" transform="rotate(-90)" ${ringArc(44, carSoc)} />` : ""}
         <text y="-15" text-anchor="middle" font-size="17">🚗</text>
         <text y="6" text-anchor="middle" fill="#4ade80" font-size="10.5" font-weight="700">ELBIL ${carSoc != null ? carSoc + "%" : ""}</text>
@@ -1651,7 +1737,7 @@ function renderEnergyFlow(s) {
       <!-- BOTTOM-RIGHT: HOME BATTERY -->
       ${hasBattery ? `
       <g transform="translate(725, 198)">
-        <circle r="44" fill="rgba(15,23,42,0.9)" stroke="rgba(148,163,184,0.2)" stroke-width="4" />
+        <circle r="44" fill="rgba(var(--rgb-15-23-42), 0.9)" stroke="rgba(148,163,184,0.2)" stroke-width="4" />
         ${battSocNum != null ? `<circle r="44" fill="none" stroke="#38bdf8" stroke-width="4" stroke-linecap="round" transform="rotate(-90)" ${ringArc(44, battSocNum)} />` : ""}
         <text y="-15" text-anchor="middle" font-size="17">${s.battery_grid_locked ? "🔒" : "🔋"}</text>
         <text y="6" text-anchor="middle" fill="#7dd3fc" font-size="10.5" font-weight="700">BATTERI ${battSocNum != null ? battSocNum + "%" : ""}</text>
@@ -1688,7 +1774,7 @@ function renderPriceChart() {
     if (statsEl) statsEl.innerHTML = "";
     return;
   }
-  document.getElementById("price-source-label").textContent = pricesData.source;
+  document.getElementById("price-source-label").textContent = priceSourceLabel(pricesData.source);
   const now = Date.now();
   const upcoming = pricesData.slots.filter((s) => new Date(s.end).getTime() > now).slice(0, chartRangeHours * 4);
   if (!upcoming.length) return;
@@ -1796,8 +1882,8 @@ function renderPriceChart() {
   const isPlugged = Boolean(firstVehicle?.plugged || (firstCh && firstCh.state && firstCh.state !== "disconnected" && firstCh.state !== "unknown"));
   const curSocDisp = firstVehicle?.soc != null ? Math.round(Number(firstVehicle.soc)) : null;
   const planBannerHtml = isPlugged
-    ? `<div style="margin:0 0 8px;padding:7px 11px;border-radius:10px;background:rgba(34,197,94,.12);border:1px solid rgba(74,222,128,.35);font-size:12px;color:#bbf7d0;display:flex;align-items:center;gap:8px"><span>🔌 <strong>Tilsluttet</strong> — aktiv ladeplan${blocks.length ? ` (${blocks.length} blokke · klar kl. ${firstVehicle?.ready_by || "07:00"})` : ""}</span></div>`
-    : `<div style="margin:0 0 8px;padding:7px 11px;border-radius:10px;background:rgba(245,158,11,.12);border:1px solid rgba(251,191,36,.38);font-size:12px;color:#fde68a;display:flex;align-items:center;gap:8px"><span>🔌 <strong>Ikke tilsluttet lige nu</strong> — ${blocks.length ? `viser forventet ladeplan hvis du sætter bilen i i dag (klar kl. ${firstVehicle?.ready_by || "07:00"})` : (curSocDisp != null && curSocDisp >= targetSoc ? `batteriet (${curSocDisp} %) er allerede over målet (${Math.round(targetSoc)} %) — ingen ladning nødvendig i nat` : `viser elpriser og forventet ladevindue hvis du sætter bilen i i dag`)}</span></div>`;
+    ? `<div style="margin:0 0 8px;padding:7px 11px;border-radius:10px;background:rgba(34,197,94,.12);border:1px solid rgba(74,222,128,.35);font-size:12px;color:var(--tx-bbf7d0);display:flex;align-items:center;gap:8px"><span>🔌 <strong>Tilsluttet</strong> — aktiv ladeplan${blocks.length ? ` (${blocks.length} blokke · klar kl. ${firstVehicle?.ready_by || "07:00"})` : ""}</span></div>`
+    : `<div style="margin:0 0 8px;padding:7px 11px;border-radius:10px;background:rgba(245,158,11,.12);border:1px solid rgba(251,191,36,.38);font-size:12px;color:var(--tx-fde68a);display:flex;align-items:center;gap:8px"><span>🔌 <strong>Ikke tilsluttet lige nu</strong> — ${blocks.length ? `viser forventet ladeplan hvis du sætter bilen i i dag (klar kl. ${firstVehicle?.ready_by || "07:00"})` : (curSocDisp != null && curSocDisp >= targetSoc ? `batteriet (${curSocDisp} %) er allerede over målet (${Math.round(targetSoc)} %) — ingen ladning nødvendig i nat` : `viser elpriser og forventet ladevindue hvis du sætter bilen i i dag`)}</span></div>`;
 
   el.innerHTML = `
     ${planBannerHtml}
@@ -1811,7 +1897,7 @@ function renderPriceChart() {
       <span><i class="leg-dot" style="background:#a78bfa"></i>⏸️ Venter (pause)</span>
       <span><i class="leg-dot" style="background:#7dd3fc"></i>🛡️ Tryg ladning</span>
       <span><i class="leg-dot" style="background:#86efac"></i>⭐ Absolut billigst</span>
-      <span><i class="leg-dot" style="background:#a5b4fc"></i>Forventet batteri (SoC %)</span>
+      <span><i class="leg-dot" style="background:#a5b4fc"></i>Forventet batteri (%)</span>
     </div>
   `;
 
@@ -1845,7 +1931,7 @@ function renderPriceChart() {
     [0, 0.5, 1].forEach((f) => {
       const y = padT + plotH * (1 - f);
       const pv = minP + span * f;
-      ctx.strokeStyle = f === 0 ? "rgba(255,255,255,0.16)" : "rgba(255,255,255,0.06)";
+      ctx.strokeStyle = f === 0 ? cssRgba("--rgb-255-255-255", 0.16) : cssRgba("--rgb-255-255-255", 0.06);
       ctx.lineWidth = 1;
       ctx.beginPath();
       ctx.moveTo(padL, y);
@@ -1853,11 +1939,11 @@ function renderPriceChart() {
       ctx.stroke();
 
       if (!isNarrow) {
-        ctx.fillStyle = "#94a3b8";
+        ctx.fillStyle = cssVar("--tx-94a3b8");
         ctx.textAlign = "right";
-        ctx.fillText(`${pv.toFixed(1)} kr`, padL - 8, y + 4);
+        ctx.fillText(`${pv.toFixed(1).replace(".", ",")} kr`, padL - 8, y + 4);
 
-        ctx.fillStyle = "#a5b4fc";
+        ctx.fillStyle = cssVar("--tx-a5b4fc");
         ctx.textAlign = "left";
         ctx.fillText(`${Math.round(f * 100)}%`, cssW - padR + 8, y + 4);
       }
@@ -1918,7 +2004,7 @@ function renderPriceChart() {
         : (pt.isWaiting ? "#8b5cf6" : (pt.price <= avgP * 0.85 ? "#38bdf8" : (pt.price >= avgP * 1.18 ? "#f97316" : "#64748b")));
 
       ctx.fillStyle = baseCol;
-      ctx.globalAlpha = isHov ? 1.0 : (pt.isPlanned ? (isPlugged ? 0.92 : 0.68) : (pt.isWaiting ? 0.42 : 0.62));
+      ctx.globalAlpha = isHov ? 1.0 : (pt.isPlanned ? (isPlugged ? 0.92 : 0.68) : (pt.isWaiting ? (isLightTheme() ? 0.6 : 0.42) : 0.62));
       ctx.beginPath();
       if (ctx.roundRect) {
         ctx.roundRect(bx, topY, bw, bh, [5, 5, 2, 2]);
@@ -1943,7 +2029,7 @@ function renderPriceChart() {
       }
 
       if (isHov) {
-        ctx.strokeStyle = "#ffffff";
+        ctx.strokeStyle = cssVar("--tx-ffffff");
         ctx.lineWidth = 1.5;
         ctx.stroke();
       }
@@ -1961,7 +2047,7 @@ function renderPriceChart() {
             ? (i === 0 || (pt.minNum === 0 && pt.hourNum % (chartRangeHours >= 36 ? 4 : (chartRangeHours >= 24 ? 3 : 2)) === 0))
             : (i === 0 || i % (points.length > 26 ? 3 : 2) === 0));
       if (showLbl) {
-        ctx.fillStyle = i === 0 ? "#38bdf8" : "#94a3b8";
+        ctx.fillStyle = i === 0 ? cssVar("--tx-38bdf8") : cssVar("--tx-94a3b8");
         ctx.font = isNarrow ? "10px system-ui, sans-serif" : "11px system-ui, sans-serif";
         ctx.textAlign = (isNarrow && i === 0) ? "left" : "center";
         const lbl = i === 0 ? "Nu" : (chartRangeHours >= 168 ? pt.dayShort : `${String(pt.hourNum).padStart(2, "0")}:00`);
@@ -1972,12 +2058,12 @@ function renderPriceChart() {
     ctx.font = "bold 10.5px system-ui, sans-serif";
     ctx.textAlign = "left";
     if (safeX != null) {
-      ctx.fillStyle = "#7dd3fc";
+      ctx.fillStyle = cssVar("--tx-7dd3fc");
       ctx.fillText("🛡️ Tryg", Math.min(cssW - padR - 52, Math.max(padL + 2, safeX)), padT + 12);
     }
     if (cheapX != null) {
       const ly = (safeX != null && Math.abs(cheapX - safeX) < 60) ? padT + 25 : padT + 12;
-      ctx.fillStyle = "#86efac";
+      ctx.fillStyle = cssVar("--tx-86efac");
       ctx.fillText("⭐ Billigst", Math.min(cssW - padR - 64, Math.max(padL + 2, cheapX)), ly);
     }
 
@@ -1994,7 +2080,7 @@ function renderPriceChart() {
       ctx.restore();
     }
 
-    ctx.strokeStyle = "#a5b4fc";
+    ctx.strokeStyle = cssVar("--tx-a5b4fc");
     ctx.lineWidth = 2.4;
     ctx.beginPath();
     points.forEach((pt, i) => {
@@ -2011,7 +2097,7 @@ function renderPriceChart() {
       const cy = ySoc(pt.soc);
       ctx.save();
       ctx.setLineDash([3, 3]);
-      ctx.strokeStyle = "rgba(248, 250, 252, 0.55)";
+      ctx.strokeStyle = cssRgba("--rgb-255-255-255", 0.55);
       ctx.lineWidth = 1.2;
       ctx.beginPath();
       ctx.moveTo(cx, padT);
@@ -2019,8 +2105,8 @@ function renderPriceChart() {
       ctx.stroke();
       ctx.restore();
 
-      ctx.fillStyle = "#a5b4fc";
-      ctx.strokeStyle = "#0b1120";
+      ctx.fillStyle = cssVar("--tx-a5b4fc");
+      ctx.strokeStyle = cssVar("--bgx-0b1120");
       ctx.lineWidth = 2;
       ctx.beginPath();
       ctx.arc(cx, cy, 4.5, 0, Math.PI * 2);
@@ -2049,8 +2135,8 @@ function renderPriceChart() {
       <div class="chart-tt-time">${pt.tomorrow ? "I morgen" : "I dag"} kl. ${pt.start} – ${pt.end}</div>
       <div class="chart-tt-row"><span>Elpris</span><strong>${fmtKr(pt.price)}/kWh</strong></div>
       <div class="chart-tt-row"><span>Niveau</span><span class="muted">${diffTxt}</span></div>
-      <div class="chart-tt-row"><span>Forventet batteri</span><strong style="color:#a5b4fc">${pt.soc} %</strong></div>
-      <div class="chart-tt-badge ${pt.isPlanned ? "plan" : "idle"}" style="${pt.isThrottled ? "background:rgba(245,158,11,.22);color:#fcd34d" : (pt.isWaiting ? "background:rgba(167,139,250,.22);color:#ddd6fe" : "")}">${pt.isPlanned ? (pt.isThrottled ? `🔽 ${isPlugged ? "Reduceret ladning" : "Forventet reduceret ladning"} (~${pt.plannedAmps} A · ${String(pt.plannedKw).replace(".", ",")} kW)` : `⚡ ${isPlugged ? "Fuld ladning" : "Forventet fuld ladning"} (${pt.plannedAmps || 16} A · ${String(pt.plannedKw || 11).replace(".", ",")} kW)`) : (pt.isWaiting ? "⏸️ Venter på billigere strøm (pause i planen)" : "Ikke planlagt i denne periode")}</div>
+      <div class="chart-tt-row"><span>Forventet batteri</span><strong style="color:var(--tx-a5b4fc)">${pt.soc} %</strong></div>
+      <div class="chart-tt-badge ${pt.isPlanned ? "plan" : "idle"}" style="${pt.isThrottled ? "background:rgba(245,158,11,.22);color:var(--tx-fcd34d)" : (pt.isWaiting ? "background:rgba(167,139,250,.22);color:var(--tx-ddd6fe)" : "")}">${pt.isPlanned ? (pt.isThrottled ? `🔽 ${isPlugged ? "Reduceret ladning" : "Forventet reduceret ladning"} (~${pt.plannedAmps} A · ${String(pt.plannedKw).replace(".", ",")} kW)` : `⚡ ${isPlugged ? "Fuld ladning" : "Forventet fuld ladning"} (${pt.plannedAmps || 16} A · ${String(pt.plannedKw || 11).replace(".", ",")} kW)`) : (pt.isWaiting ? "⏸️ Venter på billigere strøm (pause i planen)" : "Ikke planlagt i denne periode")}</div>
     `;
     tip.classList.remove("hidden");
     const cx = padL + idx * stepX + stepX / 2;
@@ -2069,7 +2155,7 @@ function renderPriceChart() {
     headEl.textContent = !isPlugged
       ? `${firstVehicle.name}: Ikke tilsluttet — viser elpriser og forventet batteri`
       : (blocks.length
-        ? `${firstVehicle.name}: ${blocks.length} planlagt(e) ladeblok(ke) · ${firstVehicle.planned_kwh || 0} kWh · forventet pris ${firstVehicle.planned_cost != null ? firstVehicle.planned_cost.toFixed(2) + " kr" : "–"} · klar kl. ${firstVehicle.ready_by}`
+        ? `${firstVehicle.name}: ${blocks.length === 1 ? "1 planlagt ladeperiode" : `${blocks.length} planlagte ladeperioder`} · ${fmtNum(firstVehicle.planned_kwh || 0, 1)} kWh · forventet pris ${firstVehicle.planned_cost != null ? fmtKr(firstVehicle.planned_cost) : "–"} · klar kl. ${firstVehicle.ready_by}`
         : `${firstVehicle.name}: Ingen net-ladeblokke planlagt lige nu (mål ${Math.round(targetSoc)} % · tilstand: ${firstVehicle.charge_mode})`);
   }
   if (blocksEl) {
@@ -2141,7 +2227,7 @@ function renderDevices() {
   const vList = document.getElementById("vehicles-list");
   vList.innerHTML = Object.values(state.vehicles || {}).map((v) => `
     <div class="list-item" style="flex-wrap:wrap;gap:8px">
-      <div><strong>${v.name}</strong> <span class="pill">${v.chemistry.toUpperCase()}</span> ${v.api_driver && v.api_driver !== "manual" ? `<span class="badge-native">${v.api_driver}</span>` : ""}<div class="muted small">${v.capacity_kwh} kWh · SoC ${Math.round(v.soc || 0)}% ${v.range_km ? "· " + Math.round(v.range_km) + " km" : ""} ${v.rfid_tag ? "· RFID " + v.rfid_tag : ""}</div></div>
+      <div><strong>${v.name}</strong> <span class="pill">${v.chemistry.toUpperCase()}</span> ${v.api_driver && v.api_driver !== "manual" ? `<span class="badge-native">${v.api_driver}</span>` : ""}<div class="muted small">${fmtNum(v.capacity_kwh, 1)} kWh · batteri ${Math.round(v.soc || 0)} % ${v.range_km ? "· " + Math.round(v.range_km) + " km" : ""} ${v.rfid_tag ? "· ladebrik " + escapeHtml(v.rfid_tag) : ""}</div></div>
       <div style="display:flex;gap:6px;flex-wrap:wrap">
         ${currentUser.role === "admin" ? `<button class="btn ghost small" onclick="openEditVehicle('${v.id}')">✏️ Redigér model</button>` : ""}
         ${v.api_driver && v.api_driver !== "manual" ? `<button class="btn ghost small" onclick="syncVehicle('${v.id}', false)">🔄 Sync</button>` : ""}
@@ -2154,7 +2240,7 @@ function renderDevices() {
   const cList = document.getElementById("chargers-list");
   cList.innerHTML = Object.values(state.chargers || {}).map((c) => `
     <div class="list-item">
-      <div><strong>${c.name}</strong> <span class="pill">${c.driver}</span><div class="muted small">Maks ${c.max_current} A · ${c.phases} faser · Sikring ${c.main_fuse_a} A · ${c.state}</div></div>
+      <div><strong>${c.name}</strong> <span class="pill">${escapeHtml(driverLabel(c.driver))}</span><div class="muted small">Maks ${c.max_current} A · ${c.phases} faser · Sikring ${c.main_fuse_a} A · ${chargerStateLabel(c.state)}</div></div>
       ${currentUser.role === "admin" ? `<button class="btn danger small" onclick="delCharger('${c.id}')">Slet</button>` : ""}
     </div>
   `).join("");
@@ -2226,7 +2312,7 @@ let cachedTrips = [];
 let cachedHistSummary = null;
 let histChartMode = "kwh";
 
-const DRY_RUN_CONFIRM_MSG = "⚠️ ADVARSEL: Hvis du slår Prøvekørsel (Dry-Run) til, BLIVER BILEN IKKE LADET automatisk!\n\nEV Ledger simulerer kun ladeplaner og sender ingen start-, stop- eller ampere-kommandoer til ladeboksen.\n\nEr du sikker på, at du vil slå Dry-Run til?";
+const DRY_RUN_CONFIRM_MSG = "⚠️ ADVARSEL: Hvis du slår Prøvekørsel til, BLIVER BILEN IKKE LADET automatisk!\n\nEV Ledger simulerer kun ladeplaner og sender ingen start-, stop- eller ampere-kommandoer til ladeboksen.\n\nEr du sikker på, at du vil slå Dry-Run til?";
 
 document.getElementById("s-dry-run")?.addEventListener("change", (e) => {
   if (e.target.checked && !confirm(DRY_RUN_CONFIRM_MSG)) {
@@ -2264,19 +2350,19 @@ async function loadRefundReport(month = "") {
         <td>${g.kwh.toFixed(1).replace(".", ",")} kWh</td>
         <td>${g.grid_kwh.toFixed(1).replace(".", ",")} kWh</td>
         <td>${g.cost_kr.toFixed(2).replace(".", ",")} kr</td>
-        <td style="color:#4ade80;font-weight:700">-${g.refund_kr.toFixed(2).replace(".", ",")} kr</td>
+        <td style="color:var(--tx-4ade80);font-weight:700">-${g.refund_kr.toFixed(2).replace(".", ",")} kr</td>
         <td><strong>${g.net_cost_kr.toFixed(2).replace(".", ",")} kr</strong></td>
       </tr>
-    `).join("") || `<tr><td colspan="9" class="muted">Ingen opladninger i ${escapeHtml(rep.month)}.</td></tr>`;
+    `).join("") || `<tr><td colspan="9" class="muted">Ingen opladninger i ${escapeHtml(fmtMonthDa(rep.month))}.</td></tr>`;
     const offBanner = !rep.refund_enabled
-      ? `<div style="margin-bottom:10px;padding:9px 12px;border-radius:10px;background:rgba(148,163,184,.12);border:1px solid rgba(148,163,184,.28);font-size:12.5px;color:#cbd5e1">ℹ️ <strong>Dansk elrefusion er slået fra</strong> (forventes først tilbage i 2028). Du kan stadig se månedlig afregning pr. bil/RFID og slå refusion til igen under <em>Indstillinger → Styring</em>.</div>`
+      ? `<div style="margin-bottom:10px;padding:9px 12px;border-radius:10px;background:rgba(148,163,184,.12);border:1px solid rgba(148,163,184,.28);font-size:12.5px;color:var(--tx-cbd5e1)">ℹ️ <strong>Dansk elrefusion er slået fra</strong> (forventes først tilbage i 2028). Du kan stadig se månedlig afregning pr. bil/RFID og slå refusion til igen under <em>Indstillinger → Styring</em>.</div>`
       : "";
     body.innerHTML = `
       ${offBanner}
       <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(160px,1fr));gap:10px;margin-bottom:12px">
         <div class="dep-card"><div class="muted small">Total opladet</div><strong style="font-size:18px">${rep.total_kwh.toFixed(1).replace(".", ",")} kWh</strong></div>
-        <div class="dep-card"><div class="muted small">Elnet (refusionsberettiget)</div><strong style="font-size:18px;color:#38bdf8">${rep.total_grid_kwh.toFixed(1).replace(".", ",")} kWh</strong></div>
-        <div class="dep-card"><div class="muted small">${rep.refund_enabled ? `Elrefusion (${rep.refund_rate_kr.toFixed(2).replace(".", ",")} kr/kWh)` : "Elrefusion (slået fra)"}</div><strong style="font-size:18px;color:${rep.refund_enabled ? "#4ade80" : "#94a3b8"}">-${rep.total_refund_kr.toFixed(2).replace(".", ",")} kr</strong></div>
+        <div class="dep-card"><div class="muted small">Elnet (refusionsberettiget)</div><strong style="font-size:18px;color:var(--tx-38bdf8)">${rep.total_grid_kwh.toFixed(1).replace(".", ",")} kWh</strong></div>
+        <div class="dep-card"><div class="muted small">${rep.refund_enabled ? `Elrefusion (${rep.refund_rate_kr.toFixed(2).replace(".", ",")} kr/kWh)` : "Elrefusion (slået fra)"}</div><strong style="font-size:18px;color:${rep.refund_enabled ? "var(--tx-4ade80)" : "var(--tx-94a3b8)"}">${rep.total_refund_kr > 0.004 ? "−" : ""}${fmtNum(rep.total_refund_kr, 2)} kr</strong></div>
         <div class="dep-card"><div class="muted small">Netto udgift</div><strong style="font-size:18px">${rep.net_cost_kr.toFixed(2).replace(".", ",")} kr</strong></div>
       </div>
       <div class="table-wrap"><table><thead><tr><th>Bil</th><th>Type</th><th>RFID</th><th>Ladninger</th><th>Total kWh</th><th>Elnet kWh</th><th>Brutto</th><th>Elrefusion</th><th>Netto</th></tr></thead><tbody>${rows}</tbody></table></div>
@@ -2326,17 +2412,17 @@ async function loadBusinessReport(keepSel = true) {
     if (printBtn) printBtn.href = `api/reports/business/print${qAfter ? `?${qAfter}` : ""}`;
     if (csvBtn) csvBtn.href = `api/reports/business.csv${qAfter ? `?${qAfter}` : ""}`;
     const badge = document.getElementById("biz-period-badge");
-    if (badge) badge.textContent = `Rapportperiode: ${rep.period_from} → ${rep.period_to}`;
+    if (badge) badge.textContent = `Rapportperiode: ${fmtDateDa(rep.period_from)} – ${fmtDateDa(rep.period_to)}`;
 
     const tot = rep.totals || { trips: 0, km: 0, reimbursement_kr: 0, cost_kr: 0, net_kr: 0 };
-    const fmt = (n) => Number(n || 0).toFixed(2).replace(".", ",");
+    const fmt = (n) => fmtNum(Number(n || 0), 2);
     const yrRows = (rep.by_year || []).map((y) => `
       <tr>
         <td><strong>${y.year}</strong></td>
         <td>${y.trips}</td>
         <td>${Number(y.km).toFixed(1).replace(".", ",")} km</td>
-        <td style="color:#4ade80;font-weight:700">+${fmt(y.reimbursement_kr)} kr</td>
-        <td style="color:#f87171">-${fmt(y.cost_kr)} kr</td>
+        <td style="color:var(--tx-4ade80);font-weight:700">+${fmt(y.reimbursement_kr)} kr</td>
+        <td style="color:var(--tx-f87171)">-${fmt(y.cost_kr)} kr</td>
         <td><strong>${fmt(y.net_kr)} kr</strong></td>
       </tr>
     `).join("") || `<tr><td colspan="6" class="muted">Ingen firmakørsel registreret endnu.</td></tr>`;
@@ -2346,8 +2432,8 @@ async function loadBusinessReport(keepSel = true) {
         <td><strong>${m.ym}</strong></td>
         <td>${m.trips}</td>
         <td>${Number(m.km).toFixed(1).replace(".", ",")} km</td>
-        <td style="color:#4ade80;font-weight:700">+${fmt(m.reimbursement_kr)} kr</td>
-        <td style="color:#f87171">-${fmt(m.cost_kr)} kr</td>
+        <td style="color:var(--tx-4ade80);font-weight:700">+${fmt(m.reimbursement_kr)} kr</td>
+        <td style="color:var(--tx-f87171)">${Number(m.cost_kr) > 0.004 ? "−" : ""}${fmt(m.cost_kr)} kr</td>
         <td><strong>${fmt(m.net_kr)} kr</strong></td>
       </tr>
     `).join("") || `<tr><td colspan="6" class="muted">Ingen månedlige data endnu.</td></tr>`;
@@ -2360,8 +2446,8 @@ async function loadBusinessReport(keepSel = true) {
         <td>${t.business_purpose || "–"}</td>
         <td><strong>${Number(t.distance_km).toFixed(1).replace(".", ",")} km</strong></td>
         <td>${fmt(t.reimbursement_rate_kr)} kr/km</td>
-        <td style="color:#f87171">-${fmt(t.trip_cost_kr)} kr</td>
-        <td style="color:#4ade80;font-weight:700">+${fmt(t.reimbursement_kr)} kr</td>
+        <td style="color:var(--tx-f87171)">-${fmt(t.trip_cost_kr)} kr</td>
+        <td style="color:var(--tx-4ade80);font-weight:700">+${fmt(t.reimbursement_kr)} kr</td>
         <td><strong>${fmt(t.net_kr)} kr</strong></td>
         <td><button type="button" class="btn ghost small" onclick="openBizModal('${t.id}')">✏️</button></td>
       </tr>
@@ -2370,9 +2456,9 @@ async function loadBusinessReport(keepSel = true) {
     body.innerHTML = `
       <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:10px;margin-bottom:14px">
         <div class="dep-card"><div class="muted small">Firmature i periode</div><strong style="font-size:18px">${tot.trips} (${Number(tot.km).toFixed(1).replace(".", ",")} km)</strong></div>
-        <div class="dep-card"><div class="muted small">Fået retur fra arbejdsgiver</div><strong style="font-size:18px;color:#4ade80">+${fmt(tot.reimbursement_kr)} kr</strong></div>
-        <div class="dep-card"><div class="muted small">Strømudgift (kørsel)</div><strong style="font-size:18px;color:#f87171">-${fmt(tot.cost_kr)} kr</strong></div>
-        <div class="dep-card"><div class="muted small">Netto overskud</div><strong style="font-size:18px;color:#38bdf8">${fmt(tot.net_kr)} kr</strong></div>
+        <div class="dep-card"><div class="muted small">Fået retur fra arbejdsgiver</div><strong style="font-size:18px;color:var(--tx-4ade80)">+${fmt(tot.reimbursement_kr)} kr</strong></div>
+        <div class="dep-card"><div class="muted small">Strømudgift (kørsel)</div><strong style="font-size:18px;color:var(--tx-f87171)">${Number(tot.cost_kr) > 0.004 ? "−" : ""}${fmt(tot.cost_kr)} kr</strong></div>
+        <div class="dep-card"><div class="muted small">Netto overskud</div><strong style="font-size:18px;color:var(--tx-38bdf8)">${fmt(tot.net_kr)} kr</strong></div>
       </div>
       <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(min(320px,100%),1fr));gap:14px;margin-bottom:16px">
         <div>
@@ -2384,7 +2470,7 @@ async function loadBusinessReport(keepSel = true) {
           <div class="table-wrap" style="max-height:260px;overflow-y:auto"><table><thead><tr><th>Måned</th><th>Ture</th><th>Km</th><th>Retur</th><th>Strøm</th><th>Netto</th></tr></thead><tbody>${moRows}</tbody></table></div>
         </div>
       </div>
-      <h3 style="margin:0 0 8px;font-size:14px">🧾 Firmature i valgte periode (${rep.period_from} → ${rep.period_to})</h3>
+      <h3 style="margin:0 0 8px;font-size:14px">🧾 Firmature i valgte periode (${fmtDateDa(rep.period_from)} – ${fmtDateDa(rep.period_to)})</h3>
       <div class="table-wrap"><table><thead><tr><th>Dato</th><th>Bil</th><th>Arbejdsgiver</th><th>Formål</th><th>Km</th><th>Sats</th><th>Strøm</th><th>Retur</th><th>Netto</th><th></th></tr></thead><tbody>${tripRows}</tbody></table></div>
     `;
   } catch (e) {
@@ -2579,15 +2665,15 @@ function renderHistoryView() {
   const lbl = document.getElementById("hist-period-label");
   if (lbl) {
     const pTxt = yr === "all" ? "Alle år" : (mo === "all" ? `Hele ${yr}` : `${MONTHS_DA[Number(mo) - 1]} ${yr}`);
-    lbl.textContent = `${pTxt} · ${fSessions.length} ladninger · ${fTrips.length} ture`;
+    lbl.textContent = `${pTxt} · ${fSessions.length} ${fSessions.length === 1 ? "ladning" : "ladninger"} · ${fTrips.length} ${fTrips.length === 1 ? "tur" : "ture"}`;
   }
 
   document.getElementById("hist-kwh").textContent = `${totKwh.toLocaleString("da-DK", { maximumFractionDigits: 1 })} kWh`;
-  document.getElementById("hist-sessions").textContent = `${fSessions.length} ladesessioner`;
+  document.getElementById("hist-sessions").textContent = `${fSessions.length} ${fSessions.length === 1 ? "ladesession" : "ladesessioner"}`;
   document.getElementById("hist-cost").textContent = `${totCost.toLocaleString("da-DK", { maximumFractionDigits: 0 })} kr`;
   document.getElementById("hist-avg").textContent = `Gns.: ${avgKr.toFixed(2).replace(".", ",")} kr/kWh`;
   document.getElementById("hist-km").textContent = `${totKm.toLocaleString("da-DK", { maximumFractionDigits: 0 })} km`;
-  document.getElementById("hist-trips").textContent = `${fTrips.length} køreture`;
+  document.getElementById("hist-trips").textContent = `${fTrips.length} ${fTrips.length === 1 ? "køretur" : "køreture"}`;
   document.getElementById("hist-odo").textContent = odo ? `${Math.round(odo).toLocaleString("da-DK")} km` : "–";
   const whEl = document.getElementById("hist-whkm");
   if (whEl) whEl.textContent = totKm > 10 ? `Energiudgift: ${krPerKm}` : "Km-tæller";
@@ -2845,11 +2931,11 @@ function renderHistoryChart(fSessions, fTrips, yr, mo, MONTHS_DA) {
 
     [0, 0.5, 1].forEach((f) => {
       const y = padT + plotH * (1 - f);
-      ctx.strokeStyle = f === 0 ? "rgba(255,255,255,0.16)" : "rgba(255,255,255,0.06)";
+      ctx.strokeStyle = f === 0 ? cssRgba("--rgb-255-255-255", 0.16) : cssRgba("--rgb-255-255-255", 0.06);
       ctx.beginPath(); ctx.moveTo(padL, y); ctx.lineTo(cssW - padR, y); ctx.stroke();
-      ctx.fillStyle = "#94a3b8";
+      ctx.fillStyle = cssVar("--tx-94a3b8");
       ctx.textAlign = "right";
-      ctx.fillText(`${Math.round(maxV * f)} ${unitLbl}`, padL - 8, y + 4);
+      ctx.fillText(`${fmtNum(maxV * f, maxV < 10 ? 1 : 0)} ${unitLbl}`, padL - 8, y + 4);
     });
 
     buckets.forEach((b, i) => {
@@ -2871,7 +2957,7 @@ function renderHistoryChart(fSessions, fTrips, yr, mo, MONTHS_DA) {
         ctx.fill();
         ctx.globalAlpha = 1.0;
         if (isHov) {
-          ctx.strokeStyle = "#ffffff";
+          ctx.strokeStyle = cssVar("--tx-ffffff");
           ctx.lineWidth = 1.5;
           ctx.stroke();
         }
@@ -2879,7 +2965,7 @@ function renderHistoryChart(fSessions, fTrips, yr, mo, MONTHS_DA) {
 
       const lblStep = buckets.length > 20 ? 3 : (buckets.length > 14 ? 2 : 1);
       if (i % lblStep === 0 || i === buckets.length - 1) {
-        ctx.fillStyle = isHov ? "#f8fafc" : "#94a3b8";
+        ctx.fillStyle = isHov ? cssVar("--tx-f8fafc") : cssVar("--tx-94a3b8");
         ctx.textAlign = "center";
         ctx.fillText(b.label, x0 + stepX / 2, cssH - 10);
       }
@@ -2897,9 +2983,9 @@ function renderHistoryChart(fSessions, fTrips, yr, mo, MONTHS_DA) {
     const avg = b.kwh > 0 ? (b.cost / b.kwh).toFixed(2).replace(".", ",") + " kr/kWh" : "–";
     tip.innerHTML = `
       <div class="chart-tt-time">${b.title}</div>
-      <div class="chart-tt-row"><span>Ladet</span><strong style="color:#4ade80">${b.kwh.toFixed(1).replace(".", ",")} kWh (${b.nCharges})</strong></div>
-      <div class="chart-tt-row"><span>Pris</span><strong style="color:#38bdf8">${b.cost.toFixed(0)} kr (${avg})</strong></div>
-      <div class="chart-tt-row"><span>Kørt</span><strong style="color:#a78bfa">${b.km.toFixed(0)} km (${b.nTrips} ture)</strong></div>
+      <div class="chart-tt-row"><span>Ladet</span><strong style="color:var(--tx-4ade80)">${b.kwh.toFixed(1).replace(".", ",")} kWh (${b.nCharges})</strong></div>
+      <div class="chart-tt-row"><span>Pris</span><strong style="color:var(--tx-38bdf8)">${b.cost.toFixed(0)} kr (${avg})</strong></div>
+      <div class="chart-tt-row"><span>Kørt</span><strong style="color:var(--tx-a78bfa)">${b.km.toFixed(0)} km (${b.nTrips} ture)</strong></div>
     `;
     tip.classList.remove("hidden");
     const cx = padL + idx * stepX + stepX / 2;
@@ -2959,14 +3045,14 @@ async function loadSettings() {
 
   document.getElementById("apikeys-list").innerHTML = keys.map((k) => `
     <div class="list-item">
-      <div><strong>${k.name}</strong> <span class="pill ${k.role === "agent" ? "blue" : ""}">${k.role === "agent" ? "agent · kun læsning" : k.role}</span> <span class="muted small">(${k.prefix}…)</span></div>
+      <div><strong>${k.name}</strong> <span class="pill ${k.role === "agent" ? "blue" : ""}">${k.role === "agent" ? "agent · kun læsning" : roleLabel(k.role)}</span> <span class="muted small">(${k.prefix}…)</span></div>
       <button class="btn danger small" onclick="delKey('${k.id}')">Fjern</button>
     </div>
   `).join("") || `<div class="muted small">Ingen API-nøgler oprettet endnu.</div>`;
 
   document.getElementById("users-list").innerHTML = users.map((u) => `
     <div class="list-item">
-      <div><strong>${u.display_name || u.username}</strong> <span class="pill">${u.role}</span> ${u.rfid_tag ? `<span class="muted small">RFID: ${u.rfid_tag}</span>` : ""}</div>
+      <div><strong>${u.display_name || u.username}</strong> <span class="pill">${roleLabel(u.role)}</span> ${u.rfid_tag ? `<span class="muted small">RFID: ${u.rfid_tag}</span>` : ""}</div>
       ${u.id !== currentUser.id ? `<button class="btn danger small" onclick="delUser('${u.id}')">Slet</button>` : `<span class="muted small">Dig</span>`}
     </div>
   `).join("");
@@ -3343,7 +3429,7 @@ async function loadCatalogTab() {
   try {
     const sum = await api("/api/catalog/summary");
     document.getElementById("cat-stats").textContent =
-      `${sum.ev_models_count} elbilmodeller · ${sum.vehicle_api_templates_count} bil-API'er · ${sum.charger_products_count} ladebokse (${sum.charger_templates_count} templates) · ${sum.meter_products_count} solceller/målere (${sum.meter_templates_count} templates)`;
+      `${sum.ev_models_count} elbilmodeller · ${sum.vehicle_api_templates_count} bil-API'er · ${sum.charger_products_count} ladebokse (${sum.charger_templates_count} skabeloner) · ${sum.meter_products_count} solceller/målere (${sum.meter_templates_count} templates)`;
     if (!cachedVehicleApis.length) {
       cachedVehicleApis = await api("/api/catalog/vehicle-apis");
     }
@@ -3579,7 +3665,7 @@ window.openDeviceWizard = (kind, tpl) => {
           </div>
         `;
       } catch (err) {
-        out.innerHTML = `<span class="muted small" style="color:#f87171">${escapeHtml(err.message)}</span>`;
+        out.innerHTML = `<span class="muted small" style="color:var(--tx-f87171)">${escapeHtml(err.message)}</span>`;
       }
     };
   }
@@ -4137,7 +4223,7 @@ window.checkSystemUpdate = async () => {
       list.innerHTML = `<h3 class="small muted" style="margin-bottom:8px">Seneste ændringer på GitHub</h3>` +
         (d.commits || []).map((c) => {
           const dt = c.date ? new Date(c.date).toLocaleString("da-DK", { day: "2-digit", month: "2-digit", hour: "2-digit", minute: "2-digit" }) : "";
-          return `<div style="display:flex;justify-content:space-between;gap:10px;padding:7px 10px;border-radius:10px;background:rgba(15,23,42,.55);border:1px solid rgba(148,163,184,.14);margin-bottom:6px;font-size:12.5px"><span><code style="color:#7dd3fc">${escapeHtml(c.sha)}</code> ${escapeHtml(c.message)}</span><span class="muted small" style="white-space:nowrap">${dt}</span></div>`;
+          return `<div style="display:flex;justify-content:space-between;gap:10px;padding:7px 10px;border-radius:10px;background:rgba(var(--rgb-15-23-42), .55);border:1px solid rgba(148,163,184,.14);margin-bottom:6px;font-size:12.5px"><span><code style="color:var(--tx-7dd3fc)">${escapeHtml(c.sha)}</code> ${escapeHtml(c.message)}</span><span class="muted small" style="white-space:nowrap">${dt}</span></div>`;
         }).join("");
     }
   } catch (err) {
@@ -4153,7 +4239,7 @@ window.applySystemUpdate = async () => {
   if (btn) { btn.disabled = true; btn.textContent = "⏳ Henter og installerer…"; }
   try {
     const res = await api("/api/system/update/apply", { method: "POST" });
-    if (info) info.innerHTML = `<div class="alert" style="border-color:rgba(74,222,128,.5);color:#bbf7d0">✅ Opdateret til <code>${escapeHtml(res.commit || "main")}</code>! Genstarter serveren — siden genindlæses automatisk om 6 sekunder…</div>`;
+    if (info) info.innerHTML = `<div class="alert" style="border-color:rgba(74,222,128,.5);color:var(--tx-bbf7d0)">✅ Opdateret til <code>${escapeHtml(res.commit || "main")}</code>! Genstarter serveren — siden genindlæses automatisk om 6 sekunder…</div>`;
     setTimeout(() => window.location.reload(), 6500);
   } catch (err) {
     if (btn) { btn.disabled = false; btn.textContent = "⬇️ Opdatér og genstart nu"; }
@@ -4188,7 +4274,7 @@ window.centerMapOnCar = () => {
 
 window.refreshMapAfir = async () => {
   const badge = document.getElementById("map-afir-badge");
-  if (badge) badge.textContent = "⏳ Opdaterer AFIR…";
+  if (badge) badge.textContent = "Opdaterer ladestandere…";
   try {
     await api("/api/map/chargers/refresh", { method: "POST" });
     setTimeout(() => window.reloadMapChargers(), 3000);
@@ -4232,8 +4318,8 @@ window.reloadMapChargers = async () => {
     const af = res.afir || {};
     if (badge) {
       badge.textContent = af.loading
-        ? `⏳ Henter AFIR… (${af.sites || 0} steder)`
-        : `⚡ ${(af.sites || 0).toLocaleString("da-DK")} DK-ladesteder · ${(af.superchargers || 0).toLocaleString("da-DK")} SC`;
+        ? `Henter ladestandere… (${af.sites || 0} fundet)`
+        : `⚡ ${(af.sites || 0).toLocaleString("da-DK")} DK-ladesteder · ${(af.superchargers || 0).toLocaleString("da-DK")} Tesla-ladere`;
     }
     const fmtKr = (v) => Number(v).toFixed(2).replace(".", ",");
     for (const st of (res.stations || [])) {
@@ -4243,7 +4329,7 @@ window.reloadMapChargers = async () => {
       const icon = L.divIcon({
         className: "",
         iconSize: [1, 1],
-        html: `<div style="transform:translate(-50%,-50%);display:flex;align-items:center;gap:3px;width:max-content;padding:2px 7px 2px 4px;border-radius:999px;background:${col};color:#fff;font:700 11px/1.2 system-ui,sans-serif;box-shadow:0 2px 8px rgba(0,0,0,.5);border:1.5px solid #fff;white-space:nowrap">⚡${escapeHtml(lbl)}</div>`,
+        html: `<div style="transform:translate(-50%,-50%);display:flex;align-items:center;gap:3px;width:max-content;padding:2px 7px 2px 4px;border-radius:999px;background:${col};color:var(--tx-fff);font:700 11px/1.2 system-ui,sans-serif;box-shadow:0 2px 8px rgba(0,0,0,.5);border:1.5px solid #fff;white-space:nowrap">⚡${escapeHtml(lbl)}</div>`,
       });
       const priceHtml = hasPrice
         ? `<div style="font-size:15px;font-weight:800;margin:4px 0">${Number(st.price) === 0 ? "Gratis" : `${fmtKr(st.price)} kr/kWh`}</div>`
@@ -4259,7 +4345,7 @@ window.reloadMapChargers = async () => {
         ${plugs ? `<div style="font-size:11px;opacity:.72;margin-top:2px">${escapeHtml(plugs)}</div>` : ""}
         <div style="display:flex;justify-content:space-between;align-items:center;margin-top:8px">
           <span style="font-size:11px;opacity:.7">${st.distance_km != null ? `${Number(st.distance_km).toFixed(1).replace(".", ",")} km` : ""} · ${escapeHtml(st.feed || "")}</span>
-          <a href="https://www.google.com/maps/dir/?api=1&destination=${st.latitude},${st.longitude}" target="_blank" rel="noopener" style="padding:4px 10px;border-radius:999px;background:${col};color:#fff;font-weight:700;text-decoration:none;font-size:11.5px">Rute</a>
+          <a href="https://www.google.com/maps/dir/?api=1&destination=${st.latitude},${st.longitude}" target="_blank" rel="noopener" style="padding:4px 10px;border-radius:999px;background:${col};color:var(--tx-fff);font-weight:700;text-decoration:none;font-size:11.5px">Rute</a>
         </div>
       </div>`;
       L.marker([st.latitude, st.longitude], { icon }).bindPopup(popup).addTo(evlMapChargerLayer);
@@ -4306,7 +4392,7 @@ window.loadMapTab = async () => {
         const cIcon = L.divIcon({
           className: "",
           iconSize: [1, 1],
-          html: `<div style="transform:translate(-50%,-50%);display:flex;align-items:center;gap:5px;padding:5px 10px;border-radius:999px;background:rgba(14,165,233,.95);color:#fff;font:700 12px/1 system-ui,sans-serif;box-shadow:0 0 18px rgba(56,189,248,.75);border:2px solid #fff;white-space:nowrap">🚗 ${escapeHtml(v.name || "Bil")} · ${v.soc != null ? `${Math.round(v.soc)}%` : "–"}</div>`,
+          html: `<div style="transform:translate(-50%,-50%);display:flex;align-items:center;gap:5px;padding:5px 10px;border-radius:999px;background:rgba(14,165,233,.95);color:var(--tx-fff);font:700 12px/1 system-ui,sans-serif;box-shadow:0 0 18px rgba(56,189,248,.75);border:2px solid #fff;white-space:nowrap">🚗 ${escapeHtml(v.name || "Bil")} · ${v.soc != null ? `${Math.round(v.soc)}%` : "–"}</div>`,
         });
         L.marker([v.latitude, v.longitude], { icon: cIcon, zIndexOffset: 1000 })
           .bindPopup(`<strong>${escapeHtml(v.name)}</strong><br>Batteri: ${v.soc ?? "–"} % (${v.range_km ? Math.round(v.range_km) : "–"} km)<br>Gear: ${escapeHtml(v.shift_state || "P")}`)
@@ -4321,7 +4407,7 @@ window.loadMapTab = async () => {
           <div class="muted small">${hasGps ? `${Number(v.latitude).toFixed(4)}, ${Number(v.longitude).toFixed(4)} · Gear ${escapeHtml(v.shift_state || "P")}` : "Afventer GPS-position"}</div>
         </div>
         <div style="text-align:right">
-          <strong style="color:#4ade80">${v.soc != null ? `${Math.round(v.soc)} %` : "–"}</strong>
+          <strong style="color:var(--tx-4ade80)">${v.soc != null ? `${Math.round(v.soc)} %` : "–"}</strong>
           <div class="muted small">${v.range_km != null ? `${Math.round(v.range_km)} km` : ""}</div>
         </div>
       </div>`;
@@ -4335,7 +4421,7 @@ window.loadMapTab = async () => {
       const dt = t.started_at ? new Date(t.started_at).toLocaleString("da-DK", { day: "2-digit", month: "2-digit", hour: "2-digit", minute: "2-digit" }) : "";
       const hasGps = (Array.isArray(t.route) && t.route.length >= 2) || (t.start_lat != null && t.end_lat != null);
       const socTxt = t.start_soc != null && t.end_soc != null ? `${Math.round(t.start_soc)}% → ${Math.round(t.end_soc)}%` : "";
-      return `<button type="button" onclick="showTripOnMap(${idx})" style="text-align:left;padding:8px 10px;border-radius:10px;border:1px solid ${hasGps ? "rgba(56,189,248,.38)" : "rgba(148,163,184,.14)"};background:rgba(30,41,59,.55);color:#e2e8f0;cursor:pointer;display:flex;justify-content:space-between;align-items:center;gap:8px">
+      return `<button type="button" onclick="showTripOnMap(${idx})" style="text-align:left;padding:8px 10px;border-radius:10px;border:1px solid ${hasGps ? "rgba(56,189,248,.38)" : "rgba(148,163,184,.14)"};background:rgba(var(--rgb-30-41-59), .55);color:var(--tx-e2e8f0);cursor:pointer;display:flex;justify-content:space-between;align-items:center;gap:8px">
         <div>
           <div style="font-size:12px;font-weight:700">${hasGps ? "📍 " : ""}${Number(t.distance_km || 0).toFixed(1).replace(".", ",")} km <span class="muted" style="font-weight:500">· ${dt}</span></div>
           <div class="muted small">${socTxt}${t.outside_temp_c != null ? ` · ${Number(t.outside_temp_c).toFixed(0)} °C` : ""}</div>
@@ -4352,3 +4438,11 @@ window.loadMapTab = async () => {
 };
 
 init();
+
+// Redraw the canvas charts when the look changes (toggle or device setting).
+function redrawThemedCharts() {
+  try { if (pricesData) renderPriceChart(); } catch {}
+  try { if (historySummary || document.getElementById("hist-chart")) renderHistoryView(); } catch {}
+}
+document.addEventListener("evl-theme-change", redrawThemedCharts);
+window.matchMedia?.("(prefers-color-scheme: light)").addEventListener?.("change", redrawThemedCharts);

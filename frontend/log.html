@@ -2,28 +2,54 @@
 <html lang="da">
 <head>
 <meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <title>EV Ledger – hændelseslog</title>
+<link rel="icon" type="image/png" sizes="32x32" href="static/favicon-32.png" />
 <style>
-  :root { color-scheme: light dark; --bg:#0f172a; --fg:#e2e8f0; --mut:#94a3b8; --line:#1e293b; }
-  @media (prefers-color-scheme: light) { :root { --bg:#f8fafc; --fg:#0f172a; --mut:#475569; --line:#e2e8f0; } }
-  body { margin:0; font:14px/1.4 system-ui, sans-serif; background:var(--bg); color:var(--fg); }
-  header { position:sticky; top:0; background:var(--bg); padding:10px 12px; border-bottom:1px solid var(--line); display:flex; flex-wrap:wrap; gap:8px; align-items:center; }
-  header h1 { font-size:16px; margin:0 12px 0 0; }
-  select, input, button { font:inherit; padding:4px 8px; border-radius:6px; border:1px solid var(--line); background:transparent; color:inherit; }
-  table { border-collapse:collapse; width:100%; }
-  td { padding:4px 8px; border-bottom:1px solid var(--line); vertical-align:top; }
+  :root { color-scheme: dark; --bg:#0b1120; --card:#131b26; --fg:#e6edf7; --mut:#8ea1b8; --line:#243247; --chip:#192332; --accent:#34d399; }
+  :root[data-theme="light"] { color-scheme: light; --bg:#eef2f7; --card:#ffffff; --fg:#0f172a; --mut:#5b6b80; --line:#d5dde8; --chip:#f1f5f9; --accent:#059669; }
+  @media (prefers-color-scheme: light) { :root:not([data-theme="dark"]) { color-scheme: light; --bg:#eef2f7; --card:#ffffff; --fg:#0f172a; --mut:#5b6b80; --line:#d5dde8; --chip:#f1f5f9; --accent:#059669; } }
+  * { box-sizing: border-box; }
+  body { margin:0; font:14px/1.45 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; background:var(--bg); color:var(--fg); }
+  header { position:sticky; top:0; z-index:2; background:color-mix(in srgb, var(--bg) 92%, transparent); backdrop-filter:blur(12px); -webkit-backdrop-filter:blur(12px); padding:10px 14px; border-bottom:1px solid var(--line); display:flex; flex-wrap:wrap; gap:8px; align-items:center; }
+  header h1 { font-size:17px; margin:0 8px 0 0; }
+  .back { color:var(--accent); text-decoration:none; font-weight:700; margin-right:6px; }
+  select, input, button { font:inherit; padding:6px 10px; border-radius:10px; border:1px solid var(--line); background:var(--chip); color:inherit; min-height:34px; }
+  button { cursor:pointer; font-weight:600; }
+  label { display:inline-flex; gap:6px; align-items:center; color:var(--mut); }
+  label input { min-height:0; }
+  main { max-width:1260px; margin:0 auto; padding:12px 14px 40px; }
+  table { border-collapse:collapse; width:100%; table-layout:fixed; background:var(--card); border:1px solid var(--line); border-radius:14px; overflow:hidden; }
+  col.c-t { width:11.5em; } col.c-k { width:9.5em; } col.c-d { width:34%; }
+  td { padding:7px 10px; border-bottom:1px solid var(--line); vertical-align:top; overflow-wrap:anywhere; }
+  tr:last-child td { border-bottom:0; }
   td.t { white-space:nowrap; color:var(--mut); font-variant-numeric:tabular-nums; }
-  td.k { white-space:nowrap; font-weight:600; }
-  td.d { font-family:ui-monospace, monospace; font-size:12px; color:var(--mut); word-break:break-all; }
+  td.k { font-weight:700; }
+  td.d { font-family:ui-monospace, SFMono-Regular, Menlo, monospace; font-size:12px; color:var(--mut); }
   .command { color:#3b82f6; } .fault { color:#ef4444; } .watchdog { color:#f59e0b; } .decision { color:#16a34a; } .notify { color:#a855f7; }
-  #status { color:var(--mut); }
+  #status { color:var(--mut); margin-left:auto; }
+  @media (max-width: 720px) {
+    header h1 { flex:1 1 100%; }
+    #q { flex:1 1 140px; }
+    #status { flex:1 1 100%; margin-left:0; }
+    table, tbody, tr, td { display:block; width:100%; }
+    colgroup { display:none; }
+    table { border:0; background:transparent; }
+    tr { background:var(--card); border:1px solid var(--line); border-radius:12px; margin:0 0 8px; padding:8px 10px; display:grid; grid-template-columns:auto 1fr; column-gap:10px; }
+    td { border:0; padding:2px 0; }
+    td.t { grid-column:1; }
+    td.k { grid-column:2; text-align:right; }
+    td.m, td.d { grid-column:1 / -1; }
+    td.d { font-size:11.5px; }
+  }
 </style>
+<script>(function(){try{var t=localStorage.getItem("evl_theme");if(t==="light"||t==="dark")document.documentElement.setAttribute("data-theme",t);}catch(e){}})();</script>
 </head>
 <body>
 <header>
+  <a class="back" href="./">← EV Ledger</a>
   <h1>Hændelseslog</h1>
-  <select id="kind">
+  <select id="kind" aria-label="Vis">
     <option value="">Alle</option>
     <option value="command">Kommandoer</option>
     <option value="decision">Beslutninger</option>
@@ -32,21 +58,25 @@
     <option value="watchdog,fault,notify">Fejl og advarsler</option>
     <option value="session">Ladesessioner</option>
   </select>
-  <input id="q" placeholder="Søg" size="14">
-  <select id="limit"><option>200</option><option selected>500</option><option>2000</option></select>
+  <input id="q" type="search" placeholder="Søg" size="14" aria-label="Søg i loggen">
+  <select id="limit" aria-label="Antal hændelser"><option>200</option><option selected>500</option><option>2000</option></select>
   <label><input type="checkbox" id="auto" checked> Opdatér selv</label>
   <button id="txt">Hent som tekst</button>
   <span id="status"></span>
 </header>
-<table><tbody id="rows"></tbody></table>
+<main><table><colgroup><col class="c-t"><col class="c-k"><col><col class="c-d"></colgroup><tbody id="rows"></tbody></table></main>
 <script>
 const $ = (id) => document.getElementById(id);
 function qs(extra) {
   const p = new URLSearchParams({ limit: $('limit').value, kind: $('kind').value, q: $('q').value, ...extra });
   return '/api/events?' + p.toString();
 }
+const KIND_DA = { command: 'Kommando', decision: 'Beslutning', plan: 'Plan', charger_state: 'Lader', vehicle_state: 'Bil', watchdog: 'Vagt', fault: 'Fejl', notify: 'Besked', session: 'Ladesession', startup: 'Opstart' };
+const pad = (n) => String(n).padStart(2, '0');
 function local(ts) {
-  try { return new Date(ts).toLocaleString('da-DK', { dateStyle: 'short', timeStyle: 'medium' }); } catch (e) { return ts; }
+  const d = new Date(ts);
+  if (isNaN(d)) return ts;
+  return `${pad(d.getDate())}.${pad(d.getMonth() + 1)}.${d.getFullYear()} ${pad(d.getHours())}:${pad(d.getMinutes())}:${pad(d.getSeconds())}`;
 }
 async function load() {
   try {
@@ -58,7 +88,7 @@ async function load() {
     for (const e of rows.slice().reverse()) {
       const tr = document.createElement('tr');
       const { ts, kind, msg, ...rest } = e;
-      for (const [cls, text] of [['t', local(ts)], ['k ' + kind, kind], ['', msg], ['d', JSON.stringify(rest)]]) {
+      for (const [cls, text] of [['t', local(ts)], ['k ' + kind, KIND_DA[kind] || kind], ['m', msg], ['d', JSON.stringify(rest)]]) {
         const td = document.createElement('td');
         td.className = cls;
         td.textContent = text;
@@ -66,7 +96,8 @@ async function load() {
       }
       body.appendChild(tr);
     }
-    $('status').textContent = rows.length + ' hændelser · ' + new Date().toLocaleTimeString('da-DK');
+    const now = new Date();
+    $('status').textContent = rows.length + ' hændelser · opdateret ' + pad(now.getHours()) + ':' + pad(now.getMinutes()) + ':' + pad(now.getSeconds());
   } catch (err) {
     $('status').textContent = 'Kunne ikke hente loggen: ' + err;
   }

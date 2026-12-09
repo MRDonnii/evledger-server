@@ -199,6 +199,11 @@ class Controller:
             return self._command(Action.STOP, now)
         return Action.NONE
 
+    def note_own_start(self, now: datetime) -> None:
+        """A start the engine sent itself outside decide() (the one start after a charger restart): the charging that
+        follows is ours, not a start from the app or the car."""
+        self.last_command, self.last_command_at, self.last_start_at = Action.START, now, now
+
     def start_wait(self, now: datetime) -> timedelta | None:
         """How long a wanted start still has to wait, or None when it may go now."""
         if self.desired_since is None:

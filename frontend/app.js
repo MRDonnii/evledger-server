@@ -2241,6 +2241,7 @@ function renderDevices() {
   cList.innerHTML = Object.values(state.chargers || {}).map((c) => `
     <div class="list-item">
       <div><strong>${c.name}</strong> <span class="pill">${escapeHtml(driverLabel(c.driver))}</span><div class="muted small">Maks ${c.max_current} A · ${c.phases} faser · Sikring ${c.main_fuse_a} A · ${chargerStateLabel(c.state)}</div></div>
+      ${c.driver === "zaptec" ? `<a class="btn ghost small" href="zaptec?c=${encodeURIComponent(c.id)}">⚡ Zaptec</a>` : ""}
       ${currentUser.role === "admin" ? `<button class="btn danger small" onclick="delCharger('${c.id}')">Slet</button>` : ""}
     </div>
   `).join("");
@@ -3024,6 +3025,8 @@ async function loadSettings() {
   document.getElementById("s-phase-switch").checked = (s.phase_switch_enabled || "1") === "1";
   const fuseBox = document.getElementById("s-fuse-protection");
   if (fuseBox) fuseBox.checked = (s.fuse_protection_enabled || "0") === "1";
+  const restartBox = document.getElementById("s-auto-restart");
+  if (restartBox) restartBox.checked = (s.auto_restart_charger_fault || "0") === "1";
   const notifyBox = document.getElementById("s-notify-targets");
   if (notifyBox) notifyBox.value = s.notify_targets || "";
   document.getElementById("s-phase-delay").value = s.phase_switch_delay_s || "180";
@@ -3313,6 +3316,7 @@ function setupForms() {
         ha_token: document.getElementById("s-ha-token").value,
         phase_switch_enabled: document.getElementById("s-phase-switch").checked ? "1" : "0",
         fuse_protection_enabled: document.getElementById("s-fuse-protection")?.checked ? "1" : "0",
+        auto_restart_charger_fault: document.getElementById("s-auto-restart")?.checked ? "1" : "0",
         ...(document.getElementById("s-notify-targets") ? { notify_targets: document.getElementById("s-notify-targets").value.trim() } : {}),
         phase_switch_delay_s: document.getElementById("s-phase-delay").value || "180",
         battery_grid_lock: document.getElementById("s-batt-lock").checked ? "1" : "0",

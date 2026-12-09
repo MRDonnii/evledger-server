@@ -15,7 +15,10 @@ from typing import Any, Callable
 # Commands that start or stop energy flowing to the car (charger or car side).
 START_COMMANDS = frozenset({"start", "authorize", "authorizecharge", "resume", "charge_start", "remote_start"})
 STOP_COMMANDS = frozenset({"stop", "deauthorize", "charge_stop", "remote_stop"})
-TOGGLE_COMMANDS = START_COMMANDS | STOP_COMMANDS
+# Commands that reboot the charger (a running charge is interrupted). They count as a start/stop, and at most one
+# reboot per charger every RESTART_COOLDOWN_S – from the user or from the automatic restart on a charger fault.
+RESTART_COMMANDS = frozenset({"restart", "firmware_update"})
+TOGGLE_COMMANDS = START_COMMANDS | STOP_COMMANDS | RESTART_COMMANDS
 # Commands that change how much current the car gets.
 CURRENT_COMMANDS = frozenset({"set_current", "set_phases", "set_charging_amps"})
 
@@ -26,6 +29,7 @@ OPPOSITE_COOLDOWN_S = 120.0      # start right after a stop, or the other way ro
 CURRENT_MIN_SPACING_S = 60.0     # between two current changes
 SAME_VALUE_COOLDOWN_S = 600.0    # the same current/limit value again
 OTHER_REPEAT_S = 10.0            # any other identical command (e.g. a button pressed twice)
+RESTART_COOLDOWN_S = 1800.0      # at most one charger reboot per 30 min
 
 
 @dataclass
@@ -83,6 +87,10 @@ class CommandGovernor:
                     return Decision(False, f"højst {limit} start/stop pr. {window_s // 60} min", "window")
             if toggles and now - toggles[-1][0] < TOGGLE_MIN_SPACING_S:
                 return Decision(False, f"mindst {TOGGLE_MIN_SPACING_S:.0f} s mellem start/stop", "spacing")
+            if command in RESTART_COMMANDS:
+                if any(c in RESTART_COMMANDS and now - t < RESTART_COOLDOWN_S for t, c in toggles):
+                    return Decision(False, f"højst én genstart pr. {RESTART_COOLDOWN_S / 60:.0f} min", "restart")
+                return Decision(True)
             same = START_COMMANDS if command in START_COMMANDS else STOP_COMMANDS
             opposite = STOP_COMMANDS if command in START_COMMANDS else START_COMMANDS
             for t, c in reversed(toggles):

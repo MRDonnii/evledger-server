@@ -1,0 +1,439 @@
+<!DOCTYPE html>
+<html lang="da">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>EV Ledger – Zaptec</title>
+<link rel="icon" type="image/png" sizes="32x32" href="static/favicon-32.png" />
+<style>
+  :root { color-scheme: dark; --bg:#0b1017; --card:#131b26; --card2:#192332; --fg:#e6edf7; --mut:#8ea1b8; --line:#243247;
+          --accent:#34d399; --accent-ink:#052e16; --blue:#38bdf8; --warn:#fbbf24; --danger:#f87171; --shadow:rgba(0,0,0,.45); }
+  :root[data-theme="light"] { color-scheme: light; --bg:#eef2f7; --card:#ffffff; --card2:#f1f5f9; --fg:#0f172a; --mut:#5b6b80;
+          --line:#d5dde8; --accent:#059669; --accent-ink:#ffffff; --blue:#0284c7; --warn:#b45309; --danger:#dc2626; --shadow:rgba(15,23,42,.14); }
+  @media (prefers-color-scheme: light) { :root:not([data-theme="dark"]) { color-scheme: light; --bg:#eef2f7; --card:#ffffff; --card2:#f1f5f9;
+          --fg:#0f172a; --mut:#5b6b80; --line:#d5dde8; --accent:#059669; --accent-ink:#ffffff; --blue:#0284c7; --warn:#b45309; --danger:#dc2626;
+          --shadow:rgba(15,23,42,.14); } }
+  * { box-sizing:border-box; }
+  body { margin:0; font:15px/1.45 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; background:var(--bg); color:var(--fg);
+         -webkit-font-smoothing:antialiased; }
+  header { position:sticky; top:0; z-index:5; background:color-mix(in srgb, var(--bg) 88%, transparent); backdrop-filter:blur(14px);
+           -webkit-backdrop-filter:blur(14px); padding:10px 16px; padding-top:max(10px, env(safe-area-inset-top)); border-bottom:1px solid var(--line);
+           display:flex; gap:10px; align-items:center; }
+  header h1 { font-size:17px; margin:0; flex:1; }
+  .back { color:var(--accent); text-decoration:none; font-weight:700; }
+  select { font:inherit; padding:6px 10px; border-radius:10px; border:1px solid var(--line); background:var(--card2); color:inherit; }
+  main { max-width:1180px; margin:0 auto; padding:14px 16px 60px; }
+  .grid { display:grid; gap:14px; grid-template-columns:repeat(12, 1fr); }
+  .card { background:var(--card); border:1px solid var(--line); border-radius:16px; padding:16px; grid-column:span 12;
+          animation:rise .45s cubic-bezier(.2,.8,.2,1) both; }
+  .card h2 { font-size:13px; text-transform:uppercase; letter-spacing:.06em; color:var(--mut); margin:0 0 12px; font-weight:700; }
+  @media (min-width: 900px) { .c4 { grid-column:span 4; } .c6 { grid-column:span 6; } .c8 { grid-column:span 8; } }
+  @media (min-width: 720px) and (max-width: 899px) { .c6 { grid-column:span 6; } }
+  @keyframes rise { from { opacity:0; transform:translateY(10px); } to { opacity:1; transform:none; } }
+  .card:nth-child(2) { animation-delay:.04s } .card:nth-child(3) { animation-delay:.08s } .card:nth-child(4) { animation-delay:.12s }
+  .card:nth-child(5) { animation-delay:.16s } .card:nth-child(6) { animation-delay:.2s } .card:nth-child(7) { animation-delay:.24s }
+  .card:nth-child(8) { animation-delay:.28s }
+
+  .hero { display:flex; flex-wrap:wrap; gap:16px; align-items:center; justify-content:space-between; }
+  .hero .name { font-size:22px; font-weight:800; margin:0 0 4px; }
+  .status { display:inline-flex; gap:8px; align-items:center; font-weight:600; }
+  .dot { width:10px; height:10px; border-radius:50%; background:var(--mut); box-shadow:0 0 0 0 transparent; flex:none; }
+  .dot.on { background:var(--accent); animation:pulse 2.4s ease-out infinite; }
+  .dot.off { background:var(--danger); }
+  @keyframes pulse { 0% { box-shadow:0 0 0 0 color-mix(in srgb, var(--accent) 55%, transparent); } 70%,100% { box-shadow:0 0 0 9px transparent; } }
+  .sub { color:var(--mut); font-size:13px; }
+  .power { text-align:right; margin-left:auto; }
+  .power .big { font-size:38px; font-weight:800; letter-spacing:-.02em; font-variant-numeric:tabular-nums; line-height:1; }
+  .power .unit { font-size:16px; color:var(--mut); font-weight:600; margin-left:4px; }
+  .pill { display:inline-block; padding:3px 10px; border-radius:999px; background:var(--card2); border:1px solid var(--line); font-size:12.5px; font-weight:700; }
+  .pill.green { color:var(--accent); border-color:color-mix(in srgb, var(--accent) 40%, transparent); }
+  .pill.warn { color:var(--warn); border-color:color-mix(in srgb, var(--warn) 45%, transparent); }
+  .pill.red { color:var(--danger); border-color:color-mix(in srgb, var(--danger) 45%, transparent); }
+  .banner { margin-top:12px; padding:10px 12px; border-radius:12px; font-weight:600; font-size:14px; display:flex; gap:10px; align-items:flex-start; }
+  .banner.warn { background:color-mix(in srgb, var(--warn) 14%, transparent); color:var(--warn); }
+  .banner.red { background:color-mix(in srgb, var(--danger) 13%, transparent); color:var(--danger); }
+  .banner.green { background:color-mix(in srgb, var(--accent) 13%, transparent); color:var(--accent); }
+
+  .phases { display:grid; grid-template-columns:auto repeat(3, 1fr); gap:6px 10px; align-items:center; font-variant-numeric:tabular-nums; }
+  .phases .h { color:var(--mut); font-size:12.5px; font-weight:700; text-align:right; }
+  .phases .l { color:var(--mut); font-size:13px; font-weight:700; }
+  .phases .v { text-align:right; font-weight:700; font-size:17px; }
+  .bar { grid-column:2 / -1; height:6px; border-radius:6px; background:var(--card2); overflow:hidden; }
+  .bars { display:grid; grid-template-columns:repeat(3, 1fr); gap:10px; grid-column:2 / -1; }
+  .bars span { display:block; height:6px; border-radius:6px; background:var(--card2); overflow:hidden; position:relative; }
+  .bars i { position:absolute; inset:0; background:var(--accent); transform-origin:left; transform:scaleX(0); transition:transform .8s cubic-bezier(.2,.8,.2,1); }
+
+  .facts { display:grid; grid-template-columns:1fr auto; gap:9px 12px; margin:0; }
+  .facts dt { color:var(--mut); }
+  .facts dd { margin:0; text-align:right; font-weight:700; font-variant-numeric:tabular-nums; }
+  .stat-row { display:grid; grid-template-columns:repeat(3, 1fr); gap:10px; }
+  .stat { background:var(--card2); border-radius:12px; padding:10px 12px; }
+  .stat .k { color:var(--mut); font-size:12.5px; font-weight:600; }
+  .stat .v { font-size:20px; font-weight:800; font-variant-numeric:tabular-nums; }
+
+  .actions { display:grid; gap:10px; grid-template-columns:repeat(auto-fill, minmax(240px, 1fr)); }
+  .act { text-align:left; display:flex; gap:12px; align-items:center; background:var(--card2); border:1px solid var(--line); color:inherit;
+         border-radius:14px; padding:12px 14px; font:inherit; cursor:pointer; transition:transform .15s ease, border-color .2s ease, opacity .2s; }
+  .act:hover { border-color:var(--accent); }
+  .act:active { transform:scale(.98); }
+  .act[disabled] { opacity:.45; cursor:not-allowed; transform:none; }
+  .act .ico { width:36px; height:36px; border-radius:10px; display:grid; place-items:center; background:var(--card); flex:none; color:var(--accent); }
+  .act.danger .ico { color:var(--danger); }
+  .act b { display:block; font-size:15px; }
+  .act small { color:var(--mut); font-size:12.5px; }
+  .amps { display:flex; gap:8px; align-items:center; background:var(--card2); border:1px solid var(--line); border-radius:14px; padding:10px 12px; }
+  .amps b { flex:1; }
+  .step { width:36px; height:36px; border-radius:10px; border:1px solid var(--line); background:var(--card); color:inherit; font:inherit; font-size:18px; font-weight:800; cursor:pointer; }
+  .amps output { min-width:56px; text-align:center; font-size:20px; font-weight:800; font-variant-numeric:tabular-nums; }
+  .save { border:0; border-radius:10px; padding:9px 14px; font:inherit; font-weight:700; background:var(--accent); color:var(--accent-ink); cursor:pointer; }
+  .save[disabled] { opacity:.45; cursor:not-allowed; }
+  .note { color:var(--mut); font-size:13px; margin:10px 2px 0; }
+
+  .log { list-style:none; margin:0; padding:0; }
+  .log li { display:grid; grid-template-columns:auto 1fr auto; gap:4px 12px; padding:9px 0; border-bottom:1px solid var(--line); align-items:baseline; }
+  .log li:last-child { border-bottom:0; }
+  .log time { color:var(--mut); font-size:13px; font-variant-numeric:tabular-nums; white-space:nowrap; }
+  .log .why { grid-column:2 / -1; color:var(--mut); font-size:12.5px; }
+  .ok { color:var(--accent); font-weight:700; font-size:13px; } .bad { color:var(--danger); font-weight:700; font-size:13px; } .held { color:var(--warn); font-weight:700; font-size:13px; }
+
+  /* the two-tap confirm: a sheet that slides up (transform/opacity only) */
+  .scrim { position:fixed; inset:0; background:rgba(2,6,23,.55); opacity:0; pointer-events:none; transition:opacity .25s ease; z-index:20; }
+  .scrim.show { opacity:1; pointer-events:auto; }
+  .sheet { position:fixed; left:0; right:0; bottom:0; z-index:21; margin:0 auto; max-width:520px; background:var(--card); border:1px solid var(--line);
+           border-radius:20px 20px 0 0; padding:20px 18px calc(18px + env(safe-area-inset-bottom)); box-shadow:0 -12px 40px var(--shadow);
+           transform:translateY(105%); visibility:hidden; transition:transform .32s cubic-bezier(.2,.8,.2,1), visibility 0s .32s; }
+  .sheet.show { transform:none; visibility:visible; transition:transform .32s cubic-bezier(.2,.8,.2,1), visibility 0s; }
+  @media (min-width: 700px) { .sheet { bottom:auto; top:50%; border-radius:20px; transform:translateY(-40%) scale(.96); opacity:0;
+           transition:transform .28s cubic-bezier(.2,.8,.2,1), opacity .2s ease; pointer-events:none; }
+           .sheet.show { transform:translateY(-50%); opacity:1; pointer-events:auto; } }
+  .sheet h3 { margin:0 0 8px; font-size:19px; }
+  .sheet p { margin:0 0 10px; color:var(--mut); }
+  .sheet .banner { margin:0 0 12px; }
+  .sheet .row { display:flex; gap:10px; margin-top:16px; }
+  .sheet .row button { flex:1; border-radius:12px; padding:12px; font:inherit; font-weight:700; cursor:pointer; border:1px solid var(--line); background:var(--card2); color:inherit; }
+  .sheet .row .go { background:var(--accent); color:var(--accent-ink); border-color:transparent; position:relative; overflow:hidden; }
+  .sheet .row .go.danger { background:var(--danger); color:#fff; }
+  .sheet .row .go.busy::after { content:""; position:absolute; left:0; bottom:0; height:3px; width:100%; background:currentColor; opacity:.7;
+           transform-origin:left; animation:load 1.1s ease-in-out infinite; }
+  @keyframes load { 0% { transform:scaleX(0); } 60% { transform:scaleX(1); opacity:.7; } 100% { transform:scaleX(1); opacity:0; } }
+
+  .toast { position:fixed; left:50%; bottom:calc(20px + env(safe-area-inset-bottom)); z-index:30; max-width:min(92vw, 520px); padding:12px 16px;
+           border-radius:14px; background:var(--card); border:1px solid var(--line); box-shadow:0 10px 30px var(--shadow); font-weight:600;
+           transform:translate(-50%, 140%); opacity:0; visibility:hidden; transition:transform .35s cubic-bezier(.2,.8,.2,1), opacity .25s, visibility 0s .35s; }
+  .toast.show { transform:translate(-50%, 0); opacity:1; visibility:visible; transition:transform .35s cubic-bezier(.2,.8,.2,1), opacity .25s, visibility 0s; }
+  .toast.err { border-color:color-mix(in srgb, var(--danger) 50%, transparent); color:var(--danger); }
+  .empty { color:var(--mut); padding:30px 4px; text-align:center; }
+  .skel { height:16px; border-radius:8px; background:linear-gradient(90deg, var(--card2), color-mix(in srgb, var(--card2) 60%, var(--card)), var(--card2));
+          background-size:200% 100%; animation:shine 1.4s linear infinite; margin:8px 0; }
+  @keyframes shine { to { background-position:-200% 0; } }
+  @media (prefers-reduced-motion: reduce) { *, *::before, *::after { animation:none !important; transition:none !important; } }
+  @media (max-width: 480px) { .amps { flex-wrap:wrap; } .amps b { flex:1 1 100%; margin-bottom:4px; } .amps .save { margin-left:auto; } }
+  @media (max-width: 420px) { .power .big { font-size:32px; } .hero .name { font-size:20px; } .stat .v { font-size:18px; } }
+</style>
+<script>(function(){try{var t=localStorage.getItem("evl_theme");if(t==="light"||t==="dark")document.documentElement.setAttribute("data-theme",t);}catch(e){}})();</script>
+</head>
+<body>
+<header>
+  <a class="back" href="./">← EV Ledger</a>
+  <h1>Zaptec</h1>
+  <select id="pick" aria-label="Vælg lader" hidden></select>
+</header>
+<main id="main"><div class="card"><div class="skel" style="width:40%"></div><div class="skel"></div><div class="skel" style="width:70%"></div></div></main>
+<div class="scrim" id="scrim"></div>
+<div class="sheet" id="sheet" role="dialog" aria-modal="true" aria-labelledby="sheet-title">
+  <h3 id="sheet-title"></h3>
+  <div id="sheet-warn"></div>
+  <p id="sheet-body"></p>
+  <div class="row"><button id="sheet-no" type="button">Annullér</button><button id="sheet-go" class="go" type="button"></button></div>
+</div>
+<div class="toast" id="toast" role="status" aria-live="polite"></div>
+<script>
+const $ = (id) => document.getElementById(id);
+const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+const pad = (n) => String(n).padStart(2, "0");
+const BASE = location.pathname.replace(/\/zaptec\/?$/, "").replace(/\/+$/, "");  // also behind Home Assistant's ingress
+const num = (v, d = 1) => (v === null || v === undefined || isNaN(v)) ? "–" : Number(v).toLocaleString("da-DK", { minimumFractionDigits: d, maximumFractionDigits: d });
+let chargers = [], cid = new URLSearchParams(location.search).get("c") || "", data = null, pending = null, amps = null;
+
+const ICON = {
+  restart: '<path d="M3 12a9 9 0 1 0 3-6.7"/><path d="M3 4v5h5"/>',
+  authorize: '<path d="M20 6 9 17l-5-5"/>',
+  deauthorize: '<circle cx="12" cy="12" r="9"/><path d="m15 9-6 6M9 9l6 6"/>',
+  resume: '<path d="M7 4v16l13-8z"/>',
+  stop: '<rect x="6" y="6" width="12" height="12" rx="2"/>',
+  cable_lock: '<rect x="5" y="11" width="14" height="10" rx="2"/><path d="M8 11V7a4 4 0 0 1 8 0v4"/>',
+  cable_unlock: '<rect x="5" y="11" width="14" height="10" rx="2"/><path d="M8 11V7a4 4 0 0 1 7.5-2"/>',
+  firmware_update: '<path d="M12 3v12"/><path d="m7 10 5 5 5-5"/><path d="M5 21h14"/>',
+};
+const svg = (k) => `<svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">${ICON[k] || ""}</svg>`;
+const WHY_DA = { scheduled_charging: "planen", charging_now: "Lad nu", emergency_min_soc: "under mindste batteri",
+  cheap_price_override: "billig strøm", deadline_guard: "sikring af afgangstiden", target_reached: "målet er nået",
+  waiting_cheap: "venter på billig strøm", paused: "pause", manual: "manuel", solar_charging: "solstrøm" };
+const why = (r) => String(r || "").replace(/[a-z]+_[a-z_]+/g, (k) => WHY_DA[k] || k);
+const CMD_DA = { start: "Start", stop: "Stop", restart: "Genstart", authorize: "Lov til at lade", deauthorize: "Lov taget fra",
+  resume: "Genoptag", cable_lock: "Kabellås", firmware_update: "Ny software", set_current: "Ladestrøm", set_phases: "Faser" };
+
+// What each button does, in plain Danish. charging = the car charges right now.
+function explain(cmd, z, charging) {
+  const lock = z.cable_lock;
+  const m = {
+    restart: { title: "Genstart laderen?", go: "Ja, genstart", danger: true,
+      body: "Laderen slukker og tænder igen. Den er væk i et par minutter. Når den er tilbage, starter EV Ledger ladningen én gang, hvis planen skal lade nu.",
+      warn: charging ? "Bilen lader nu – en genstart afbryder ladningen." : "" },
+    authorize: { title: "Giv laderen lov til at lade?", go: "Ja, giv lov",
+      body: "Laderen må lade bilen nu. Er det uden for planen, lader EV Ledger den lade videre, til kablet tages ud.",
+      warn: charging ? "Bilen lader allerede." : "" },
+    deauthorize: { title: "Tag lov fra laderen?", go: "Ja, tag lov fra", danger: true,
+      body: "Ladningen stopper, og laderen skal have lov igen, før den kan lade. Gør det ikke tit – en Tesla kan gå i ladefejl af mange start og stop.",
+      warn: charging ? "Bilen lader nu – ladningen stopper." : "" },
+    resume: { title: "Genoptag ladningen?", go: "Ja, genoptag",
+      body: "Laderen fortsætter en stoppet ladning. Er det uden for planen, lader EV Ledger den lade videre, til kablet tages ud.",
+      warn: charging ? "Bilen lader allerede." : "" },
+    stop: { title: "Stop ladningen?", go: "Ja, stop", danger: true,
+      body: "Laderen stopper ladningen. EV Ledger starter den ikke igen i dette ladevindue – kun hvis bilen ellers ikke kan nå at blive klar til afgang.",
+      warn: charging ? "Bilen lader nu – ladningen stopper." : "" },
+    cable_lock: lock ? { title: "Lås kablet op?", go: "Ja, lås op",
+      body: "Kablet kan tages ud af laderen, når bilen ikke lader. Mens bilen lader, holder laderen det stadig fast.", warn: "" }
+      : { title: "Lås kablet fast?", go: "Ja, lås fast",
+      body: "Kablet sidder fast i laderen hele tiden, også når bilen ikke lader. Godt mod tyveri.", warn: "" },
+    firmware_update: { title: "Opdatér laderens software?", go: "Ja, opdatér", danger: true,
+      body: `Laderen henter version ${esc(z.firmware_available || "den nyeste")} og genstarter. Den kan være væk i op til ti minutter.`,
+      warn: charging ? "Bilen lader nu – opdateringen afbryder ladningen." : "" },
+    max_current: { title: `Sæt fuld ladestrøm til ${amps} A?`, go: `Ja, ${amps} A`,
+      body: `Det bliver den strøm, planen lader med, når den lader fuldt. Planen sætter laderen til ${amps} A – planens perioder med nedsat strøm gælder stadig.`,
+      warn: "" },
+  };
+  return m[cmd];
+}
+
+function since(ts) {
+  if (!ts) return "";
+  const s = Math.max(0, Math.round(Date.now() / 1000 - ts));
+  if (s < 60) return `for ${s} sek. siden`;
+  if (s < 3600) return `for ${Math.round(s / 60)} min. siden`;
+  const d = new Date(ts * 1000);
+  return `kl. ${pad(d.getHours())}:${pad(d.getMinutes())}`;
+}
+function clock(iso) {
+  const d = new Date(iso);
+  if (isNaN(d)) return "";
+  const today = new Date().toDateString() === d.toDateString();
+  return (today ? "" : `${pad(d.getDate())}.${pad(d.getMonth() + 1)} `) + `${pad(d.getHours())}:${pad(d.getMinutes())}`;
+}
+
+async function api(url, opts) {
+  const r = await fetch(BASE + url, { credentials: "same-origin", headers: { "Content-Type": "application/json" }, ...(opts || {}) });
+  if (r.status === 401) throw new Error("Log ind i EV Ledger først.");
+  const body = await r.json().catch(() => ({}));
+  if (!r.ok) throw new Error(body.detail || `Fejl ${r.status}`);
+  return body;
+}
+
+async function loadChargers() {
+  const all = await api("/api/chargers");
+  chargers = all.filter((c) => c.driver === "zaptec");
+  if (!chargers.length) { $("main").innerHTML = '<div class="card empty">Der er ingen Zaptec-lader sat op i EV Ledger.</div>'; return false; }
+  if (!chargers.some((c) => c.id === cid)) cid = chargers[0].id;
+  const pick = $("pick");
+  pick.hidden = chargers.length < 2;
+  pick.innerHTML = chargers.map((c) => `<option value="${esc(c.id)}" ${c.id === cid ? "selected" : ""}>${esc(c.name)}</option>`).join("");
+  return true;
+}
+
+async function load() {
+  try {
+    data = await api(`/api/chargers/${encodeURIComponent(cid)}/zaptec`);
+    if (amps === null) amps = Math.round(Number(data.full_current_a || 16));
+    render();
+  } catch (e) {
+    if (!data) $("main").innerHTML = `<div class="card empty">${esc(e.message)}</div>`;
+  }
+}
+
+function stateText(d) {
+  const z = d.zaptec || {}, live = d.live || {};
+  if (!z.online && !live.online) return ["Offline", "red"];
+  if (d.charging_now) return ["Lader", "green"];
+  return [z.mode_text || "Ukendt", z.mode === "2" ? "warn" : ""];
+}
+
+function render() {
+  const d = data, z = d.zaptec || {}, live = d.live || {};
+  const online = !!(z.online ?? live.online);
+  const [stTxt, stCls] = stateText(d);
+  const charging = !!d.charging_now;
+  const kw = z.power_w != null ? z.power_w / 1000 : (live.power_w || 0) / 1000;
+  const cur = z.current || [null, null, null], volt = z.voltage || [null, null, null];
+  const maxA = Math.max(16, Number(z.max_current_a || 16));
+  const banners = [];
+  if (!online) banners.push(["red", "Laderen er offline. EV Ledger sender ingen kommandoer, før den er tilbage med friske data."]);
+  if (live.fault && live.fault.message) banners.push(["warn", esc(live.fault.title) + " – " + esc(live.fault.message)]);
+  if ((z.warning_texts || []).length) banners.push(["warn", "Laderen melder: " + z.warning_texts.map(esc).join(", ")]);
+  if (d.dry_run) banners.push(["warn", "Prøvetilstand (Dry-Run) er slået til – knapperne sender intet."]);
+  const r = d.restart || {};
+  if (r.at) {
+    const who = r.by === "auto" ? "EV Ledger genstartede laderen" : "Du genstartede laderen";
+    const res = r.result === "ok" ? " – det hjalp." : r.result === "failed" ? " – det hjalp ikke. Tag kablet ud og sæt det i igen." : ".";
+    banners.push([r.result === "failed" ? "red" : r.result === "ok" ? "green" : "warn", `${who} ${since(r.at)}${r.text ? " (" + esc(r.text) + ")" : ""}${res}`]);
+  }
+  const can = new Set(d.commands || []);
+  const disabled = !online || d.dry_run;
+  const btn = (cmd, label, sub, icon, danger) => can.has(cmd) ? `<button class="act${danger ? " danger" : ""}" data-cmd="${cmd}" ${disabled ? "disabled" : ""}>
+      <span class="ico">${svg(icon || cmd)}</span><span><b>${label}</b><small>${sub}</small></span></button>` : "";
+  const fwNew = z.firmware_up_to_date === false && z.firmware_available;
+  const history = (d.recent_commands || []).map((c) => {
+    const res = c.kind === "governor" ? '<span class="held">Holdt tilbage</span>' : c.ok ? '<span class="ok">OK</span>' : '<span class="bad">Fejl</span>';
+    let what = CMD_DA[c.command] || c.command || "";
+    if (c.command === "set_current" && c.args && c.args.length) what += ` ${c.args[0]} A`;
+    if (c.command === "cable_lock" && c.args && c.args.length) what = c.args[0] ? "Kabel låst fast" : "Kabel låst op";
+    const reason = c.kind === "governor" ? (c.reason === "brugeren" ? "dig – " : "") + "for at beskytte bilen" : c.reason === "brugeren" ? "dig" : why(c.reason);
+    return `<li><time>${clock(c.ts)}</time><span>${esc(what)}</span>${res}<span class="why">${esc(reason)}${c.error ? " · " + esc(c.error) : ""}</span></li>`;
+  }).join("");
+
+  $("main").innerHTML = `<div class="grid">
+    <section class="card">
+      <div class="hero">
+        <div>
+          <p class="name">${esc(d.name || z.name || "Zaptec")}</p>
+          <div class="status"><span class="dot ${online ? "on" : "off"}"></span><span>${online ? "Online" : "Offline"}</span>
+            <span class="pill ${stCls}">${esc(stTxt)}</span></div>
+          <div class="sub">${z.read_at ? "Sidste kontakt " + since(z.read_at) : "Ingen kontakt endnu"}${live.active_vehicle_name ? " · " + esc(live.active_vehicle_name) : ""}</div>
+        </div>
+        <div class="power"><span class="big">${num(kw, 1)}</span><span class="unit">kW</span><div class="sub">${charging ? "lader nu" : "lader ikke"}</div></div>
+      </div>
+      ${banners.map(([c, t]) => `<div class="banner ${c}">${t}</div>`).join("")}
+    </section>
+
+    <section class="card c8">
+      <h2>Faser</h2>
+      <div class="phases">
+        <span></span><span class="h">L1</span><span class="h">L2</span><span class="h">L3</span>
+        <span class="l">Strøm</span>${cur.map((a) => `<span class="v">${num(a, 1)} A</span>`).join("")}
+        <span class="l">Spænding</span>${volt.map((v) => `<span class="v">${num(v, 0)} V</span>`).join("")}
+        <span></span><div class="bars">${cur.map((a) => `<span><i style="transform:scaleX(${Math.max(0, Math.min(1, (a || 0) / maxA))})"></i></span>`).join("")}</div>
+      </div>
+    </section>
+
+    <section class="card c4">
+      <h2>Lige nu</h2>
+      <div class="stat-row">
+        <div class="stat"><div class="k">Effekt</div><div class="v">${num(kw, 1)} kW</div></div>
+        <div class="stat"><div class="k">Temperatur</div><div class="v">${num(z.temperature_c, 0)} °C</div></div>
+        <div class="stat"><div class="k">Fugt</div><div class="v">${num(z.humidity, 0)} %</div></div>
+      </div>
+      <dl class="facts" style="margin-top:12px">
+        <dt>Denne ladning</dt><dd>${num(z.session_kwh, 1)} kWh</dd>
+        <dt>Måler i alt</dt><dd>${num(z.total_kwh, 0)} kWh</dd>
+      </dl>
+    </section>
+
+    <section class="card c6">
+      <h2>Laderens indstillinger</h2>
+      <dl class="facts">
+        <dt>Maks. strøm i laderen</dt><dd>${num(z.max_current_a, 0)} A</dd>
+        <dt>Mindste strøm</dt><dd>${num(z.min_current_a, 0)} A</dd>
+        <dt>Giver bilen lige nu</dt><dd>${num(z.offered_a, 0)} A</dd>
+        <dt>Fuld strøm i EV Ledgers plan</dt><dd>${num(d.full_current_a, 0)} A</dd>
+        <dt>Kabellås</dt><dd>${z.cable_lock === true ? "Altid låst" : z.cable_lock === false ? "Kun ved ladning" : "–"}</dd>
+        <dt>Godkendelse</dt><dd>${z.auth_required === true ? "Skal have lov" : z.auth_required === false ? "Lader frit" : "–"}</dd>
+      </dl>
+    </section>
+
+    <section class="card c6">
+      <h2>Software og automatik</h2>
+      <dl class="facts">
+        <dt>Software</dt><dd>${esc(z.firmware || "–")}</dd>
+        <dt>Ny software</dt><dd>${fwNew ? `<span class="pill warn">${esc(z.firmware_available)} klar</span>` : z.firmware_up_to_date ? '<span class="pill green">Opdateret</span>' : "–"}</dd>
+        <dt>Genstart ved laderfejl</dt><dd>${d.auto_restart ? '<span class="pill green">Til</span>' : '<span class="pill">Fra</span>'}</dd>
+      </dl>
+      <p class="note">Genstart ved laderfejl slås til under Indstillinger → Styring. Den bruges kun ved fejl i laderen, højst én gang pr. tilslutning, aldrig ved fejl i bilen.</p>
+    </section>
+
+    <section class="card">
+      <h2>Styr laderen</h2>
+      <div class="actions">
+        ${btn("restart", "Genstart laderen", "Hjælper tit, når laderen hænger", "restart", true)}
+        ${btn("resume", "Genoptag ladning", "Fortsæt en stoppet ladning", "resume")}
+        ${btn("stop", "Stop ladning", "Stop ladningen nu", "stop", true)}
+        ${btn("authorize", "Giv lov til at lade", "Når laderen venter på lov", "authorize")}
+        ${btn("deauthorize", "Tag lov fra", "Stopper og afslutter ladningen", "deauthorize", true)}
+        ${btn("cable_lock", z.cable_lock ? "Lås kablet op" : "Lås kablet fast", z.cable_lock ? "Nu: altid låst" : "Nu: låst kun under ladning", z.cable_lock ? "cable_unlock" : "cable_lock")}
+        ${fwNew ? btn("firmware_update", "Opdatér software", `Version ${esc(z.firmware_available)}`, "firmware_update", true) : ""}
+      </div>
+      ${can.has("max_current") ? `<div class="amps" style="margin-top:10px">
+        <b>Fuld ladestrøm<br><small class="sub">Planen bruger den, når den lader fuldt</small></b>
+        <button class="step" data-step="-1" aria-label="Mindre">−</button><output id="amps">${amps} A</output>
+        <button class="step" data-step="1" aria-label="Mere">+</button>
+        <button class="save" data-cmd="max_current" ${amps === Math.round(Number(d.full_current_a)) || d.dry_run ? "disabled" : ""}>Gem</button>
+      </div>` : ""}
+      <p class="note">${disabled && !d.dry_run ? "Knapperne virker igen, når laderen er online." : "Alle knapper skal bekræftes. EV Ledger sender kun én kommando ad gangen og holder igen, hvis der er sendt mange på kort tid, så bilen ikke går i ladefejl."}</p>
+    </section>
+
+    <section class="card">
+      <h2>Seneste kommandoer</h2>
+      ${history ? `<ul class="log">${history}</ul>` : '<p class="sub">Ingen kommandoer endnu.</p>'}
+    </section>
+  </div>`;
+  document.querySelectorAll("[data-cmd]").forEach((b) => b.addEventListener("click", () => ask(b.dataset.cmd)));
+  document.querySelectorAll("[data-step]").forEach((b) => b.addEventListener("click", () => {
+    const low = Math.max(6, Math.round(Number(d.min_current_a || 6)));
+    amps = Math.max(low, Math.min(32, amps + Number(b.dataset.step)));
+    $("amps").textContent = `${amps} A`;
+    const save = document.querySelector('.save[data-cmd="max_current"]');
+    if (save) save.disabled = amps === Math.round(Number(d.full_current_a)) || d.dry_run;
+  }));
+}
+
+function ask(cmd) {
+  const z = data.zaptec || {};
+  const e = explain(cmd, z, !!data.charging_now);
+  if (!e) return;
+  pending = cmd;
+  $("sheet-title").textContent = e.title;
+  $("sheet-body").innerHTML = e.body;
+  $("sheet-warn").innerHTML = e.warn ? `<div class="banner warn">${esc(e.warn)}</div>` : "";
+  const go = $("sheet-go");
+  go.textContent = e.go;
+  go.className = "go" + (e.danger ? " danger" : "");
+  go.disabled = false;
+  $("scrim").classList.add("show");
+  $("sheet").classList.add("show");
+  setTimeout(() => go.focus(), 60);
+}
+function close() { pending = null; $("scrim").classList.remove("show"); $("sheet").classList.remove("show"); }
+function toast(msg, err) {
+  const t = $("toast");
+  t.textContent = msg;
+  t.className = "toast show" + (err ? " err" : "");
+  clearTimeout(window._tt);
+  window._tt = setTimeout(() => { t.className = "toast" + (err ? " err" : ""); }, 4200);
+}
+async function send() {
+  if (!pending) return;
+  const cmd = pending, go = $("sheet-go");
+  go.disabled = true; go.classList.add("busy");
+  const value = cmd === "cable_lock" ? !(data.zaptec || {}).cable_lock : cmd === "max_current" ? amps : undefined;
+  try {
+    const res = await api(`/api/chargers/${encodeURIComponent(cid)}/zaptec/command`, { method: "POST", body: JSON.stringify({ command: cmd, value }) });
+    toast(res.ok ? (res.message || "Sendt.") : (res.error || "Det lykkedes ikke."), !res.ok);
+  } catch (e) {
+    toast(e.message, true);
+  } finally {
+    go.classList.remove("busy");
+    close();
+    setTimeout(load, 1200);
+  }
+}
+$("sheet-no").addEventListener("click", close);
+$("scrim").addEventListener("click", close);
+$("sheet-go").addEventListener("click", send);
+document.addEventListener("keydown", (e) => { if (e.key === "Escape") close(); });
+$("pick").addEventListener("change", (e) => { cid = e.target.value; amps = null; data = null; history.replaceState(null, "", `?c=${encodeURIComponent(cid)}`); load(); });
+
+(async () => {
+  try { if (await loadChargers()) { await load(); setInterval(() => { if (!pending && !document.hidden) load(); }, 10000); } }
+  catch (e) { $("main").innerHTML = `<div class="card empty">${esc(e.message)}</div>`; }
+})();
+</script>
+</body>
+</html>

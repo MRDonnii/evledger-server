@@ -445,6 +445,9 @@
                   <label class="inline-check"><input type="checkbox" id="s-fuse-protection" /> Beskyt hovedsikringen – skru ned for laderen, hvis huset bruger meget strøm</label>
                   <label>Faseskift-forsinkelse (sekunder)<input id="s-phase-delay" type="number" min="30" max="900" step="10" /></label>
                 </div>
+                <div class="form-row">
+                  <label>Telefonbeskeder om ladningen (Home Assistant notify, fx mobile_app_min_iphone – flere adskilt med komma)<input id="s-notify-targets" type="text" placeholder="mobile_app_min_iphone" /></label>
+                </div>
                 <div class="form-row" id="s-solar-ctrl-row">
                   <label class="inline-check"><input type="checkbox" id="s-batt-lock" /> Lås husbatteri mod afladning under netladning</label>
                   <label>Skybuffer ved solladning (sekunder)<input id="s-cloud-buf" type="number" min="0" max="600" step="15" /></label>

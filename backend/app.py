@@ -69,7 +69,7 @@ engine = ChargingEngine(db, ocpp_server)
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
-    log_event("startup", "EV Ledger starter", version="0.25.35")
+    log_event("startup", "EV Ledger starter", version="0.25.36")
     await ocpp_server.start()
     await engine.start()
     try:
@@ -79,7 +79,7 @@ async def lifespan(app: FastAPI):
         await ocpp_server.stop()
 
 
-app = FastAPI(title="EV Ledger Server", version="0.25.35", lifespan=lifespan)
+app = FastAPI(title="EV Ledger Server", version="0.25.36", lifespan=lifespan)
 
 _agent_log = RingLogHandler()
 logging.getLogger().addHandler(_agent_log)
@@ -553,7 +553,8 @@ async def update_settings(payload: dict[str, Any], _: dict = Depends(require_adm
         "stromligning_supplier", "stromligning_company_id", "stromligning_company_name",
         "stromligning_forecasts", "stromligning_api_key",
         "notify_targets",
-        "fuse_protection_enabled",  # "1" = main-fuse/circuit load balancing may lower the current (default off)  # HA notify services for charging faults, e.g. "mobile_app_jth_iphone, mobile_app_mettes_iphone"
+        "fuse_protection_enabled",
+        "plan_merge_gap_min", "plan_merge_max_kr",  # join plan windows with a gap up to N min or costing up to N kr  # "1" = main-fuse/circuit load balancing may lower the current (default off)  # HA notify services for charging faults, e.g. "mobile_app_jth_iphone, mobile_app_mettes_iphone"
     }
     clean = {}
     for k, v in payload.items():

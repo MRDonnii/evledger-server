@@ -119,6 +119,8 @@ class ChargingEngine:
         self._cheap_active: dict[str, bool] = {}
         self._manual_hold: dict[str, dict[str, Any]] = {}
         self._limit_sync_tasks: dict[str, asyncio.Task] = {}
+        self._edge: dict[str, dict[str, Any]] = {}  # per charger: the plan window we sent a start/stop for (kept in kv)
+        self._plug_id: dict[str, str] = {}
         self.reload_drivers()
 
     def reload_drivers(self) -> None:
@@ -335,11 +337,12 @@ class ChargingEngine:
         sig = (v.get("charge_mode"), plan_info.get("effective_target_soc"), str(plan_info.get("deadline") or "")[:16], tuple(blocks))
         if self._changed(f"plan:{v['id']}", sig):
             event(
-                "plan", f"Plan for {v.get('name')} genberegnet",
+                "plan", f"Plan for {v.get('name')} genberegnet: {len(blocks)} vindue(r) = {len(blocks)} start og {len(blocks)} stop",
                 vehicle_id=v["id"], mode=v.get("charge_mode"), soc=v.get("soc"), plugged=v.get("plugged"),
                 target_soc=v.get("target_soc"), effective_target_soc=plan_info.get("effective_target_soc"),
                 deadline=plan_info.get("deadline"), charge_now=plan_info.get("charge_now"),
                 planned_kwh=plan_info.get("planned_kwh"), planned_cost=plan_info.get("planned_cost"), blocks=blocks,
+                starts=len(blocks), stops=len(blocks),
             )
 
     def _log_decision(self, ch: dict[str, Any], vehicle: dict[str, Any] | None, desired: bool, status_text: str,
@@ -467,6 +470,74 @@ class ChargingEngine:
         if res.get("ok") and isinstance(live, dict):
             live.setdefault("telemetry", {})["charge_limit_soc"] = want
 
+    def _merge_plan_windows(self, blocks: list[dict[str, Any]], settings: dict[str, Any]) -> list[dict[str, Any]]:
+        """Join plan windows whose gap is short (setting plan_merge_gap_min, default 60) or cheap (the extra cost of
+        charging through the gap at full power instead of later is at most plan_merge_max_kr, default 10 kr)."""
+        if len(blocks) < 2:
+            return blocks
+        try:
+            gap_max_s = float(settings.get("plan_merge_gap_min") or 60) * 60.0
+            cost_max = float(settings.get("plan_merge_max_kr") or 10)
+        except (TypeError, ValueError):
+            gap_max_s, cost_max = 3600.0, 10.0
+        out = [dict(blocks[0])]
+        for b in blocks[1:]:
+            prev = out[-1]
+            p_end = datetime.fromisoformat(prev["end"]).astimezone(UTC)
+            b_start = datetime.fromisoformat(b["start"]).astimezone(UTC)
+            gap_s = (b_start - p_end).total_seconds()
+            extra = 0.0
+            if gap_s > 0:
+                gap_prices = [sl.price for sl in self.prices.slots if p_end <= sl.start < b_start] or [0.0]
+                gap_price = sum(gap_prices) / len(gap_prices)
+                later_price = float(b.get("cost") or 0) / max(float(b.get("kwh") or 0), 0.01)
+                gap_kwh = min(gap_s / 3600.0 * 11.0, float(b.get("kwh") or 0))
+                extra = max(0.0, gap_price - later_price) * gap_kwh
+            if gap_s <= gap_max_s or extra <= cost_max:
+                prev["end"] = b["end"]
+                prev["kwh"] = round(float(prev.get("kwh") or 0) + float(b.get("kwh") or 0), 2)
+                prev["cost"] = round(float(prev.get("cost") or 0) + float(b.get("cost") or 0) + extra, 2)
+                dur_h = max(0.05, (datetime.fromisoformat(prev["end"]) - datetime.fromisoformat(prev["start"])).total_seconds() / 3600.0)
+                prev["kw"] = round(prev["kwh"] / dur_h, 1)
+                prev["merged"] = int(prev.get("merged") or 1) + 1
+                prev.pop("reduced_amps", None)
+            else:
+                out.append(dict(b))
+        return out
+
+    def _edge_state(self, cid: str) -> dict[str, Any]:
+        if cid not in self._edge:
+            saved = None
+            try:
+                saved = self.db.get_archive(f"edge:{cid}")
+            except Exception:
+                saved = None
+            self._edge[cid] = dict(saved) if isinstance(saved, dict) else {}
+            if self._edge[cid].get("plug"):
+                self._plug_id.setdefault(cid, self._edge[cid]["plug"])
+        return self._edge[cid]
+
+    def _set_edge(self, cid: str, **values: Any) -> None:
+        edge = self._edge_state(cid)
+        edge.update(values)
+        edge["plug"] = self._plug_id.get(cid) or edge.get("plug")
+        self._safe_archive(f"edge:{cid}", edge)
+
+    def _window_token(self, cid: str, vehicle: dict[str, Any] | None, status_text: str, now: datetime,
+                      live_vehicles: dict[str, Any]) -> str:
+        """Identity of the charging window we are in: the plan block, or the reason plus this plug-in."""
+        plug = self._plug_id.get(cid) or self._edge_state(cid).get("plug")
+        if not plug:
+            plug = self._plug_id[cid] = now.isoformat()
+        if vehicle:
+            for blk in ((live_vehicles.get(vehicle["id"]) or {}).get("blocks") or []):
+                try:
+                    if datetime.fromisoformat(blk["start"]).astimezone(UTC) <= now < datetime.fromisoformat(blk["end"]).astimezone(UTC):
+                        return f"blk:{blk['start']}"
+                except Exception:
+                    continue
+        return f"{status_text}:{plug}"
+
     def _clear_manual_hold(self, cid: str) -> None:
         if self._manual_hold.pop(cid, None) is not None:
             self._safe_archive(f"manual_hold:{cid}", None)
@@ -497,6 +568,8 @@ class ChargingEngine:
             self._cmd_times.pop(cid, None)
             self.governor.reset(f"charger:{cid}")
             self._governor_notified.discard(f"charger:{cid}")
+            if self._edge.pop(cid, None) is not None or self._plug_id.pop(cid, None) is not None:
+                self._safe_archive(f"edge:{cid}", None)
             self._not_charging_since.pop(cid, None)
             self._fault_notified.pop(cid, None)
             if self.charger_faults.pop(cid, None):
@@ -514,7 +587,7 @@ class ChargingEngine:
         # 2) connected, online, plan wants charging, but the car takes no current
         if desired and data_fresh and tel.state in (ChargerState.READY, ChargerState.PAUSED):
             since = self._not_charging_since.setdefault(cid, now_ts)
-            tried = self._last_start_cmd.get(cid, 0.0) > 0.0
+            tried = self._last_start_cmd.get(cid, 0.0) > 0.0 or bool(self._edge_state(cid).get("start"))
             if now_ts - since >= FAULT_AFTER_S and tried:
                 await self._notify_fault(ch, vehicle, "no_current", now_ts, minutes=int((now_ts - since) // 60),
                                          state=tel.state.value, raw_mode=getattr(tel, "raw_mode", ""))
@@ -1009,6 +1082,8 @@ class ChargingEngine:
             desired = False
             desired_amps = min(max_ch_a, fuse_limit_a)
             current_reason = "plan: fuld strøm"
+            car_lim_now = None
+            eff_target = 100.0
             status_text = "idle"
             if vehicle:
                 v_live = live_vehicles[vehicle["id"]]
@@ -1227,6 +1302,29 @@ class ChargingEngine:
                               max_commands=TOGGLE_MAX_COMMANDS)
                         await self._notify_fault(ch, vehicle, "toggle", now_ts)
                     action = Action.NONE
+                # Start/stop ONLY at the edges of a plan window: one start when a window begins, one stop when it ends.
+                # Never again inside the same window – not when power drops to 0, not after an error, not when a start
+                # "did not take" (the fault guard tells the user instead). See CLAUDE.md, "Ladesikkerhed".
+                win_tok = self._window_token(cid, vehicle, status_text, now, live_vehicles)
+                edge = self._edge_state(cid)
+                if action == Action.START and edge.get("start") == win_tok:
+                    if self._changed(f"edge-start:{cid}", win_tok):
+                        event("decision", f"{ch.get('name')}: start er allerede sendt i dette ladevindue – sender ikke igen",
+                              charger_id=cid, window=win_tok, state=tel.state.value)
+                    action = Action.NONE
+                stop_tok = f"{edge.get('start') or '-'}|{status_text}"
+                if action == Action.STOP and edge.get("stopped") == stop_tok:
+                    action = Action.NONE
+                if (action == Action.STOP and vehicle and status_text == "target_reached"
+                        and car_lim_now is not None and float(car_lim_now) <= float(eff_target) + 1.0):
+                    if self._changed(f"edge-carstop:{cid}", stop_tok):
+                        event("decision", f"{ch.get('name')}: målet er nået – bilen stopper selv ved sin ladegrænse ({float(car_lim_now):.0f} %)",
+                              charger_id=cid, car_limit=car_lim_now, target=eff_target)
+                    action = Action.NONE
+                if action == Action.START:
+                    self._set_edge(cid, start=win_tok, stopped=None)
+                elif action == Action.STOP:
+                    self._set_edge(cid, stopped=stop_tok)
                 if action == Action.START:
                     a_cmd = round(max(min_ch_a, desired_amps))
                     if dry_run:
@@ -1690,6 +1788,26 @@ class ChargingEngine:
                     "throttled": b_kw < (11.0 * 0.92),
                 })
             nxt = sched.next_block(now_utc)
+            # Fewest possible windows: every window is one start and one stop for the car. Windows with a short or
+            # cheap gap between them are joined, so a normal night is one continuous charge.
+            merged = self._merge_plan_windows(blocks, self.db.get_settings())
+            if len(merged) != len(blocks):
+                blocks = merged
+                merged_now = any(
+                    datetime.fromisoformat(b["start"]).astimezone(UTC) <= now_utc < datetime.fromisoformat(b["end"]).astimezone(UTC)
+                    for b in blocks
+                )
+                restored_charge_now = merged_now
+                sched = type("_Merged", (), {"charge_now": merged_now or sched.charge_now,
+                                             "energy_kwh": sched.energy_kwh, "cost": sched.cost,
+                                             "next_block": sched.next_block})()
+                nxt = None
+                for b in blocks:
+                    if datetime.fromisoformat(b["end"]).astimezone(UTC) > now_utc:
+                        nxt = type("_Blk", (), {"start": datetime.fromisoformat(b["start"]).astimezone(UTC),
+                                                "end": datetime.fromisoformat(b["end"]).astimezone(UTC),
+                                                "kwh": float(b.get("kwh") or 0)})()
+                        break
 
         if v.get("plugged") and blocks:
             self._safe_archive(plan_key, {

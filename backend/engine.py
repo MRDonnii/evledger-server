@@ -15,6 +15,7 @@ from .commute import compute_commute_advice, fetch_weather_forecast
 from .core import plan as plan_core
 from .core import solar as solar_core
 from .core.control import Action, ChargerState, Controller
+from .core.eventlog import event
 from .db import Database, utcnow_iso
 from .drivers.chargers import (
     ChargerDriver,
@@ -87,6 +88,8 @@ class ChargingEngine:
         self._watchdog_pending: dict[str, dict[str, Any]] = {}
         self._watchdog_verified: set[str] = set()
         self._active_trips: dict[str, dict[str, Any]] = {}
+        # Last logged snapshots, so the event log records changes only (see _log_* helpers).
+        self._evl_last: dict[str, Any] = {}
         self.reload_drivers()
 
     def reload_drivers(self) -> None:
@@ -210,14 +213,24 @@ class ChargingEngine:
         }
 
     async def send_vehicle_command(
-        self, vehicle_id: str, command: str, params: dict[str, Any] | None = None
+        self, vehicle_id: str, command: str, params: dict[str, Any] | None = None, source: str = "user", reason: str = ""
     ) -> dict[str, Any]:
         drv = self.vehicle_drivers.get(vehicle_id)
         if not drv:
+            event("command", f"Bil {vehicle_id}: {command} afvist (ukendt bil)", level=logging.WARNING, target="vehicle",
+                  vehicle_id=vehicle_id, command=command, ok=False, source=source, reason=reason)
             return {"ok": False, "error": "Ukendt bil"}
         if not getattr(drv, "supports_commands", False):
             return {"ok": False, "error": "Bilen er ikke opsat med Tesla Fleet styring"}
-        res = await drv.send_command(command, params or {})
+        try:
+            res = await drv.send_command(command, params or {})
+        except Exception as exc:
+            res = {"ok": False, "error": f"{exc.__class__.__name__}: {exc}"}
+        event(
+            "command", f"Bil {vehicle_id}: {command} -> {'ok' if res.get('ok') else 'FEJL'}",
+            level=logging.INFO if res.get("ok") else logging.WARNING, target="vehicle", vehicle_id=vehicle_id,
+            command=command, params=params or {}, ok=bool(res.get("ok")), error=res.get("error"), source=source, reason=reason,
+        )
         if res.get("ok"):
             tel_key = f"veh_tel_{vehicle_id}"
             prev_tel = dict(self.db.get_archive(tel_key) or {})
@@ -246,6 +259,77 @@ class ChargingEngine:
             self.db.set_archive(tel_key, prev_tel)
         return res
 
+    # ---------------------------------------------------------------- event log helpers
+    def _changed(self, key: str, value: Any) -> bool:
+        if self._evl_last.get(key) == value:
+            return False
+        self._evl_last[key] = value
+        return True
+
+    def _log_charger_state(self, ch: dict[str, Any], tel: Any, drv: Any) -> None:
+        power_band = 0 if tel.power_w < 50 else (1 if tel.power_w < 300 else round(tel.power_w / 1000.0))
+        snap = (tel.state.value, bool(tel.online), getattr(tel, "raw_mode", ""), power_band, round(float(tel.current_a or 0) / 2.0))
+        if self._changed(f"ch:{ch['id']}", snap):
+            event(
+                "charger_state", f"{ch.get('name')}: {tel.state.value}",
+                charger_id=ch["id"], state=tel.state.value, online=bool(tel.online), raw_mode=getattr(tel, "raw_mode", ""),
+                power_w=round(tel.power_w), current_a=round(float(tel.current_a or 0), 1), energy_kwh=round(tel.energy_kwh, 3),
+                phases=tel.phases, error=(getattr(drv, "last_error", "") if not tel.online else ""),
+            )
+
+    def _log_vehicle_state(self, v: dict[str, Any], vtel: Any, tel_extra: dict[str, Any] | None) -> None:
+        extra = tel_extra or {}
+        snap = (
+            bool(vtel.online), bool(vtel.awake), vtel.plugged, vtel.charging,
+            None if vtel.soc is None else int(vtel.soc), vtel.charge_limit_soc, extra.get("charging_state"),
+        )
+        if self._changed(f"veh:{v['id']}", snap):
+            event(
+                "vehicle_state", f"{v.get('name')}: soc={vtel.soc} plugged={vtel.plugged} charging={vtel.charging}",
+                vehicle_id=v["id"], online=bool(vtel.online), awake=bool(vtel.awake), plugged=vtel.plugged, charging=vtel.charging,
+                soc=vtel.soc, charge_limit_soc=vtel.charge_limit_soc, charging_state=extra.get("charging_state"),
+                charger_power_kw=extra.get("charger_power_kw"), error=getattr(vtel, "error", None),
+            )
+
+    def _log_plan(self, v: dict[str, Any], plan_info: dict[str, Any]) -> None:
+        blocks = [
+            (str(b.get("start", ""))[:16], str(b.get("end", ""))[:16], round(float(b.get("kwh") or 0), 1), b.get("amps"))
+            for b in (plan_info.get("blocks") or [])
+        ]
+        sig = (v.get("charge_mode"), plan_info.get("effective_target_soc"), str(plan_info.get("deadline") or "")[:16], tuple(blocks))
+        if self._changed(f"plan:{v['id']}", sig):
+            event(
+                "plan", f"Plan for {v.get('name')} genberegnet",
+                vehicle_id=v["id"], mode=v.get("charge_mode"), soc=v.get("soc"), plugged=v.get("plugged"),
+                target_soc=v.get("target_soc"), effective_target_soc=plan_info.get("effective_target_soc"),
+                deadline=plan_info.get("deadline"), charge_now=plan_info.get("charge_now"),
+                planned_kwh=plan_info.get("planned_kwh"), planned_cost=plan_info.get("planned_cost"), blocks=blocks,
+            )
+
+    def _log_decision(self, ch: dict[str, Any], vehicle: dict[str, Any] | None, desired: bool, status_text: str,
+                      desired_amps: float, **inputs: Any) -> None:
+        sig = (bool(desired), status_text, round(float(desired_amps or 0)))
+        if self._changed(f"dec:{ch['id']}", sig):
+            event(
+                "decision", f"{ch.get('name')}: {'lad' if desired else 'lad ikke'} ({status_text})",
+                charger_id=ch["id"], vehicle_id=(vehicle or {}).get("id"), desired=bool(desired), status=status_text,
+                desired_amps=round(float(desired_amps or 0), 1), **inputs,
+            )
+
+    async def _charger_cmd(self, ch: dict[str, Any], name: str, func: Any, *args: Any, reason: str = "", **ctx: Any) -> bool:
+        """Send one command to a charger and record it (with the engine's reason) in the event log."""
+        try:
+            ok = bool(await func(*args))
+            err = ""
+        except Exception as exc:  # a driver must not take the engine down
+            ok, err = False, f"{exc.__class__.__name__}: {exc}"
+        event(
+            "command", f"{ch.get('name')}: {name}{'(' + ', '.join(str(a) for a in args) + ')' if args else ''} -> {'ok' if ok else 'FEJL'}",
+            level=logging.INFO if ok else logging.WARNING, target="charger", charger_id=ch["id"], command=name,
+            args=list(args), ok=ok, error=err, reason=reason, **ctx,
+        )
+        return ok
+
     async def start(self) -> None:
         self._running = True
         now_ts = time_mod.time()
@@ -259,6 +343,7 @@ class ChargingEngine:
             saved_wd = self.db.get_archive(f"watchdog_charge:{cid}")
             if isinstance(saved_wd, dict) and saved_wd.get("desired"):
                 self._watchdog_pending[cid] = saved_wd
+                event("watchdog", f"{ch.get('name')} havde aktiv ladning/plan før genstart", charger_id=cid, saved=saved_wd)
                 _LOGGER.warning(
                     "Watchdog: %s havde aktiv ladning/plan (%s) før genstart — overvåger opstart",
                     ch.get("name"),
@@ -362,6 +447,7 @@ class ChargingEngine:
             vdrv = self.vehicle_drivers.get(v["id"])
             if vdrv and v.get("api_driver") not in ("", "manual", None):
                 vtel = await vdrv.poll()
+                self._log_vehicle_state(v, vtel, getattr(vtel, "extra", None))
                 if vtel.online:
                     tel_key = f"veh_tel_{v['id']}"
                     prev_tel = dict(self.db.get_archive(tel_key) or {})
@@ -411,6 +497,7 @@ class ChargingEngine:
             drv = self.charger_drivers.get(ch["id"])
             tel = await drv.poll() if drv else ChargerTelemetry()
             charger_tel[ch["id"]] = tel
+            self._log_charger_state(ch, tel, drv)
             total_charger_w += max(tel.power_w, 0.0)
 
         # 2. Poll primary solar/grid site
@@ -441,6 +528,7 @@ class ChargingEngine:
                 v, self.prices.slots, now_local, recent_trips=v_trips, weather_by_date=weather_by_date
             )
             plan_info = self._plan_vehicle(v, now_local, commute_advice=commute_advice)
+            self._log_plan(v, plan_info)
             if (
                 commute_advice
                 and v.get("plugged")
@@ -639,7 +727,8 @@ class ChargingEngine:
                 if want_phases != phases:
                     since = self._phase_switch_since.setdefault(cid, now)
                     if (now - since).total_seconds() >= phase_switch_delay_s:
-                        if await drv.set_phases(want_phases):
+                        if await self._charger_cmd(ch, "set_phases", drv.set_phases, want_phases,
+                                                   reason="solar 1P/3P", surplus_w=round(surplus_res.watts)):
                             phases = want_phases
                             phase_switched = True
                             self._phase_switch_since.pop(cid, None)
@@ -761,7 +850,10 @@ class ChargingEngine:
                     last_lim, last_ts = self._last_limit_sync.get(vehicle["id"], (-1, 0.0))
                     now_ts = now.timestamp()
                     if (car_lim is None or abs(float(car_lim) - eff_tgt) >= 1.0) and (last_lim != eff_tgt or now_ts - last_ts > 600):
-                        res_lim = await self.send_vehicle_command(vehicle["id"], "set_charge_limit", {"percent": eff_tgt})
+                        res_lim = await self.send_vehicle_command(
+                            vehicle["id"], "set_charge_limit", {"percent": eff_tgt}, source="auto",
+                            reason=f"bilens grænse {car_lim} % ≠ planens mål {eff_tgt} %",
+                        )
                         if res_lim.get("ok"):
                             self._last_limit_sync[vehicle["id"]] = (eff_tgt, now_ts)
                             if vehicle["id"] in live_vehicles:
@@ -786,8 +878,20 @@ class ChargingEngine:
                 self._watchdog_verified.discard(cid)
                 self.db.set_archive(wd_key, None)
 
+            self._log_decision(
+                ch, vehicle, desired, status_text, desired_amps,
+                mode=(vehicle or {}).get("charge_mode"), soc=(vehicle or {}).get("soc"),
+                effective_target_soc=(live_vehicles.get((vehicle or {}).get("id") or "") or {}).get("effective_target_soc"),
+                charge_now=(live_vehicles.get((vehicle or {}).get("id") or "") or {}).get("charge_now"),
+                charger_state=tel.state.value, charger_online=tel.online, power_w=round(tel.power_w),
+                current_a=round(float(tel.current_a or 0), 1), fuse_limit_a=round(fuse_limit_a, 1), price_now=price_now,
+            )
             # Apply charger commands (or log shadow action in Dry-Run mode)
-            ctrl.observe(tel.state, now)
+            ev_ctrl = ctrl.observe(tel.state, now)
+            if ev_ctrl is not None:
+                event("charger_state", f"{ch.get('name')}: {ev_ctrl.value}", charger_id=cid, controller_event=ev_ctrl.value,
+                      state=tel.state.value, last_command=str(ctrl.last_command), blocked=ctrl.blocked,
+                      external_stops=ctrl.external_stops)
             shadow_action: str | None = None
             if ch.get("enabled", True) and drv and (not vehicle or vehicle["charge_mode"] != "manual"):
                 action = ctrl.decide(desired, now)
@@ -797,8 +901,9 @@ class ChargingEngine:
                     if dry_run:
                         shadow_action = f"🧪 Dry-Run: Ville starte ladning ved {a_cmd} A"
                     else:
-                        await drv.set_current(a_cmd)
-                        ok_start = await drv.start()
+                        await self._charger_cmd(ch, "set_current", drv.set_current, a_cmd, reason=f"start ({status_text})")
+                        ok_start = await self._charger_cmd(ch, "start", drv.start, reason=status_text,
+                                                           state=tel.state.value, attempt=ctrl.start_attempts)
                         self._watchdog_last_retry[cid] = now_ts
                         if not ok_start:
                             _LOGGER.warning(
@@ -817,14 +922,15 @@ class ChargingEngine:
                     elif dry_run:
                         shadow_action = "🧪 Dry-Run: Ville stoppe ladning"
                     else:
-                        await drv.stop()
+                        await self._charger_cmd(ch, "stop", drv.stop, reason=status_text, state=tel.state.value)
                 elif desired and tel.state in (ChargerState.CHARGING, ChargerState.READY, ChargerState.PAUSED):
                     target_a = max(min_ch_a, min(max_ch_a, round(desired_amps)))
                     if abs(target_a - tel.current_a) >= 1.0:
                         if dry_run:
                             shadow_action = f"🧪 Dry-Run: Ville regulere ladestrøm til {target_a} A"
                         else:
-                            await drv.set_current(target_a)
+                            await self._charger_cmd(ch, "set_current", drv.set_current, target_a, reason="regulering",
+                                                    measured_a=round(float(tel.current_a or 0), 1))
 
                 # Startup & recovery watchdog: verify charging actually starts after restart or hiccup
                 if desired and not dry_run:
@@ -852,8 +958,10 @@ class ChargingEngine:
                                     tel.state.value,
                                     a_cmd,
                                 )
-                                await drv.set_current(a_cmd)
-                                ok_start = await drv.start()
+                                event("watchdog", f"{ch.get('name')}: burde lade, men står som {tel.state.value}",
+                                      level=logging.WARNING, charger_id=cid, status=status_text, state=tel.state.value, amps=a_cmd)
+                                await self._charger_cmd(ch, "set_current", drv.set_current, a_cmd, reason="watchdog")
+                                ok_start = await self._charger_cmd(ch, "start", drv.start, reason="watchdog", state=tel.state.value)
                                 if ok_start:
                                     ctrl.last_command = Action.START
                                     ctrl.last_command_at = now
@@ -867,7 +975,7 @@ class ChargingEngine:
                                                 "Watchdog: sender også charge_start til bilen %s for at vække/starte ladning",
                                                 vehicle.get("name"),
                                             )
-                                            await self.send_vehicle_command(vehicle["id"], "charge_start", {})
+                                            await self.send_vehicle_command(vehicle["id"], "charge_start", {}, source="auto", reason="watchdog")
                                 else:
                                     ctrl.last_command = None
                                     ctrl.last_command_at = None
@@ -1394,6 +1502,8 @@ class ChargingEngine:
                     active["_solar_kwh"] = 0.0
                     active["_disconnect_since"] = None
                     self._active_sessions[cid] = active
+                    event("session", f"Ladesession startet på {ch.get('name')}", charger_id=cid, session_id=active.get("id"),
+                          vehicle_id=veh_id, start_soc=veh_soc, charger_energy_kwh=tel.energy_kwh, guest=is_guest)
             else:
                 active["_disconnect_since"] = None
                 last_e = float(active.get("_last_energy", tel.energy_kwh))
@@ -1431,6 +1541,9 @@ class ChargingEngine:
                         if not is_guest and veh_soc is not None:
                             active["end_soc"] = veh_soc
                         self.db.add_session(active)
+                    event("session", f"Ladesession lukket på {ch.get('name')}", charger_id=cid, session_id=active.get("id"),
+                          kwh=active.get("kwh"), cost=active.get("cost"), start_soc=active.get("start_soc"),
+                          end_soc=active.get("end_soc"), started_at=active.get("started_at"))
                     self._active_sessions.pop(cid, None)
             else:
                 active["_disconnect_since"] = None

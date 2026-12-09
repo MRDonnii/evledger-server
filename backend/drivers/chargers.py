@@ -9,6 +9,7 @@ from typing import Any
 import httpx
 
 from ..core.control import ChargerState
+from ..core.eventlog import event
 from .ocpp_server import OcppCentralSystem
 
 _LOGGER = logging.getLogger(__name__)
@@ -23,6 +24,7 @@ class ChargerTelemetry:
     phases: int = 3
     rfid_tag: str | None = None
     online: bool = True
+    raw_mode: str = ""  # the charger's own state code/name (e.g. Zaptec 710 mode), for the event log
 
 
 class ChargerDriver:
@@ -267,6 +269,16 @@ class HaBridgeChargerDriver(ChargerDriver):
             return False
 
 
+ZAPTEC_COMMANDS = {
+    102: "RestartCharger",
+    501: "StartCharging",
+    502: "StopCharging",
+    506: "StopChargingFinal",
+    507: "ResumeCharging",
+    10001: "DeauthorizeAndStop",
+}
+
+
 class ZaptecChargerDriver(ChargerDriver):
     """Native Zaptec Cloud API driver (free, no sponsor token required).
 
@@ -286,6 +298,7 @@ class ZaptecChargerDriver(ChargerDriver):
         self._token_exp = 0.0
         self._mode = ""  # Last ChargerOperationMode (StateId 710)
         self._mode5_start_tries = 0
+        self.last_error = ""
 
     async def _ensure_token(self, client: httpx.AsyncClient) -> str:
         if self._token and time.time() < self._token_exp - 60:
@@ -368,8 +381,10 @@ class ZaptecChargerDriver(ChargerDriver):
                 phases=self.phases,
                 rfid_tag=str(rfid) if rfid else None,
                 online=True,
+                raw_mode=mode,
             )
         except Exception as err:
+            self.last_error = f"{err.__class__.__name__}: {err}"[:300]
             _LOGGER.debug("Zaptec poll failed: %s", err)
             return ChargerTelemetry(state=ChargerState.UNKNOWN, online=False)
 
@@ -425,10 +440,15 @@ class ZaptecChargerDriver(ChargerDriver):
                     f"{self.BASE_URL}/api/chargers/{self.charger_id}/authorizecharge",
                     headers={"Authorization": f"Bearer {tok}"},
                 )
-                if r.status_code not in (200, 202, 204):
+                ok = r.status_code in (200, 202, 204)
+                event("command", "Zaptec authorizecharge", target="charger", charger_id=self.charger_id, command="authorizecharge",
+                      mode_before=self._mode, http_status=r.status_code, ok=ok, response=("" if ok else r.text[:200]))
+                if not ok:
                     _LOGGER.warning("Zaptec authorizecharge failed (%s): %s", r.status_code, r.text[:200])
-                return r.status_code in (200, 202, 204)
+                return ok
         except Exception as err:
+            event("command", "Zaptec authorizecharge fejlede", level=logging.WARNING, target="charger", charger_id=self.charger_id,
+                  command="authorizecharge", mode_before=self._mode, ok=False, error=f"{err.__class__.__name__}: {err}")
             _LOGGER.warning("Zaptec authorizecharge error: %s", err)
             return False
 
@@ -442,8 +462,15 @@ class ZaptecChargerDriver(ChargerDriver):
                     f"{self.BASE_URL}/api/chargers/{self.charger_id}/sendCommand/{cmd_id}",
                     headers={"Authorization": f"Bearer {tok}"},
                 )
-                return r.status_code in (200, 202, 204)
+                ok = r.status_code in (200, 202, 204)
+                event("command", f"Zaptec {ZAPTEC_COMMANDS.get(cmd_id, cmd_id)}", target="charger", charger_id=self.charger_id,
+                      command=cmd_id, command_name=ZAPTEC_COMMANDS.get(cmd_id, str(cmd_id)), mode_before=self._mode,
+                      http_status=r.status_code, ok=ok, response=("" if ok else r.text[:200]))
+                return ok
         except Exception as err:
+            event("command", f"Zaptec {ZAPTEC_COMMANDS.get(cmd_id, cmd_id)} fejlede", level=logging.WARNING, target="charger",
+                  charger_id=self.charger_id, command=cmd_id, command_name=ZAPTEC_COMMANDS.get(cmd_id, str(cmd_id)),
+                  mode_before=self._mode, ok=False, error=f"{err.__class__.__name__}: {err}")
             _LOGGER.warning("Zaptec command %s failed: %s", cmd_id, err)
             return False
 
@@ -458,8 +485,14 @@ class ZaptecChargerDriver(ChargerDriver):
                     headers={"Authorization": f"Bearer {tok}"},
                     json={"maxChargeCurrent": round(float(amps), 1)},
                 )
-                return r.status_code in (200, 202, 204)
+                ok = r.status_code in (200, 202, 204)
+                event("command", "Zaptec maxChargeCurrent", target="charger", charger_id=self.charger_id, command="set_current",
+                      amps=round(float(amps), 1), mode_before=self._mode, http_status=r.status_code, ok=ok,
+                      response=("" if ok else r.text[:200]))
+                return ok
         except Exception as err:
+            event("command", "Zaptec maxChargeCurrent fejlede", level=logging.WARNING, target="charger", charger_id=self.charger_id,
+                  command="set_current", amps=round(float(amps), 1), ok=False, error=f"{err.__class__.__name__}: {err}")
             _LOGGER.warning("Zaptec set_current failed: %s", err)
             return False
 
@@ -475,6 +508,8 @@ class ZaptecChargerDriver(ChargerDriver):
                     headers={"Authorization": f"Bearer {tok}"},
                     json={"maxChargePhases": phases},
                 )
+                event("command", "Zaptec maxChargePhases", target="charger", charger_id=self.charger_id, command="set_phases",
+                      phases=phases, http_status=r.status_code, ok=r.status_code in (200, 202, 204))
                 if r.status_code in (200, 202, 204):
                     self.phases = phases
                     return True

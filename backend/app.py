@@ -125,7 +125,7 @@ class ApiKeyRequest(BaseModel):
 def health() -> dict[str, Any]:
     return {
         "status": "ok",
-        "version": "0.25.20",
+        "version": app.version,
         "setup_required": not auth.has_users(),
         "ocpp_port": ocpp_port,
         "ocpp_connected": len(ocpp_server.points),
@@ -204,7 +204,7 @@ def delete_user(user_id: str, user: dict = Depends(require_admin)) -> dict[str, 
 
 
 # --- API Keys (for Home Assistant integration) ---
-register_agent_routes(app, engine, db, "0.25.20", current_user, _agent_log)
+register_agent_routes(app, engine, db, app.version, current_user, _agent_log)
 
 
 # --- Decision / command log (rotating files in /data/logs, survives restarts) ---

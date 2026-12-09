@@ -154,5 +154,40 @@ class NightRehearsal(unittest.TestCase):
         self.assertEqual(n.notifications, [])
 
 
+    # ---- 9 Dec 2026: the Zaptec cloud showed "ready, 0 W" for hours while the car charged at 11 kW. The car's own
+    # fresh "charging" is the authority: no start/authorise on top of a charging car, no false "lader ikke".
+    def test_cloud_stuck_at_ready_while_the_car_charges_sends_nothing_more(self) -> None:
+        n = nmc_smart(events={"03:20": lambda n: n.cloud.stick("2", 0.0)}).run()
+        self.check_normal(n)
+        self.assertEqual(n.notifications, [])
+
+    def test_cloud_stuck_at_ready_from_the_window_start(self) -> None:
+        # the plan's one start reaches the charger, but the cloud never shows it: one start, no guard start on top
+        n = nmc_smart(events={"02:40": lambda n: n.cloud.stick("2", 0.0)}).run()
+        self.check_normal(n)
+        self.assertEqual(n.notifications, [])
+
+    def test_cloud_stuck_at_ready_far_below_target_no_guard_start(self) -> None:
+        # a low car whose deadline guard is armed for most of the night (like Gokarten 9-10 Dec at 31 %)
+        n = nmc_smart(car={"displayed_soc": 33.0}, start_local="2026-12-09T16:00:00", plug_local="2026-12-09T16:17:00",
+                      events={"16:29": lambda n: n.db.save_vehicle({"session_target_soc": 100.0}, "car"),
+                              "00:30": lambda n: n.cloud.stick("2", 0.0)}).run()
+        self.assertEqual(len(n.starts()), 1, n.commands())
+        self.assertEqual(n.stops(), [])
+        self.assertEqual(n.current_changes(), [])
+        self.assertGreaterEqual(n.car.displayed_soc, 79.4)
+        self.assertEqual(n.notifications, [])
+
+    def test_502_around_the_window_start_gives_one_start_after_fresh_data(self) -> None:
+        n = nmc_smart(events={"02:40": _set("cloud_down", True), "02:50": _set("cloud_down", False)}).run()
+        self.check_normal(n)
+
+    def test_cloud_stuck_at_charging_while_the_car_does_not_sends_nothing_extra(self) -> None:
+        # unchanged behaviour (no new logic tonight): the cloud says charging, so nothing is sent on top
+        n = nmc_smart(events={"02:40": lambda n: (n.cloud.stick("3", 10800.0), setattr(n.car, "accepts", False))}).run()
+        self.assertLessEqual(len(n.starts()), 1, n.commands())
+        self.assertEqual(n.current_changes(), [])
+
+
 if __name__ == "__main__":
     unittest.main()

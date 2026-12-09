@@ -360,6 +360,12 @@ class ZaptecChargerDriver(ChargerDriver):
             return ChargerTelemetry(state=ChargerState.UNKNOWN, online=False)
         if self._fail_count and time.time() < self._next_poll_at:
             return ChargerTelemetry(state=ChargerState.UNKNOWN, online=False, raw_mode="backoff")
+        # Gentle on Zaptec's cloud (the same account is often used by Home Assistant's Zaptec integration too):
+        # a full state read every 30 s while a car is connected, every 2 min while nothing is, and 10 s after a
+        # command of ours so its effect is seen quickly. In between the last reading is reused.
+        cached = getattr(self, "_cached_tel", None)
+        if cached is not None and time.time() < getattr(self, "_next_regular_poll", 0.0):
+            return cached
         try:
             async with httpx.AsyncClient(timeout=12.0) as client:
                 tok = await self._ensure_token(client)
@@ -369,6 +375,18 @@ class ZaptecChargerDriver(ChargerDriver):
                 )
                 if r.status_code == 401:
                     self._token = ""  # revoked or expired early: log in again on the next poll
+                if r.status_code == 429:
+                    try:
+                        wait_s = float(r.headers.get("Retry-After") or 120)
+                    except (TypeError, ValueError):
+                        wait_s = 120.0
+                    self._fail_count += 1
+                    self._next_poll_at = time.time() + max(60.0, min(wait_s, 900.0))
+                    self.last_error = f"Zaptec beder os vente (429) i {int(max(60.0, min(wait_s, 900.0)))} s"
+                    event("charger_state", "Zaptec: for mange forespørgsler (429) – venter", level=logging.WARNING,
+                          charger_id=self.charger_id, retry_after_s=wait_s)
+                    self._cached_tel = None
+                    return ChargerTelemetry(state=ChargerState.UNKNOWN, online=False, raw_mode="ratelimit")
                 r.raise_for_status()
                 obs = {int(item["StateId"]): item.get("ValueAsString") for item in r.json() if "StateId" in item}
             mode = str(obs.get(710) or "")
@@ -383,6 +401,8 @@ class ZaptecChargerDriver(ChargerDriver):
             online_flag = str(obs.get(-2, "1")).strip().lower()
             self._online = online_flag not in ("0", "false")
             if not self._online:
+                self._cached_tel = None
+                self._next_regular_poll = 0.0
                 self.last_error = "Laderen er offline i Zaptec-skyen; data er gamle"
                 return ChargerTelemetry(state=ChargerState.UNKNOWN, online=False, raw_mode=f"{mode}/offline",
                                         setpoint_a=self._setpoint)
@@ -407,7 +427,8 @@ class ZaptecChargerDriver(ChargerDriver):
                 st = ChargerState.PAUSED
             cur_a = max_phase_a if max_phase_a >= 0.5 else (0.0 if st != ChargerState.CHARGING else float(obs.get(510) or 16.0))
             rfid = None  # StateId 809 is signal strength (e.g. "-50.000"), not an RFID tag
-            return ChargerTelemetry(
+            self._next_regular_poll = time.time() + (120.0 if st == ChargerState.DISCONNECTED else 30.0)
+            self._cached_tel = ChargerTelemetry(
                 state=st,
                 power_w=round(power_w, 1),
                 energy_kwh=round(energy_kwh, 3),
@@ -418,7 +439,9 @@ class ZaptecChargerDriver(ChargerDriver):
                 raw_mode=mode,
                 setpoint_a=self._setpoint,
             )
+            return self._cached_tel
         except Exception as err:
+            self._cached_tel = None
             self.last_error = f"{err.__class__.__name__}: {err}"[:300]
             self._fail_count += 1
             delay = min(self.POLL_BACKOFF_MAX_S, 10.0 * (2 ** min(self._fail_count - 1, 4)))
@@ -464,6 +487,7 @@ class ZaptecChargerDriver(ChargerDriver):
         if not self.charger_id:
             return False
         self._last_cmd = "authorize"
+        self._poll_soon()
         try:
             async with httpx.AsyncClient(timeout=12.0) as client:
                 tok = await self._ensure_token(client)
@@ -485,10 +509,14 @@ class ZaptecChargerDriver(ChargerDriver):
             _LOGGER.warning("Zaptec authorizecharge error: %s", err)
             return False
 
+    def _poll_soon(self) -> None:
+        self._next_regular_poll = min(getattr(self, "_next_regular_poll", 0.0), time.time() + 10.0)
+
     async def _send_command(self, cmd_id: int) -> bool:
         if not self.charger_id:
             return False
         self._last_cmd = cmd_id
+        self._poll_soon()
         try:
             async with httpx.AsyncClient(timeout=12.0) as client:
                 tok = await self._ensure_token(client)
@@ -531,6 +559,7 @@ class ZaptecChargerDriver(ChargerDriver):
                     self._token = ""
                 if ok:
                     self._setpoint = amps
+                    self._poll_soon()
                 event("command", "Zaptec maxChargeCurrent", target="charger", charger_id=self.charger_id, command="set_current",
                       amps=round(float(amps), 1), mode_before=self._mode, http_status=r.status_code, ok=ok,
                       response=("" if ok else r.text[:200]))

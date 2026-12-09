@@ -267,6 +267,8 @@ class Database:
                 "site_name": "EV Ledger",
                 "phase_switch_enabled": "1",
                 "fuse_protection_enabled": "0",
+                "plan_merge_gap_min": "60",
+                "plan_merge_max_kr": "10",
                 "phase_switch_delay_s": "180",
                 "battery_grid_lock": "1",
                 "solar_cloud_buffer_s": "180",

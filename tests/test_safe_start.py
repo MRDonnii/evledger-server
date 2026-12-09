@@ -257,7 +257,9 @@ class EngineSafety(unittest.TestCase):
 
         def fake(v, now_local, commute_advice=None):
             res = real(v, now_local, commute_advice=commute_advice)
-            res.update(charge_now=True, blocks=[dict(b) for b in blocks])
+            now = datetime.now(UTC)
+            inside = any(datetime.fromisoformat(b["start"]) <= now < datetime.fromisoformat(b["end"]) for b in blocks)
+            res.update(charge_now=inside, blocks=[dict(b) for b in blocks])
             return res
 
         self.eng._plan_vehicle = fake
@@ -422,6 +424,84 @@ class EngineSafety(unittest.TestCase):
         self.eng._last_limit_sync.clear()
         run(rounds())
         self.assertFalse([c for c in self.eng.send_vehicle_command.await_args_list if c.args[1] == "set_charge_limit"])
+
+    # ---- start/stop only at the edges of a plan window
+    def _fresh_controller(self) -> None:
+        self.ctrl = Controller()
+        self.eng.controllers["chg1"] = self.ctrl
+
+    def _age_controller(self, minutes: float) -> None:
+        """Pretend the controller's own timers ran out (its retries would fire now)."""
+        past = datetime.now(UTC) - timedelta(minutes=minutes)
+        if self.ctrl.desired_since:
+            self.ctrl.desired_since = past
+        if self.ctrl.last_command_at:
+            self.ctrl.last_command_at = past
+        if self.ctrl.blocked_at:
+            self.ctrl.blocked_at = past
+        self.t[0] += minutes * 60
+
+    def test_a_normal_night_is_one_start_and_at_most_one_stop(self) -> None:
+        self._fresh_controller()
+        self.db.save_vehicle({"charge_mode": "smart", "soc": 40.0, "target_soc": 80.0}, "veh1")
+        self._plan(self._block(60, 300, 16, False))  # the window starts in an hour
+        self.tel(ChargerState.PAUSED)
+        for _ in range(3):
+            run(self.eng.tick())
+        self._plan(self._block(-1, 240, 16, False))  # the window begins
+        run(self.eng.tick())
+        self._age_controller(1)
+        run(self.eng.tick())
+        self.tel(ChargerState.CHARGING, power_w=11000.0, current_a=16.0, setpoint_a=16.0, raw_mode="3")
+        for _ in range(3):
+            run(self.eng.tick())
+        # mid-window the car draws 0 W for a while (cold battery, the car pauses): no restart
+        self.tel(ChargerState.PAUSED)
+        for _ in range(3):
+            run(self.eng.tick())
+            self._age_controller(20)
+        self.tel(ChargerState.CHARGING, power_w=11000.0, current_a=16.0, setpoint_a=16.0, raw_mode="3")
+        run(self.eng.tick())
+        self._plan(self._block(-300, -1, 16, False))  # the window ends
+        for _ in range(4):  # the cloud may still say charging for a while
+            run(self.eng.tick())
+            self._age_controller(5)
+        self.assertEqual(self.drv.start.await_count, 1)
+        self.assertLessEqual(self.drv.stop.await_count, 1)
+
+    def test_a_fault_during_a_session_gives_no_commands_only_a_message(self) -> None:
+        self._fresh_controller()
+        self.db.save_vehicle({"charge_mode": "smart", "soc": 40.0, "target_soc": 80.0}, "veh1")
+        self._plan(self._block(-5, 240, 16, False))
+        self.tel(ChargerState.CHARGING, power_w=11000.0, current_a=16.0, setpoint_a=16.0, raw_mode="3")
+        run(self.eng.tick())
+        self.eng._set_edge("chg1", start=self.eng._window_token("chg1", self.db.get_row("vehicles", "veh1"),
+                                                                 "scheduled_charging", datetime.now(UTC),
+                                                                 self.eng.live_state["vehicles"]))
+        self.tel(ChargerState.PAUSED, raw_mode="5")  # the car stops: cable fault
+        for _ in range(6):
+            run(self.eng.tick())
+            self._age_controller(20)
+        self.eng._not_charging_since["chg1"] = time.time() - 16 * 60
+        run(self.eng.tick())
+        run(self.eng.tick())
+        self.assertEqual(self.drv.start.await_count + self.drv.stop.await_count, 0)
+        self.assertEqual(self.eng._send_notification.await_count, 1)
+
+    def test_windows_with_a_short_or_cheap_gap_are_joined(self) -> None:
+        from types import SimpleNamespace
+        base = datetime(2026, 12, 10, 0, 0, tzinfo=UTC)
+
+        def blk(h0, h1, kwh=10.0, cost=15.0):
+            return {"start": (base + timedelta(hours=h0)).isoformat(), "end": (base + timedelta(hours=h1)).isoformat(),
+                    "kwh": kwh, "cost": cost, "kw": 11.0, "amps": 16, "throttled": False}
+
+        self.eng.prices.slots = [SimpleNamespace(start=base + timedelta(minutes=15 * i), price=1.5 if 4 <= i < 24 else 4.0)
+                                 for i in range(48)]
+        settings = {"plan_merge_gap_min": "60", "plan_merge_max_kr": "10"}
+        self.assertEqual(len(self.eng._merge_plan_windows([blk(0, 1), blk(1.5, 2)], settings)), 1)  # 30 min gap
+        self.assertEqual(len(self.eng._merge_plan_windows([blk(0, 1), blk(3, 4)], settings)), 1)    # cheap 2 h gap
+        self.assertEqual(len(self.eng._merge_plan_windows([blk(0, 1), blk(7, 8, cost=5.0)], settings)), 2)  # 6 h gap, dearer than later
 
     def test_fault_is_reported_once_with_plain_danish(self) -> None:
         self.tel(ChargerState.PAUSED)

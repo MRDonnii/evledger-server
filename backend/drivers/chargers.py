@@ -9,6 +9,7 @@ from typing import Any
 import httpx
 
 from ..core.control import ChargerState
+from ..core.eventlog import event
 from .ocpp_server import OcppCentralSystem
 
 _LOGGER = logging.getLogger(__name__)
@@ -23,6 +24,8 @@ class ChargerTelemetry:
     phases: int = 3
     rfid_tag: str | None = None
     online: bool = True
+    raw_mode: str = ""  # the charger's own state code/name (e.g. Zaptec 710 mode), for the event log
+    setpoint_a: float | None = None  # current the charger is set to offer (Zaptec StateId 510); None = unknown
 
 
 class ChargerDriver:
@@ -267,6 +270,16 @@ class HaBridgeChargerDriver(ChargerDriver):
             return False
 
 
+ZAPTEC_COMMANDS = {
+    102: "RestartCharger",
+    501: "StartCharging",
+    502: "StopCharging",
+    506: "StopChargingFinal",
+    507: "ResumeCharging",
+    10001: "DeauthorizeAndStop",
+}
+
+
 class ZaptecChargerDriver(ChargerDriver):
     """Native Zaptec Cloud API driver (free, no sponsor token required).
 
@@ -285,7 +298,12 @@ class ZaptecChargerDriver(ChargerDriver):
         self._token = ""
         self._token_exp = 0.0
         self._mode = ""  # Last ChargerOperationMode (StateId 710)
-        self._mode5_start_tries = 0
+        self.last_error = ""
+        # Safety (9 Dec 2026): never act on stale cloud data, back off while the cloud cannot be reached.
+        self._online = True  # Zaptec StateId -2 (IsOnline) of the last good poll
+        self._fail_count = 0
+        self._next_poll_at = 0.0
+        self._setpoint: float | None = None  # StateId 510 (charger max current) or our last accepted setting
 
     async def _ensure_token(self, client: httpx.AsyncClient) -> str:
         if self._token and time.time() < self._token_exp - 60:
@@ -325,9 +343,23 @@ class ZaptecChargerDriver(ChargerDriver):
                 for c in rows
             ]
 
+    POLL_BACKOFF_MAX_S = 120.0
+
+    def _refuse_offline(self, command: str) -> bool:
+        """True (and logged) when a command must not be sent: the charger is not reachable through the cloud.
+        Zaptec keeps settings for an offline charger and pushes them on reconnect, so nothing is queued then."""
+        if self._online and self._fail_count == 0:
+            return False
+        event("command", f"Zaptec {command} ikke sendt: laderen er offline/ukendt", level=logging.WARNING,
+              target="charger", charger_id=self.charger_id, command=command, ok=False, skipped="offline",
+              error=self.last_error)
+        return True
+
     async def poll(self) -> ChargerTelemetry:
         if not self.charger_id or not self.user or not self.password:
             return ChargerTelemetry(state=ChargerState.UNKNOWN, online=False)
+        if self._fail_count and time.time() < self._next_poll_at:
+            return ChargerTelemetry(state=ChargerState.UNKNOWN, online=False, raw_mode="backoff")
         try:
             async with httpx.AsyncClient(timeout=12.0) as client:
                 tok = await self._ensure_token(client)
@@ -338,9 +370,22 @@ class ZaptecChargerDriver(ChargerDriver):
                 r.raise_for_status()
                 obs = {int(item["StateId"]): item.get("ValueAsString") for item in r.json() if "StateId" in item}
             mode = str(obs.get(710) or "")
+            self._fail_count = 0
+            self._next_poll_at = 0.0
+            try:
+                self._setpoint = float(obs[510]) if obs.get(510) not in (None, "") else self._setpoint
+            except (TypeError, ValueError):
+                pass
+            # StateId -2 = IsOnline. While the charger is offline the cloud keeps returning its last values
+            # (8-9 Dec 2026: "charging, 10.8 kW" for 2.5 h after the charger lost its connection on the 4G backup line).
+            online_flag = str(obs.get(-2, "1")).strip().lower()
+            self._online = online_flag not in ("0", "false")
+            if not self._online:
+                self.last_error = "Laderen er offline i Zaptec-skyen; data er gamle"
+                return ChargerTelemetry(state=ChargerState.UNKNOWN, online=False, raw_mode=f"{mode}/offline",
+                                        setpoint_a=self._setpoint)
+            self.last_error = ""
             self._mode = mode
-            if mode != "5":
-                self._mode5_start_tries = 0
             mode_map = {
                 "1": ChargerState.DISCONNECTED,
                 "2": ChargerState.READY,
@@ -368,52 +413,47 @@ class ZaptecChargerDriver(ChargerDriver):
                 phases=self.phases,
                 rfid_tag=str(rfid) if rfid else None,
                 online=True,
+                raw_mode=mode,
+                setpoint_a=self._setpoint,
             )
         except Exception as err:
-            _LOGGER.debug("Zaptec poll failed: %s", err)
-            return ChargerTelemetry(state=ChargerState.UNKNOWN, online=False)
+            self.last_error = f"{err.__class__.__name__}: {err}"[:300]
+            self._fail_count += 1
+            delay = min(self.POLL_BACKOFF_MAX_S, 10.0 * (2 ** min(self._fail_count - 1, 4)))
+            self._next_poll_at = time.time() + delay
+            _LOGGER.debug("Zaptec poll failed (%d, next try in %.0f s): %s", self._fail_count, delay, err)
+            return ChargerTelemetry(state=ChargerState.UNKNOWN, online=False, raw_mode="error")
 
     async def start(self) -> bool:
-        # Zaptec uses 507 (ResumeCharging) when paused in mode 5 (Connected_Finished after 506),
-        # and /authorizecharge when awaiting authorization (mode 2 / Connected_Requesting).
-        # If Zaptec stays stuck in mode 5 after 507 (which returns 200 OK even when ignored),
-        # escalate to 501 (StartCharging) and then 10001 (DeauthorizeAndStop) + /authorizecharge.
-        import asyncio as _asyncio
+        """One gentle command that fits the charger's mode – never a stop/deauthorise as part of a start.
 
+        mode 2 (Connected_Requesting): authorise the session.  mode 5 (Connected_Finished after our 506): 507
+        ResumeCharging.  mode 3 (Connected_Charging): already authorised and offering current; the car decides, so
+        nothing is sent.  The old escalation 507 -> 501 -> 10001 (DeauthorizeAndStop) + authorise, repeated every
+        20 s by the watchdog, ended and re-created the session every ~4.5 min on 9 Dec 2026 and kept EnerGitte in a
+        charging fault until it was unplugged (22 empty sessions 04:43-06:15).
+        """
+        if self._refuse_offline("start"):
+            return False
+        if self._mode == "2":
+            return await self._authorize_charge()
         if self._mode == "5":
-            self._mode5_start_tries += 1
-            if self._mode5_start_tries == 1:
-                if await self._send_command(507):
-                    return True
-                if await self._send_command(501):
-                    return True
-                return await self._authorize_charge()
-            if self._mode5_start_tries == 2:
-                _LOGGER.warning("Zaptec %s stadig i mode 5 efter 507 — prøver 501 (StartCharging)", self.charger_id)
-                if await self._send_command(501):
-                    return True
-                return await self._send_command(507)
-            _LOGGER.warning("Zaptec %s stadig i mode 5 — nulstiller session (10001 + authorizecharge)", self.charger_id)
-            self._mode5_start_tries = 0
-            await self._send_command(10001)
-            await _asyncio.sleep(2.0)
-            if await self._authorize_charge():
-                return True
-            return await self._send_command(501)
-        if await self._authorize_charge():
+            return await self._send_command(507)
+        if self._mode == "3":
+            event("command", "Zaptec start: allerede autoriseret og tilbyder strøm – intet sendt", target="charger",
+                  charger_id=self.charger_id, command="start", ok=True, skipped="already_charging_mode", mode_before="3")
             return True
-        if await self._send_command(507):
-            return True
-        return await self._send_command(501)
+        event("command", f"Zaptec start ikke sendt i tilstand {self._mode or 'ukendt'}", level=logging.WARNING,
+              target="charger", charger_id=self.charger_id, command="start", ok=False, skipped="mode", mode_before=self._mode)
+        return False
 
     async def stop(self) -> bool:
-        # 506 (StopChargingFinal) keeps authorization intact and parks the charger in mode 5 until 507.
-        if await self._send_command(506):
-            return True
-        if await self._send_command(502):
-            return True
-        # Fallback: DeauthorizeAndStop (10001)
-        return await self._send_command(10001)
+        """506 StopChargingFinal only. 502 (StopCharging) is not final – the charger resumed by itself two seconds
+        later, so each repeated stop became a stop/start pulse to the car (7 Dec 2026 16:18-16:27, ten pulses,
+        then the car went into a charging fault). 10001 ends the session and needs a new authorisation."""
+        if self._refuse_offline("stop"):
+            return False
+        return await self._send_command(506)
 
     async def _authorize_charge(self) -> bool:
         if not self.charger_id:
@@ -425,10 +465,15 @@ class ZaptecChargerDriver(ChargerDriver):
                     f"{self.BASE_URL}/api/chargers/{self.charger_id}/authorizecharge",
                     headers={"Authorization": f"Bearer {tok}"},
                 )
-                if r.status_code not in (200, 202, 204):
+                ok = r.status_code in (200, 202, 204)
+                event("command", "Zaptec authorizecharge", target="charger", charger_id=self.charger_id, command="authorizecharge",
+                      mode_before=self._mode, http_status=r.status_code, ok=ok, response=("" if ok else r.text[:200]))
+                if not ok:
                     _LOGGER.warning("Zaptec authorizecharge failed (%s): %s", r.status_code, r.text[:200])
-                return r.status_code in (200, 202, 204)
+                return ok
         except Exception as err:
+            event("command", "Zaptec authorizecharge fejlede", level=logging.WARNING, target="charger", charger_id=self.charger_id,
+                  command="authorizecharge", mode_before=self._mode, ok=False, error=f"{err.__class__.__name__}: {err}")
             _LOGGER.warning("Zaptec authorizecharge error: %s", err)
             return False
 
@@ -442,13 +487,25 @@ class ZaptecChargerDriver(ChargerDriver):
                     f"{self.BASE_URL}/api/chargers/{self.charger_id}/sendCommand/{cmd_id}",
                     headers={"Authorization": f"Bearer {tok}"},
                 )
-                return r.status_code in (200, 202, 204)
+                ok = r.status_code in (200, 202, 204)
+                event("command", f"Zaptec {ZAPTEC_COMMANDS.get(cmd_id, cmd_id)}", target="charger", charger_id=self.charger_id,
+                      command=cmd_id, command_name=ZAPTEC_COMMANDS.get(cmd_id, str(cmd_id)), mode_before=self._mode,
+                      http_status=r.status_code, ok=ok, response=("" if ok else r.text[:200]))
+                return ok
         except Exception as err:
+            event("command", f"Zaptec {ZAPTEC_COMMANDS.get(cmd_id, cmd_id)} fejlede", level=logging.WARNING, target="charger",
+                  charger_id=self.charger_id, command=cmd_id, command_name=ZAPTEC_COMMANDS.get(cmd_id, str(cmd_id)),
+                  mode_before=self._mode, ok=False, error=f"{err.__class__.__name__}: {err}")
             _LOGGER.warning("Zaptec command %s failed: %s", cmd_id, err)
             return False
 
     async def set_current(self, amps: float) -> bool:
         if not self.charger_id:
+            return False
+        amps = round(float(amps), 1)
+        if self._setpoint is not None and abs(self._setpoint - amps) < 0.5:
+            return True  # already set: maxChargeCurrent is a stored charger setting, never re-written needlessly
+        if self._refuse_offline("set_current"):
             return False
         try:
             async with httpx.AsyncClient(timeout=12.0) as client:
@@ -458,13 +515,25 @@ class ZaptecChargerDriver(ChargerDriver):
                     headers={"Authorization": f"Bearer {tok}"},
                     json={"maxChargeCurrent": round(float(amps), 1)},
                 )
-                return r.status_code in (200, 202, 204)
+                ok = r.status_code in (200, 202, 204)
+                if ok:
+                    self._setpoint = amps
+                event("command", "Zaptec maxChargeCurrent", target="charger", charger_id=self.charger_id, command="set_current",
+                      amps=round(float(amps), 1), mode_before=self._mode, http_status=r.status_code, ok=ok,
+                      response=("" if ok else r.text[:200]))
+                return ok
         except Exception as err:
+            event("command", "Zaptec maxChargeCurrent fejlede", level=logging.WARNING, target="charger", charger_id=self.charger_id,
+                  command="set_current", amps=round(float(amps), 1), ok=False, error=f"{err.__class__.__name__}: {err}")
             _LOGGER.warning("Zaptec set_current failed: %s", err)
             return False
 
     async def set_phases(self, phases: int) -> bool:
         if phases not in (1, 3) or not self.charger_id:
+            return False
+        if phases == self.phases:
+            return True  # never re-send a phase change (a switch with the car connected can fault some cars)
+        if self._refuse_offline("set_phases"):
             return False
         try:
             async with httpx.AsyncClient(timeout=12.0) as client:
@@ -475,6 +544,8 @@ class ZaptecChargerDriver(ChargerDriver):
                     headers={"Authorization": f"Bearer {tok}"},
                     json={"maxChargePhases": phases},
                 )
+                event("command", "Zaptec maxChargePhases", target="charger", charger_id=self.charger_id, command="set_phases",
+                      phases=phases, http_status=r.status_code, ok=r.status_code in (200, 202, 204))
                 if r.status_code in (200, 202, 204):
                     self.phases = phases
                     return True

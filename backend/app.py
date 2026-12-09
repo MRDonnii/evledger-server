@@ -50,11 +50,13 @@ from .drivers.solar_meters import (
 )
 from .drivers.vehicles import TeslaFleetDriver, TeslaOwnerReadOnlyDriver
 from .engine import ChargingEngine
+from .core.eventlog import event as log_event, format_text as format_events, read_events, setup_logging
 
 FRONTEND_DIR = Path(__file__).resolve().parent.parent / "frontend"
 UPLOADS_DIR = Path(os.environ.get("EVLEDGER_DB_PATH", "/data/evledger.db")).parent / "uploads"
 UPLOADS_DIR.mkdir(parents=True, exist_ok=True)
 
+setup_logging()  # stdout + rotating files in /data/logs (survive restarts)
 db = Database()
 if os.environ.get("EVLEDGER_SEED_DEMO", "0").lower() in ("1", "true", "yes"):
     db.seed_demo_if_empty()
@@ -67,6 +69,7 @@ engine = ChargingEngine(db, ocpp_server)
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
+    log_event("startup", "EV Ledger starter", version="0.25.34")
     await ocpp_server.start()
     await engine.start()
     try:
@@ -76,7 +79,7 @@ async def lifespan(app: FastAPI):
         await ocpp_server.stop()
 
 
-app = FastAPI(title="EV Ledger Server", version="0.25.20", lifespan=lifespan)
+app = FastAPI(title="EV Ledger Server", version="0.25.34", lifespan=lifespan)
 
 _agent_log = RingLogHandler()
 logging.getLogger().addHandler(_agent_log)
@@ -122,7 +125,7 @@ class ApiKeyRequest(BaseModel):
 def health() -> dict[str, Any]:
     return {
         "status": "ok",
-        "version": "0.25.20",
+        "version": app.version,
         "setup_required": not auth.has_users(),
         "ocpp_port": ocpp_port,
         "ocpp_connected": len(ocpp_server.points),
@@ -201,7 +204,29 @@ def delete_user(user_id: str, user: dict = Depends(require_admin)) -> dict[str, 
 
 
 # --- API Keys (for Home Assistant integration) ---
-register_agent_routes(app, engine, db, "0.25.20", current_user, _agent_log)
+register_agent_routes(app, engine, db, app.version, current_user, _agent_log)
+
+
+# --- Decision / command log (rotating files in /data/logs, survives restarts) ---
+@app.get("/api/events")
+def list_events(
+    limit: int = 500, kind: str = "", since: str = "", q: str = "", format: str = "json",
+    _: dict = Depends(current_user),
+):
+    """Every command, decision, plan change, state change and fault with timestamp and inputs.
+    kind: comma list (command,decision,plan,charger_state,vehicle_state,watchdog,fault,notify,session,startup);
+    since: ISO time (UTC); q: free text filter; format=text gives one line per event."""
+    rows = read_events(limit=limit, kind=kind or None, since=since or None, contains=q or None)
+    if format == "text":
+        return PlainTextResponse(format_events(rows))
+    return rows
+
+
+@app.get("/api/agent/events")
+def agent_events(limit: int = 500, kind: str = "", since: str = "", q: str = "", user: dict = Depends(current_user)):
+    if user.get("role") not in ("admin", "agent"):
+        raise HTTPException(status_code=403, detail="Kræver administrator eller agent-nøgle")
+    return read_events(limit=limit, kind=kind or None, since=since or None, contains=q or None)
 
 
 @app.get("/api/api-keys")
@@ -527,6 +552,7 @@ async def update_settings(payload: dict[str, Any], _: dict = Depends(require_adm
         "stromligning_postal", "stromligning_lat", "stromligning_lon",
         "stromligning_supplier", "stromligning_company_id", "stromligning_company_name",
         "stromligning_forecasts", "stromligning_api_key",
+        "notify_targets",  # HA notify services for charging faults, e.g. "mobile_app_jth_iphone, mobile_app_mettes_iphone"
     }
     clean = {}
     for k, v in payload.items():
@@ -1285,6 +1311,10 @@ if FRONTEND_DIR.exists():
     @app.get("/manifest.json", include_in_schema=False)
     def serve_manifest():
         return FileResponse(FRONTEND_DIR / "manifest.json", media_type="application/manifest+json")
+
+    @app.get("/log", include_in_schema=False)
+    def serve_event_log_page():
+        return FileResponse(FRONTEND_DIR / "log.html")
 
     @app.get("/{full_path:path}")
     def serve_spa(full_path: str):

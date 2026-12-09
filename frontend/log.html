@@ -1,0 +1,81 @@
+<!DOCTYPE html>
+<html lang="da">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>EV Ledger – hændelseslog</title>
+<style>
+  :root { color-scheme: light dark; --bg:#0f172a; --fg:#e2e8f0; --mut:#94a3b8; --line:#1e293b; }
+  @media (prefers-color-scheme: light) { :root { --bg:#f8fafc; --fg:#0f172a; --mut:#475569; --line:#e2e8f0; } }
+  body { margin:0; font:14px/1.4 system-ui, sans-serif; background:var(--bg); color:var(--fg); }
+  header { position:sticky; top:0; background:var(--bg); padding:10px 12px; border-bottom:1px solid var(--line); display:flex; flex-wrap:wrap; gap:8px; align-items:center; }
+  header h1 { font-size:16px; margin:0 12px 0 0; }
+  select, input, button { font:inherit; padding:4px 8px; border-radius:6px; border:1px solid var(--line); background:transparent; color:inherit; }
+  table { border-collapse:collapse; width:100%; }
+  td { padding:4px 8px; border-bottom:1px solid var(--line); vertical-align:top; }
+  td.t { white-space:nowrap; color:var(--mut); font-variant-numeric:tabular-nums; }
+  td.k { white-space:nowrap; font-weight:600; }
+  td.d { font-family:ui-monospace, monospace; font-size:12px; color:var(--mut); word-break:break-all; }
+  .command { color:#3b82f6; } .fault { color:#ef4444; } .watchdog { color:#f59e0b; } .decision { color:#16a34a; } .notify { color:#a855f7; }
+  #status { color:var(--mut); }
+</style>
+</head>
+<body>
+<header>
+  <h1>Hændelseslog</h1>
+  <select id="kind">
+    <option value="">Alle</option>
+    <option value="command">Kommandoer</option>
+    <option value="decision">Beslutninger</option>
+    <option value="plan">Plan</option>
+    <option value="charger_state,vehicle_state">Lader og bil</option>
+    <option value="watchdog,fault,notify">Fejl og advarsler</option>
+    <option value="session">Ladesessioner</option>
+  </select>
+  <input id="q" placeholder="Søg" size="14">
+  <select id="limit"><option>200</option><option selected>500</option><option>2000</option></select>
+  <label><input type="checkbox" id="auto" checked> Opdatér selv</label>
+  <button id="txt">Hent som tekst</button>
+  <span id="status"></span>
+</header>
+<table><tbody id="rows"></tbody></table>
+<script>
+const $ = (id) => document.getElementById(id);
+function qs(extra) {
+  const p = new URLSearchParams({ limit: $('limit').value, kind: $('kind').value, q: $('q').value, ...extra });
+  return '/api/events?' + p.toString();
+}
+function local(ts) {
+  try { return new Date(ts).toLocaleString('da-DK', { dateStyle: 'short', timeStyle: 'medium' }); } catch (e) { return ts; }
+}
+async function load() {
+  try {
+    const r = await fetch(qs({}), { credentials: 'same-origin' });
+    if (r.status === 401) { $('status').textContent = 'Log ind i EV Ledger først.'; return; }
+    const rows = await r.json();
+    const body = $('rows');
+    body.innerHTML = '';
+    for (const e of rows.slice().reverse()) {
+      const tr = document.createElement('tr');
+      const { ts, kind, msg, ...rest } = e;
+      for (const [cls, text] of [['t', local(ts)], ['k ' + kind, kind], ['', msg], ['d', JSON.stringify(rest)]]) {
+        const td = document.createElement('td');
+        td.className = cls;
+        td.textContent = text;
+        tr.appendChild(td);
+      }
+      body.appendChild(tr);
+    }
+    $('status').textContent = rows.length + ' hændelser · ' + new Date().toLocaleTimeString('da-DK');
+  } catch (err) {
+    $('status').textContent = 'Kunne ikke hente loggen: ' + err;
+  }
+}
+for (const id of ['kind', 'limit']) $(id).addEventListener('change', load);
+$('q').addEventListener('input', () => { clearTimeout(window._qt); window._qt = setTimeout(load, 300); });
+$('txt').addEventListener('click', () => window.open(qs({ format: 'text' }), '_blank'));
+setInterval(() => { if ($('auto').checked) load(); }, 10000);
+load();
+</script>
+</body>
+</html>

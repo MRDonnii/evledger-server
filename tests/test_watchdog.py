@@ -74,78 +74,8 @@ class WatchdogTests(unittest.TestCase):
             self.assertEqual(res["planned_kwh"], 8.25)
             self.assertEqual(res["planned_cost"], 13.5)
 
-    def test_failed_start_resets_backoff_and_watchdog_retries(self) -> None:
-        with tempfile.TemporaryDirectory() as tmp:
-            db = Database(Path(tmp) / "test.db")
-            db.save_charger(
-                {
-                    "id": "chg1",
-                    "name": "Zaptec",
-                    "driver": "simulator",
-                    "enabled": 1,
-                    "phases": 3,
-                    "max_current": 16.0,
-                    "min_current": 6.0,
-                    "active_vehicle_id": "veh1",
-                }
-            )
-            db.save_vehicle(
-                {
-                    "id": "veh1",
-                    "name": "EnerGitte",
-                    "model_key": "tesla_m3_rwd_lfp_60",
-                    "capacity_kwh": 57.5,
-                    "chemistry": "lfp",
-                    "charge_mode": "now",
-                    "target_soc": 100.0,
-                    "min_soc": 20.0,
-                    "ready_by": "06:15",
-                    "soc": 73.0,
-                    "plugged": 1,
-                    "charging": 0,
-                },
-                "veh1",
-            )
-            db.set_archive("watchdog_charge:chg1", {"desired": True, "vehicle_id": "veh1", "status": "charging_now"})
-
-            eng = ChargingEngine(db, MagicMock())
-            eng.prices.refresh_if_due = AsyncMock()
-            eng.prices.current_price = MagicMock(return_value=1.5)
-            eng.prices.all_slots = MagicMock(return_value=[])
-            drv = MagicMock()
-            drv.poll = AsyncMock(
-                return_value=ChargerTelemetry(state=ChargerState.PAUSED, power_w=0.0, current_a=16.0, phases=3, online=True)
-            )
-            drv.set_current = AsyncMock(return_value=True)
-            drv.start = AsyncMock(side_effect=[False, True])
-            drv.stop = AsyncMock(return_value=True)
-            eng.charger_drivers["chg1"] = drv
-            eng.controllers["chg1"] = Controller()
-            eng._watchdog_until = time.time() + 120.0
-            eng._watchdog_pending["chg1"] = {"desired": True, "vehicle_id": "veh1", "status": "charging_now"}
-
-            asyncio.run(eng.tick())
-            self.assertEqual(drv.start.await_count, 1)
-            self.assertIsNone(eng.controllers["chg1"].last_command)
-
-            # Second tick should immediately retry start() because backoff was reset
-            asyncio.run(eng.tick())
-            self.assertEqual(drv.start.await_count, 2)
-            self.assertEqual(eng.controllers["chg1"].last_command, Action.START)
-
-    def test_zaptec_mode5_escalates_507_to_501_then_reauthorize(self) -> None:
-        drv = ZaptecChargerDriver({"charger_id": "z1", "user": "u", "password": "p"})
-        drv._mode = "5"
-        sent = []
-        drv._send_command = AsyncMock(side_effect=lambda cid: sent.append(cid) or True)
-        drv._authorize_charge = AsyncMock(side_effect=lambda: sent.append("auth") or True)
-
-        asyncio.run(drv.start())
-        asyncio.run(drv.start())
-        asyncio.run(drv.start())
-
-        self.assertEqual(sent, [507, 501, 10001, "auth"])
-
+    # The old watchdog tests (re-authorise loop, 507->501->10001 escalation) were removed on purpose:
+    # that behaviour faulted the car on 7 and 9 Dec 2026. See tests/test_safe_start.py.
 
 if __name__ == "__main__":
     unittest.main()

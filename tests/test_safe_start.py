@@ -40,6 +40,7 @@ class _Resp:
         self.status_code = status
         self._data = data
         self.text = json.dumps(data) if data is not None else ""
+        self.headers = {}
 
     def json(self):
         return self._data
@@ -103,6 +104,10 @@ class ZaptecDriverSafety(unittest.TestCase):
     def tearDown(self) -> None:
         self._p.stop()
 
+    def poll(self):
+        self.drv._next_regular_poll = 0.0  # each test step is a new reading
+        return run(self.drv.poll())
+
     def posts(self):
         return [c[1] for c in _FakeClient.calls if c[0] == "POST"]
 
@@ -110,7 +115,7 @@ class ZaptecDriverSafety(unittest.TestCase):
         for mode, expected in (("2", ["chargers/z1/authorizecharge"]), ("5", ["chargers/z1/sendCommand/507"]), ("3", [])):
             _FakeClient.calls = []
             _FakeClient.state = _obs(mode)
-            run(self.drv.poll())
+            self.poll()
             for _ in range(3):  # repeated starts never escalate
                 run(self.drv.start())
             self.assertEqual(sorted(set(self.posts())), expected, mode)
@@ -118,14 +123,14 @@ class ZaptecDriverSafety(unittest.TestCase):
 
     def test_stop_is_only_final_stop_506(self) -> None:
         _FakeClient.state = _obs("3", power="10800", amps="16")
-        run(self.drv.poll())
+        self.poll()
         run(self.drv.stop())
         self.assertEqual(self.posts(), ["chargers/z1/sendCommand/506"])
 
     def test_offline_charger_reports_unknown_and_gets_no_commands(self) -> None:
         # 8-9 Dec: the cloud said "charging 10.8 kW" for 2.5 h while the charger itself was offline.
         _FakeClient.state = _obs("3", online="0", power="10800", amps="16")
-        tel = run(self.drv.poll())
+        tel = self.poll()
         self.assertEqual(tel.state, ChargerState.UNKNOWN)
         self.assertFalse(tel.online)
         self.assertFalse(run(self.drv.start()))
@@ -135,16 +140,16 @@ class ZaptecDriverSafety(unittest.TestCase):
 
     def test_poll_failures_back_off_and_block_commands(self) -> None:
         _FakeClient.fail = True
-        self.assertFalse(run(self.drv.poll()).online)
+        self.assertFalse(self.poll().online)
         gets_after_first = len([c for c in _FakeClient.calls if c[0] == "GET"])
-        run(self.drv.poll())  # inside the backoff window: no request at all
+        self.poll()  # inside the backoff window: no request at all
         self.assertEqual(len([c for c in _FakeClient.calls if c[0] == "GET"]), gets_after_first)
         self.assertFalse(run(self.drv.start()))
         self.assertEqual(self.posts(), [])
 
     def test_set_current_is_idempotent(self) -> None:
         _FakeClient.state = _obs("3", power="10800", amps="16", setpoint="16.000")
-        run(self.drv.poll())
+        self.poll()
         self.assertTrue(run(self.drv.set_current(16)))
         self.assertEqual(self.posts(), [])
         self.assertTrue(run(self.drv.set_current(10)))
@@ -153,13 +158,36 @@ class ZaptecDriverSafety(unittest.TestCase):
 
     def test_mode_3_without_power_after_our_stop_gets_one_resume(self) -> None:
         _FakeClient.state = _obs("3", power="10800", amps="16")
-        run(self.drv.poll())
+        self.poll()
         run(self.drv.stop())
         _FakeClient.state = _obs("3", power="0", amps="0.0")  # the cloud still says mode 3
-        run(self.drv.poll())
+        self.poll()
         run(self.drv.start())
         run(self.drv.start())
         self.assertEqual(self.posts(), ["chargers/z1/sendCommand/506", "chargers/z1/sendCommand/507"])
+
+    def test_polls_gently_and_soon_after_a_command(self) -> None:
+        _FakeClient.state = _obs("3", power="10800", amps="16")
+        run(self.drv.poll())
+        for _ in range(5):
+            run(self.drv.poll())  # within 30 s: the last reading is reused
+        gets = [c for c in _FakeClient.calls if c[0] == "GET"]
+        self.assertEqual(len(gets), 1)
+        run(self.drv.stop())
+        self.assertLessEqual(self.drv._next_regular_poll - chargers_mod.time.time(), 10.5)
+
+    def test_rate_limit_is_respected(self) -> None:
+        class _Busy(_FakeClient):
+            async def get(self, url, **kw):
+                r = _Resp(429, {})
+                r.headers = {"Retry-After": "300"}
+                return r
+
+        with patch.object(chargers_mod.httpx, "AsyncClient", _Busy):
+            tel = run(self.drv.poll())
+        self.assertFalse(tel.online)
+        self.assertGreaterEqual(self.drv._next_poll_at - chargers_mod.time.time(), 290)
+        self.assertFalse(run(self.drv.start()))  # no commands while Zaptec asks us to wait
 
     def test_a_rejected_login_is_renewed(self) -> None:
         class _Expired(_FakeClient):
@@ -167,7 +195,7 @@ class ZaptecDriverSafety(unittest.TestCase):
                 return _Resp(401, {})
 
         with patch.object(chargers_mod.httpx, "AsyncClient", _Expired):
-            self.assertFalse(run(self.drv.poll()).online)
+            self.assertFalse(self.poll().online)
         self.assertEqual(self.drv._token, "")
 
     def test_same_phase_count_is_never_resent(self) -> None:

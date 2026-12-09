@@ -55,7 +55,8 @@
     <option value="decision">Beslutninger</option>
     <option value="plan">Plan</option>
     <option value="charger_state,vehicle_state">Lader og bil</option>
-    <option value="watchdog,fault,notify">Fejl og advarsler</option>
+    <option value="watchdog,fault,notify,governor,error">Fejl og advarsler</option>
+    <option value="governor">Holdt tilbage (sikkerhed)</option>
     <option value="session">Ladesessioner</option>
   </select>
   <input id="q" type="search" placeholder="Søg" size="14" aria-label="Søg i loggen">
@@ -71,7 +72,7 @@ function qs(extra) {
   const p = new URLSearchParams({ limit: $('limit').value, kind: $('kind').value, q: $('q').value, ...extra });
   return '/api/events?' + p.toString();
 }
-const KIND_DA = { command: 'Kommando', decision: 'Beslutning', plan: 'Plan', charger_state: 'Lader', vehicle_state: 'Bil', watchdog: 'Vagt', fault: 'Fejl', notify: 'Besked', session: 'Ladesession', startup: 'Opstart' };
+const KIND_DA = { command: 'Kommando', decision: 'Beslutning', plan: 'Plan', charger_state: 'Lader', vehicle_state: 'Bil', watchdog: 'Vagt', fault: 'Fejl', notify: 'Besked', session: 'Ladesession', startup: 'Opstart', governor: 'Holdt tilbage', error: 'Fejl' };
 const pad = (n) => String(n).padStart(2, '0');
 function local(ts) {
   const d = new Date(ts);

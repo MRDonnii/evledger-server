@@ -69,7 +69,7 @@ engine = ChargingEngine(db, ocpp_server)
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
-    log_event("startup", "EV Ledger starter", version="0.25.36")
+    log_event("startup", "EV Ledger starter", version="0.25.37")
     await ocpp_server.start()
     await engine.start()
     try:
@@ -79,7 +79,7 @@ async def lifespan(app: FastAPI):
         await ocpp_server.stop()
 
 
-app = FastAPI(title="EV Ledger Server", version="0.25.36", lifespan=lifespan)
+app = FastAPI(title="EV Ledger Server", version="0.25.37", lifespan=lifespan)
 
 _agent_log = RingLogHandler()
 logging.getLogger().addHandler(_agent_log)

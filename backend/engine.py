@@ -53,6 +53,7 @@ _LOGGER = logging.getLogger(__name__)
 FRESH_DATA_HOLD_S = 60.0          # after offline/unknown: act only on data that has been good this long
 TOGGLE_WINDOW_S = 1800.0          # anti-toggle guard window ...
 TOGGLE_MAX_COMMANDS = 6           # ... at most this many start/stop commands per charger in it
+PLAN_CURRENT_RESEND_S = 600.0     # never resend the same current within 10 min
 RAMP_HOLD_S = 120.0               # no current changes while the car ramps up after a start
 REGULATE_MIN_INTERVAL_S = 60.0    # at most one current change a minute
 FAULT_AFTER_S = 900.0             # plan wants charging, car takes nothing this long -> fault + notification
@@ -106,7 +107,7 @@ class ChargingEngine:
         self._cmd_times: dict[str, list[float]] = {}
         self._last_start_cmd: dict[str, float] = {}
         self._last_regulate: dict[str, float] = {}
-        self._last_set_a: dict[str, float] = {}
+        self._last_set_a: dict[str, tuple[float, float]] = {}
         self._not_charging_since: dict[str, float] = {}
         self._offline_since: dict[str, float] = {}
         self._fault_notified: dict[str, set[str]] = {}
@@ -352,6 +353,50 @@ class ChargingEngine:
         return ok
 
     # ---------------------------------------------------------------- charging safety helpers
+    @staticmethod
+    def _plan_block_amps(blocks: list[dict[str, Any]], now: datetime, min_a: float, max_a: float) -> tuple[float, str]:
+        """Current the plan wants right now: full, or the running block's planned (reduced) amps."""
+        for blk in blocks:
+            try:
+                b_start = datetime.fromisoformat(blk["start"]).astimezone(UTC)
+                b_end = datetime.fromisoformat(blk["end"]).astimezone(UTC)
+            except Exception:
+                continue
+            if b_start <= now < b_end:
+                amps = blk.get("amps")
+                if blk.get("throttled") and amps is not None and float(amps) < max_a:
+                    amps = max(min_a, min(max_a, float(amps)))
+                    span = f"{b_start.astimezone(LOCAL_TZ):%H:%M}–{b_end.astimezone(LOCAL_TZ):%H:%M}"
+                    return amps, f"plan: nedsat til {amps:.0f} A i perioden {span} for at spare penge"
+                break
+        return max_a, "plan: fuld strøm"
+
+    async def _apply_plan_current(self, ch: dict[str, Any], drv: Any, tel: Any, target_a: float, reason: str,
+                                  now_ts: float, dry_run: bool) -> str | None:
+        """Set the charger current to the plan's value once, only if the charger's setting differs."""
+        cid = ch["id"]
+        if not tel.online or tel.state == ChargerState.UNKNOWN:
+            return None
+        last = self._last_set_a.get(cid)  # (amps, ts) of our last accepted setting
+        setpoint = tel.setpoint_a if tel.setpoint_a is not None else (last[0] if last else None)
+        if setpoint is None and tel.state != ChargerState.CHARGING:
+            return None  # charger cannot tell its setting: it is set at the next start
+        if setpoint is not None and abs(float(setpoint) - target_a) < 0.5:
+            return None
+        if tel.state == ChargerState.CHARGING and now_ts - self._last_start_cmd.get(cid, 0.0) < RAMP_HOLD_S:
+            return None  # let the car ramp up after a start
+        if now_ts - self._last_regulate.get(cid, 0.0) < REGULATE_MIN_INTERVAL_S:
+            return None
+        if last and abs(last[0] - target_a) < 0.5 and now_ts - last[1] < PLAN_CURRENT_RESEND_S:
+            return None  # just sent this value; the cloud may still show the old setting
+        if dry_run:
+            return f"🧪 Dry-Run: Ville sætte ladestrømmen til {target_a:.0f} A ({reason})"
+        self._last_regulate[cid] = now_ts
+        if await self._charger_cmd(ch, "set_current", drv.set_current, target_a, reason=reason,
+                                   setpoint_a=setpoint, measured_a=round(float(tel.current_a or 0), 1)):
+            self._last_set_a[cid] = (float(target_a), now_ts)
+        return None
+
     def _command_budget_ok(self, cid: str, now_ts: float) -> bool:
         recent = [t for t in self._cmd_times.get(cid, []) if now_ts - t < TOGGLE_WINDOW_S]
         self._cmd_times[cid] = recent
@@ -853,6 +898,7 @@ class ChargingEngine:
             # Desired charging decision
             desired = False
             desired_amps = min(max_ch_a, fuse_limit_a)
+            current_reason = "plan: fuld strøm"
             status_text = "idle"
             if vehicle:
                 v_live = live_vehicles[vehicle["id"]]
@@ -935,23 +981,14 @@ class ChargingEngine:
                     status_text = "scheduled_charging" if desired else "waiting_cheap"
 
                 if status_text == "scheduled_charging" and desired:
-                    # Price-adaptive power scaling: run full amps in cheapest full blocks (best efficiency),
-                    # and automatically throttle down in the most expensive partial/marginal block so we
-                    # never draw more expensive energy than strictly needed.
-                    for blk in (v_live.get("blocks") or []):
-                        try:
-                            b_start = datetime.fromisoformat(blk["start"]).astimezone(UTC)
-                            b_end = datetime.fromisoformat(blk["end"]).astimezone(UTC)
-                            if b_start <= now < b_end:
-                                dur_h = max(0.05, (b_end - b_start).total_seconds() / 3600.0)
-                                needed_w = (float(blk.get("kwh") or 0.0) / dur_h) * 1000.0
-                                max_w = max_ch_a * phases * 230.0
-                                if 0 < needed_w < max_w * 0.92:
-                                    opt_a = needed_w / (phases * 230.0)
-                                    desired_amps = max(min_ch_a, min(fuse_limit_a, max_ch_a, opt_a))
-                                break
-                        except Exception:
-                            pass
+                    # The plan decides the current, and only the plan: full current, unless the block that is running
+                    # now was planned as a reduced block (to use the cheapest hours); then that block's amps.
+                    plan_amps, current_reason = self._plan_block_amps(v_live.get("blocks") or [], now, min_ch_a, max_ch_a)
+                    desired_amps = min(plan_amps, fuse_limit_a)
+                elif mode in ("solar", "solar_cheapest") and status_text == "solar_charging":
+                    current_reason = "solcelle-tilstand: strøm efter overskud"
+                if fuse_limit_a < max_ch_a and desired_amps >= fuse_limit_a - 0.05 and status_text != "solar_charging":
+                    current_reason = f"hovedsikring: kun {fuse_limit_a:.0f} A ledig"
 
                 v_live["charge_status"] = status_text
 
@@ -1046,7 +1083,9 @@ class ChargingEngine:
                         shadow_action = f"🧪 Dry-Run: Ville starte ladning ved {a_cmd} A"
                     else:
                         self._note_command(cid, now_ts)
-                        await self._charger_cmd(ch, "set_current", drv.set_current, a_cmd, reason=f"start ({status_text})")
+                        if await self._charger_cmd(ch, "set_current", drv.set_current, a_cmd,
+                                                   reason=f"start ({status_text}) – {current_reason}"):
+                            self._last_set_a[cid] = (float(a_cmd), now_ts)
                         ok_start = await self._charger_cmd(ch, "start", drv.start, reason=status_text,
                                                            state=tel.state.value, attempt=ctrl.start_attempts)
                         self._last_start_cmd[cid] = now_ts
@@ -1065,21 +1104,14 @@ class ChargingEngine:
                     else:
                         self._note_command(cid, now_ts)
                         await self._charger_cmd(ch, "stop", drv.stop, reason=status_text, state=tel.state.value)
-                elif desired and data_fresh and tel.state == ChargerState.CHARGING:
-                    # Regulate against the charger's SETTING, never against what the car draws: a car that takes less
-                    # than offered (taper, its own amps setting) made the old code re-write maxChargeCurrent every 10 s.
-                    target_a = max(min_ch_a, min(max_ch_a, round(desired_amps)))
-                    setpoint = tel.setpoint_a if tel.setpoint_a is not None else self._last_set_a.get(cid)
-                    ramp_done = now_ts - self._last_start_cmd.get(cid, 0.0) >= RAMP_HOLD_S
-                    rate_ok = now_ts - self._last_regulate.get(cid, 0.0) >= REGULATE_MIN_INTERVAL_S
-                    if (setpoint is None or abs(target_a - setpoint) >= 1.0) and ramp_done and rate_ok:
-                        if dry_run:
-                            shadow_action = f"🧪 Dry-Run: Ville regulere ladestrøm til {target_a} A"
-                        else:
-                            self._last_regulate[cid] = now_ts
-                            if await self._charger_cmd(ch, "set_current", drv.set_current, target_a, reason="regulering",
-                                                       setpoint_a=setpoint, measured_a=round(float(tel.current_a or 0), 1)):
-                                self._last_set_a[cid] = target_a
+                elif data_fresh and action == Action.NONE:
+                    # The charger current follows the plan and nothing else (never what the car happens to draw):
+                    # full current, or a planned reduced block's amps for exactly that block. Also after a restart or
+                    # a lost connection: set it once to what the plan says now, and only if the charger differs.
+                    target_a = round(max(min_ch_a, desired_amps)) if desired else round(max_ch_a)
+                    reason = current_reason if desired else "plan: fuld strøm (ingen nedsat periode nu)"
+                    shadow = await self._apply_plan_current(ch, drv, tel, target_a, reason, now_ts, dry_run)
+                    shadow_action = shadow or shadow_action
 
                 # Fault guard: the plan wants charging, the charger is online and connected, but the car takes no current.
                 # No more commands are sent for it (the controller's slow retry is the only one); the user is told at once.

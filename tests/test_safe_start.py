@@ -230,6 +230,63 @@ class EngineSafety(unittest.TestCase):
             run(self.eng.tick())
         self.assertEqual(self.drv.set_current.await_count, 1)  # one change to 16 A, then wait a minute
 
+    # ---- the charger current follows the plan and nothing else
+    def _plan(self, *blocks) -> None:
+        real = self.eng._plan_vehicle
+
+        def fake(v, now_local, commute_advice=None):
+            res = real(v, now_local, commute_advice=commute_advice)
+            res.update(charge_now=True, blocks=[dict(b) for b in blocks])
+            return res
+
+        self.eng._plan_vehicle = fake
+        self.db.save_vehicle({"charge_mode": "smart"}, "veh1")
+
+    @staticmethod
+    def _block(start_min: int, end_min: int, amps: int, throttled: bool) -> dict:
+        now = datetime.now(UTC)
+        return {"start": (now + timedelta(minutes=start_min)).isoformat(), "end": (now + timedelta(minutes=end_min)).isoformat(),
+                "kwh": 5.0, "cost": 5.0, "kw": amps * 0.69, "amps": amps, "throttled": throttled}
+
+    def test_reduced_period_sets_its_amps_then_full_current_again(self) -> None:
+        self._plan(self._block(-10, 50, 8, True))
+        self.tel(ChargerState.CHARGING, power_w=11000.0, current_a=16.0, setpoint_a=16.0, raw_mode="3")
+        for _ in range(3):
+            run(self.eng.tick())
+        self.assertEqual([c.args[0] for c in self.drv.set_current.await_args_list], [8])
+        # the period ends: back to full current, once
+        self._plan(self._block(-70, -10, 8, True), self._block(-10, 50, 16, False))
+        self.eng._last_regulate.clear()
+        self.tel(ChargerState.CHARGING, power_w=5500.0, current_a=8.0, setpoint_a=8.0, raw_mode="3")
+        for _ in range(3):
+            run(self.eng.tick())
+        self.assertEqual([c.args[0] for c in self.drv.set_current.await_args_list], [8, 16])
+
+    def test_restart_in_the_middle_of_a_reduced_period_sets_the_plan_value_once(self) -> None:
+        # a fresh engine (after a restart) sees the charger on 16 A while the plan says 8 A right now
+        self._plan(self._block(-20, 40, 8, True))
+        self.tel(ChargerState.CHARGING, power_w=11000.0, current_a=16.0, setpoint_a=16.0, raw_mode="3")
+        for _ in range(4):
+            run(self.eng.tick())
+        self.assertEqual([c.args[0] for c in self.drv.set_current.await_args_list], [8])
+
+    def test_full_current_is_restored_after_a_reduced_period_even_when_not_charging(self) -> None:
+        # e.g. the reduced block ended while the server or the network was down; the plan now waits for later
+        self.db.save_vehicle({"charge_mode": "smart"}, "veh1")
+        self.ctrl.last_desired = False
+        self.tel(ChargerState.PAUSED, setpoint_a=8.0)
+        for _ in range(3):
+            run(self.eng.tick())
+        self.assertEqual([c.args[0] for c in self.drv.set_current.await_args_list], [16])
+        self.assertEqual(self.drv.start.await_count, 0)
+
+    def test_no_current_change_when_the_car_draws_less_than_the_setting(self) -> None:
+        for measured in (15.2, 12.0, 6.1):
+            self.tel(ChargerState.CHARGING, power_w=measured * 690, current_a=measured, setpoint_a=16.0, raw_mode="3")
+            for _ in range(3):
+                run(self.eng.tick())
+        self.assertEqual(self.drv.set_current.await_count, 0)
+
     def test_fault_is_reported_once_with_plain_danish(self) -> None:
         self.tel(ChargerState.PAUSED)
         run(self.eng.tick())  # the one start

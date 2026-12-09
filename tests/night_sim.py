@@ -86,6 +86,7 @@ class Cloud:
     cloud_down: bool = False          # the cloud API cannot be reached at all
     ratelimit_next: int = 0           # this many GETs answer 429
     drop_next_start: int = 0          # this many starts are answered 200 but never reach the charger
+    stuck: list | None = None         # the cloud answers this old reading whatever the charger does (9 Dec 2026)
     log: list = field(default_factory=list)  # (local time, what)
     energy_kwh: float = 0.0
     power_w: float = 0.0
@@ -132,7 +133,17 @@ class Cloud:
             if not car.asleep and self.now - car.idle_since > 15 * 60:
                 car.asleep = True
 
+    def stick(self, mode: str, power_w: float) -> None:
+        """From now on the cloud shows this mode and power, whatever the charger and the car really do."""
+        self.stuck = None
+        real = (self.mode, self.power_w)
+        self.mode, self.power_w = mode, power_w
+        self.stuck = self.obs()
+        self.mode, self.power_w = real
+
     def obs(self) -> list[dict[str, Any]]:
+        if self.stuck is not None:
+            return [dict(o) for o in self.stuck]
         amps = self.power_w / (3 * 230) if self.power_w else 0.02
         return [
             {"StateId": 710, "ValueAsString": self.mode},
@@ -322,7 +333,8 @@ class Night:
                 if plugged and self.cloud.now - self.car.last_report >= self.car.soc_report_s:
                     self.car.last_report = self.cloud.now
                     self.db.save_vehicle({"soc": round(self.car.usable, 1), "plugged": 1 if self.car.reports_plug else 0,
-                                          "charging": 1 if self.cloud.power_w > 0 else 0}, "car")
+                                          "charging": 1 if self.cloud.power_w > 0 else 0,
+                                          "last_api_sync": datetime.now(UTC).isoformat()}, "car")
                     tel = dict(self.db.get_archive("veh_tel_car") or {})
                     tel["charge_limit_soc"] = self.car.limit
                     self.db.set_archive("veh_tel_car", tel)

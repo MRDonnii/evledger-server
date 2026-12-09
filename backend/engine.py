@@ -65,6 +65,8 @@ DEADLINE_PLAN_LOOKAHEAD_S = 1800.0  # ... and the plan has no window beginning w
 WINDOW_CONTINUE_S = 1200.0        # a re-planned window that begins this soon after the started one ends is the same window
 DEADLINE_FOLLOW_UP_S = 900.0      # ... and tell the user if its one start has not taken after this long
 DEADLINE_MODES = ("smart", "now", "cheapest", "fixed", "solar_cheapest")
+CAR_CHARGING_FRESH_S = 900.0      # the car's own "charging" counts when its data is at most this old (9 Dec 2026: the
+                                  # Zaptec cloud showed ready/0 W for hours while the car charged at 11 kW)
 PLAN_CHARGING_STATUSES = ("scheduled_charging", "charging_now", "emergency_min_soc", "cheap_price_override")
 NOTIFY_ICON = "mdi:ev-station"    # user's rule: every phone notification has an icon and a colour
 NOTIFY_COLOR = "#16a34a"
@@ -593,7 +595,7 @@ class ChargingEngine:
         self._cmd_times.setdefault(cid, []).append(now_ts)
 
     async def _check_charge_fault(self, ch: dict[str, Any], vehicle: dict[str, Any] | None, tel: Any, desired: bool,
-                                  now_ts: float, data_fresh: bool) -> None:
+                                  now_ts: float, data_fresh: bool, car_charging: bool = False) -> None:
         cid = ch["id"]
         if tel.state == ChargerState.DISCONNECTED:
             # A new plug-in starts clean: faults can be reported again, and the start/stop budget is reset (the user
@@ -627,7 +629,7 @@ class ChargingEngine:
         # 2) connected, online, plan wants charging, but the car takes no current
         if self._deadline_state(cid).get("fired"):
             self._not_charging_since.pop(cid, None)  # the deadline guard follows up on its own start
-        elif desired and data_fresh and tel.state in (ChargerState.READY, ChargerState.PAUSED):
+        elif desired and data_fresh and tel.state in (ChargerState.READY, ChargerState.PAUSED) and not car_charging:
             since = self._not_charging_since.setdefault(cid, now_ts)
             tried = self._last_start_cmd.get(cid, 0.0) > 0.0 or bool(self._edge_state(cid).get("start"))
             if now_ts - since >= FAULT_AFTER_S and tried:
@@ -635,7 +637,8 @@ class ChargingEngine:
                                          state=tel.state.value, raw_mode=getattr(tel, "raw_mode", ""))
         else:
             self._not_charging_since.pop(cid, None)
-            if tel.state == ChargerState.CHARGING and (self.charger_faults.get(cid) or {}).get("kind") == "no_current":
+            if ((tel.state == ChargerState.CHARGING or car_charging)
+                    and (self.charger_faults.get(cid) or {}).get("kind") == "no_current"):
                 self.charger_faults.pop(cid, None)
                 event("fault", f"{ch.get('name')}: bilen lader igen", charger_id=cid)
 
@@ -675,6 +678,20 @@ class ChargingEngine:
         await self._send_notification(title, message)
 
     # ---------------------------------------------------------------- deadline guard (fail-safe towards charging)
+    @staticmethod
+    def _car_says_charging(vehicle: dict[str, Any] | None, now: datetime) -> bool:
+        """The car itself (fresh data from its own API) says it is charging. The car is the authority for "is it
+        charging": the charger's cloud can be stuck at ready/0 W while the car charges (9 Dec 2026, hours)."""
+        if not vehicle or not vehicle.get("charging"):
+            return False
+        try:
+            synced = datetime.fromisoformat(str(vehicle.get("last_api_sync")))
+        except (TypeError, ValueError):
+            return False
+        if synced.tzinfo is None:
+            synced = synced.replace(tzinfo=UTC)
+        return -60.0 <= (now - synced).total_seconds() <= CAR_CHARGING_FRESH_S
+
     def _plug_of(self, cid: str) -> str | None:
         return self._plug_id.get(cid) or self._edge_state(cid).get("plug")
 
@@ -700,7 +717,7 @@ class ChargingEngine:
 
     def _deadline_guard(self, ch: dict[str, Any], vehicle: dict[str, Any], v_live: dict[str, Any], tel: Any, mode: str,
                         status_text: str, car_full: bool, max_a: float, phases: int, now: datetime, now_ts: float,
-                        dry_run: bool, wanted_since: datetime | None = None) -> bool:
+                        dry_run: bool, wanted_since: datetime | None = None, car_charging: bool = False) -> bool:
         """Fail-safe towards charging. The car is plugged in, below its target and not charging at the last moment it
         can still reach the target before departure (with a margin): EV Ledger sends ONE start, through the governor,
         and keeps that charge going until the target, the departure time or an unplug. At most once per plug-in; never
@@ -717,8 +734,8 @@ class ChargingEngine:
             seen = self._soc_seen[cid] = (soc, acc)
         cap = max(10.0, float(vehicle.get("capacity_kwh") or 60.0))
         est_soc = soc + (acc - seen[1]) * 0.9 / cap * 100.0
-        if tel.state == ChargerState.CHARGING or tel.state not in (ChargerState.READY, ChargerState.PAUSED):
-            self._idle_since.pop(cid, None)
+        if car_charging or tel.state == ChargerState.CHARGING or tel.state not in (ChargerState.READY, ChargerState.PAUSED):
+            self._idle_since.pop(cid, None)  # the car's own "charging" counts too: the cloud can be stuck at ready
         else:
             self._idle_since.setdefault(cid, now_ts)
         st = self._deadline_state(cid)
@@ -735,6 +752,8 @@ class ChargingEngine:
             return True
         if st.get("fired") or dry_run or not ch.get("enabled", True) or mode not in DEADLINE_MODES:
             return False
+        if car_charging:
+            return False  # the car says it is charging: never a start on top, whatever the charger's cloud shows
         if status_text in ("target_reached", "paused", "manual", "user_started", "fuse_overload_protection") or car_full:
             return False
         if not tel.online or tel.state not in (ChargerState.READY, ChargerState.PAUSED):
@@ -787,14 +806,15 @@ class ChargingEngine:
               status=status_text)
         return True
 
-    async def _deadline_follow_up(self, ch: dict[str, Any], vehicle: dict[str, Any] | None, tel: Any, now_ts: float) -> None:
+    async def _deadline_follow_up(self, ch: dict[str, Any], vehicle: dict[str, Any] | None, tel: Any, now_ts: float,
+                                  car_charging: bool = False) -> None:
         """After the guard's one start: the car charges (done), or after 15 min it does not (tell the user once)."""
         cid = ch["id"]
         st = self._deadline_state(cid)
         if not st.get("fired") or st.get("followed"):
             return
         car = (vehicle or {}).get("name") or "Bilen"
-        if tel.state == ChargerState.CHARGING and float(tel.power_w or 0) > 50:
+        if (tel.state == ChargerState.CHARGING and float(tel.power_w or 0) > 50) or car_charging:
             self._set_deadline_state(cid, followed="charging")
             event("deadline", f"{car}: lader igen efter startet fra sikringen af afgangstiden", charger_id=cid)
             return
@@ -1017,6 +1037,7 @@ class ChargingEngine:
                     if vtel.soc is not None:
                         v["soc"] = round(vtel.soc, 1)
                         upd: dict[str, Any] = {"soc": v["soc"], "last_api_sync": utcnow_iso()}
+                        v["last_api_sync"] = upd["last_api_sync"]
                         if vtel.range_km is not None:
                             v["range_km"] = round(vtel.range_km, 1)
                             upd["range_km"] = v["range_km"]
@@ -1284,6 +1305,7 @@ class ChargingEngine:
             # Desired charging decision
             desired = False
             desired_amps = min(max_ch_a, fuse_limit_a)
+            car_charging = self._car_says_charging(vehicle, now)
             current_reason = "plan: fuld strøm"
             car_lim_now = None
             eff_target = 100.0
@@ -1412,7 +1434,8 @@ class ChargingEngine:
                 # still be reached, when the car is plugged in, below target and not charging.
                 if self._deadline_guard(ch, vehicle, v_live, tel, mode, status_text, car_full, max_ch_a, phases, now,
                                         time_mod.time(), dry_run,
-                                        wanted_since=ctrl.desired_since if ctrl.last_desired else None):
+                                        wanted_since=ctrl.desired_since if ctrl.last_desired else None,
+                                        car_charging=car_charging):
                     desired = True
                     any_grid_charging = True
                     status_text = "deadline_guard"
@@ -1542,6 +1565,13 @@ class ChargingEngine:
                         event("decision", f"{ch.get('name')}: målet er nået – bilen stopper selv ved sin ladegrænse ({float(car_lim_now):.0f} %)",
                               charger_id=cid, car_limit=car_lim_now, target=eff_target)
                     action = Action.NONE
+                if action == Action.START and car_charging:
+                    # The car itself says it is charging (fresh data): no start/authorise on top, whatever the
+                    # charger's cloud shows (9 Dec 2026: Zaptec stuck at ready/0 W for hours while the car drew 11 kW).
+                    if self._changed(f"car-charging-start:{cid}", win_tok):
+                        event("decision", f"{ch.get('name')}: bilen melder selv, at den lader – sender ingen start",
+                              charger_id=cid, window=win_tok, state=tel.state.value)
+                    action = Action.NONE
                 if action == Action.START:
                     blk_end = None
                     if vehicle and win_tok.startswith("blk:"):
@@ -1592,9 +1622,9 @@ class ChargingEngine:
 
                 # Fault guard: the plan wants charging, the charger is online and connected, but the car takes no current.
                 # No more commands are sent for it (the controller's slow retry is the only one); the user is told at once.
-                await self._check_charge_fault(ch, vehicle, tel, desired, now_ts, data_fresh)
+                await self._check_charge_fault(ch, vehicle, tel, desired, now_ts, data_fresh, car_charging)
                 if vehicle:
-                    await self._deadline_follow_up(ch, vehicle, tel, now_ts)
+                    await self._deadline_follow_up(ch, vehicle, tel, now_ts, car_charging)
 
             # Track active charging session in SQLite ledger
             try:

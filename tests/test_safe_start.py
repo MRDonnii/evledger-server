@@ -151,6 +151,25 @@ class ZaptecDriverSafety(unittest.TestCase):
         self.assertTrue(run(self.drv.set_current(10)))
         self.assertEqual(self.posts(), ["chargers/z1/update"])
 
+    def test_mode_3_without_power_after_our_stop_gets_one_resume(self) -> None:
+        _FakeClient.state = _obs("3", power="10800", amps="16")
+        run(self.drv.poll())
+        run(self.drv.stop())
+        _FakeClient.state = _obs("3", power="0", amps="0.0")  # the cloud still says mode 3
+        run(self.drv.poll())
+        run(self.drv.start())
+        run(self.drv.start())
+        self.assertEqual(self.posts(), ["chargers/z1/sendCommand/506", "chargers/z1/sendCommand/507"])
+
+    def test_a_rejected_login_is_renewed(self) -> None:
+        class _Expired(_FakeClient):
+            async def get(self, url, **kw):
+                return _Resp(401, {})
+
+        with patch.object(chargers_mod.httpx, "AsyncClient", _Expired):
+            self.assertFalse(run(self.drv.poll()).online)
+        self.assertEqual(self.drv._token, "")
+
     def test_same_phase_count_is_never_resent(self) -> None:
         self.assertTrue(run(self.drv.set_phases(3)))
         self.assertEqual(self.posts(), [])
@@ -182,6 +201,8 @@ class EngineSafety(unittest.TestCase):
         self.ctrl.last_desired = True
         self.ctrl.desired_since = datetime.now(UTC) - timedelta(minutes=2)
         self.eng.controllers["chg1"] = self.ctrl
+        self.t = [1_000_000.0]  # the command governor's clock; tests move it on explicitly
+        self.eng.governor.clock = lambda: self.t[0]
         self.eng._online_since["chg1"] = time.time() - 600  # data has been good for 10 min
 
     def tearDown(self) -> None:
@@ -246,7 +267,8 @@ class EngineSafety(unittest.TestCase):
     def _block(start_min: int, end_min: int, amps: int, throttled: bool) -> dict:
         now = datetime.now(UTC)
         return {"start": (now + timedelta(minutes=start_min)).isoformat(), "end": (now + timedelta(minutes=end_min)).isoformat(),
-                "kwh": 5.0, "cost": 5.0, "kw": amps * 0.69, "amps": amps, "throttled": throttled}
+                "kwh": 5.0, "cost": 5.0, "kw": amps * 0.69, "amps": amps, "throttled": throttled,
+                **({"reduced_amps": amps} if throttled else {})}
 
     def test_reduced_period_sets_its_amps_then_full_current_again(self) -> None:
         self._plan(self._block(-10, 50, 8, True))
@@ -257,6 +279,7 @@ class EngineSafety(unittest.TestCase):
         # the period ends: back to full current, once
         self._plan(self._block(-70, -10, 8, True), self._block(-10, 50, 16, False))
         self.eng._last_regulate.clear()
+        self.t[0] += 120  # the governor allows a current change at most once a minute
         self.tel(ChargerState.CHARGING, power_w=5500.0, current_a=8.0, setpoint_a=8.0, raw_mode="3")
         for _ in range(3):
             run(self.eng.tick())
@@ -286,6 +309,119 @@ class EngineSafety(unittest.TestCase):
             for _ in range(3):
                 run(self.eng.tick())
         self.assertEqual(self.drv.set_current.await_count, 0)
+
+    # ---- robustness review 9 Dec 2026
+    def test_two_rounds_at_once_send_one_start(self) -> None:
+        # the API calls tick() after a settings change while the 10 s loop also runs
+        self.tel(ChargerState.PAUSED)
+
+        async def both():
+            await asyncio.gather(self.eng.tick(), self.eng.tick(), self.eng.tick())
+
+        run(both())
+        self.assertEqual(self.drv.start.await_count, 1)
+
+    def test_a_ledger_write_error_does_not_stop_the_control(self) -> None:
+        self.tel(ChargerState.PAUSED)
+        self.eng._track_session = MagicMock(side_effect=RuntimeError("database is locked"))
+        self.db.set_archive = MagicMock(side_effect=RuntimeError("database is locked"))
+        run(self.eng.tick())
+        self.assertEqual(self.drv.start.await_count, 1)
+
+    def test_a_stop_is_not_repeated_within_two_minutes(self) -> None:
+        self.db.save_vehicle({"charge_mode": "off"}, "veh1")
+        self.tel(ChargerState.CHARGING, power_w=11000.0, current_a=16.0, setpoint_a=16.0, raw_mode="3")
+        for _ in range(6):  # the cloud still says charging for a minute
+            run(self.eng.tick())
+        self.assertEqual(self.drv.stop.await_count, 1)
+
+    def test_replug_clears_the_start_stop_pause(self) -> None:
+        now = time.time()
+        for _ in range(TOGGLE_MAX_COMMANDS):
+            self.eng._note_command("chg1", now)
+        self.tel(ChargerState.DISCONNECTED, raw_mode="1")
+        run(self.eng.tick())
+        self.assertTrue(self.eng._command_budget_ok("chg1", time.time()))
+
+    def test_load_balancing_is_off_unless_turned_on(self) -> None:
+        self.assertEqual(self.db.get_settings().get("fuse_protection_enabled"), "0")
+        self.db.save_charger({"main_fuse_a": 10.0}, "chg1")  # a small fuse must not lower the current while it is off
+        self.tel(ChargerState.CHARGING, power_w=11000.0, current_a=16.0, setpoint_a=16.0, raw_mode="3")
+        for _ in range(3):
+            run(self.eng.tick())
+        self.assertEqual(self.drv.set_current.await_count, 0)
+        self.assertEqual(self.eng.live_state["chargers"]["chg1"]["fuse_limit_a"], 16.0)
+
+    def test_a_short_block_with_display_amps_still_gets_full_current(self) -> None:
+        blk = self._block(-5, 10, 9, False)
+        blk.update(throttled=True)  # wake-time loss in a 1 kWh block, not a planned reduction
+        self._plan(blk)
+        self.tel(ChargerState.CHARGING, power_w=11000.0, current_a=16.0, setpoint_a=16.0, raw_mode="3")
+        for _ in range(3):
+            run(self.eng.tick())
+        self.assertEqual(self.drv.set_current.await_count, 0)
+
+    def test_car_that_stopped_at_its_own_limit_is_full_not_faulted(self) -> None:
+        # usable_battery_level 98 % while the car's own 100 % limit was reached: no start, no fault message
+        self.db.save_vehicle({"soc": 98.0, "target_soc": 100.0}, "veh1")
+        self.db.set_archive("veh_tel_veh1", {"charge_limit_soc": 100.0})
+        self.tel(ChargerState.PAUSED)
+        run(self.eng.tick())
+        self.eng._not_charging_since["chg1"] = time.time() - 3600
+        for _ in range(3):
+            run(self.eng.tick())
+        self.assertEqual(self.drv.start.await_count, 0)
+        self.eng._send_notification.assert_not_awaited()
+
+    def test_cheap_price_run_does_not_flap_around_the_limit(self) -> None:
+        self.db.save_vehicle({"charge_mode": "smart", "cheap_price_limit": 1.0, "soc": 50.0, "target_soc": 60.0,
+                              "bonus_soc": 90.0}, "veh1")
+        self.db.save_vehicle({"soc": 70.0}, "veh1")  # above target: only the cheap price makes it charge
+        self.tel(ChargerState.CHARGING, power_w=11000.0, current_a=16.0, setpoint_a=16.0, raw_mode="3")
+        seen = []
+        for price in (0.95, 1.04, 0.99, 1.06, 1.25):
+            self.eng.prices.current_price = MagicMock(return_value=price)
+            run(self.eng.tick())
+            seen.append(self.eng.live_state["vehicles"]["veh1"]["charge_status"])
+        self.assertEqual(seen[:4], ["cheap_price_override"] * 4)
+        self.assertNotEqual(seen[4], "cheap_price_override")
+
+    def test_a_charge_the_user_started_is_not_stopped(self) -> None:
+        self.db.save_vehicle({"charge_mode": "smart"}, "veh1")
+        self.eng._manual_hold["chg1"] = {"mode": "smart"}
+        self.ctrl.last_desired = True
+        self.tel(ChargerState.CHARGING, power_w=11000.0, current_a=16.0, setpoint_a=16.0, raw_mode="3")
+        for _ in range(3):
+            run(self.eng.tick())
+        self.assertEqual(self.drv.stop.await_count, 0)
+        self.assertEqual(self.eng.live_state["vehicles"]["veh1"]["charge_status"], "user_started")
+        self.tel(ChargerState.DISCONNECTED, raw_mode="1")
+        run(self.eng.tick())
+        self.assertNotIn("chg1", self.eng._manual_hold)
+
+    def test_charge_limit_is_only_raised_once_and_in_the_background(self) -> None:
+        self.db.save_vehicle({"target_soc": 100.0, "soc": 60.0, "last_api_sync": datetime.now(UTC).isoformat()}, "veh1")
+        self.db.set_archive("veh_tel_veh1", {"charge_limit_soc": 80.0})
+        self.eng.send_vehicle_command = AsyncMock(return_value={"ok": False, "error": "asleep"})
+        self.tel(ChargerState.CHARGING, power_w=11000.0, current_a=16.0, setpoint_a=16.0, raw_mode="3")
+
+        async def rounds():
+            for _ in range(4):
+                await self.eng.tick()
+                await asyncio.sleep(0)
+
+        run(rounds())
+        calls = [c for c in self.eng.send_vehicle_command.await_args_list if c.args[1] == "set_charge_limit"]
+        self.assertLessEqual(len(calls), 1)
+        for c in calls:
+            self.assertEqual(c.args[2]["percent"], 100)
+        # a car limit above the plan's target is never lowered
+        self.eng.send_vehicle_command.reset_mock()
+        self.db.save_vehicle({"target_soc": 80.0}, "veh1")
+        self.db.set_archive("veh_tel_veh1", {"charge_limit_soc": 100.0})
+        self.eng._last_limit_sync.clear()
+        run(rounds())
+        self.assertFalse([c for c in self.eng.send_vehicle_command.await_args_list if c.args[1] == "set_charge_limit"])
 
     def test_fault_is_reported_once_with_plain_danish(self) -> None:
         self.tel(ChargerState.PAUSED)
@@ -345,3 +481,15 @@ class EngineSafety(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class DeadlineAcrossDaylightSaving(unittest.TestCase):
+    def test_ready_by_keeps_its_clock_time_over_the_dst_change(self) -> None:
+        from datetime import time as dtime
+        from zoneinfo import ZoneInfo
+        from backend.core import plan as plan_core
+        cph = ZoneInfo("Europe/Copenhagen")
+        for now, utc_hour in ((datetime(2026, 3, 28, 22, 0, tzinfo=cph), 4), (datetime(2026, 10, 24, 22, 0, tzinfo=cph), 5)):
+            d = plan_core.next_deadline(now, dtime(6, 15))
+            self.assertEqual((d.hour, d.minute), (6, 15))
+            self.assertEqual(d.astimezone(UTC).hour, utc_hour)

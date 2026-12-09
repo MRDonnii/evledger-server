@@ -49,7 +49,9 @@ class Controller:
 
     retry_after: timedelta = timedelta(minutes=3)
     # A stop that did not take (e.g. sent seconds after a start) is repeated sooner than a start.
-    stop_retry_after: timedelta = timedelta(seconds=45)
+    # 2 min, not 45 s: Zaptec's cloud can take a minute or two to show a stop, and a stop repeated before that was
+    # what pulsed the car into a charging fault on 7 Dec 2026. The engine also caps start/stop commands per 30 min.
+    stop_retry_after: timedelta = timedelta(minutes=2)
     # The plan must want charging this long before a start is sent, so a setting that is only
     # passed through for a moment (a time being typed) never starts the charger.
     start_delay: timedelta = timedelta(seconds=15)

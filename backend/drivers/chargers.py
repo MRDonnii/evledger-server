@@ -367,6 +367,8 @@ class ZaptecChargerDriver(ChargerDriver):
                     f"{self.BASE_URL}/api/chargers/{self.charger_id}/state",
                     headers={"Authorization": f"Bearer {tok}"},
                 )
+                if r.status_code == 401:
+                    self._token = ""  # revoked or expired early: log in again on the next poll
                 r.raise_for_status()
                 obs = {int(item["StateId"]): item.get("ValueAsString") for item in r.json() if "StateId" in item}
             mode = str(obs.get(710) or "")
@@ -439,6 +441,9 @@ class ZaptecChargerDriver(ChargerDriver):
             return await self._authorize_charge()
         if self._mode == "5":
             return await self._send_command(507)
+        if self._mode == "3" and getattr(self, "_last_cmd", None) == 506:
+            # The cloud can keep showing mode 3 (0 W) after our final stop; then the charger needs the resume.
+            return await self._send_command(507)
         if self._mode == "3":
             event("command", "Zaptec start: allerede autoriseret og tilbyder strøm – intet sendt", target="charger",
                   charger_id=self.charger_id, command="start", ok=True, skipped="already_charging_mode", mode_before="3")
@@ -458,6 +463,7 @@ class ZaptecChargerDriver(ChargerDriver):
     async def _authorize_charge(self) -> bool:
         if not self.charger_id:
             return False
+        self._last_cmd = "authorize"
         try:
             async with httpx.AsyncClient(timeout=12.0) as client:
                 tok = await self._ensure_token(client)
@@ -466,6 +472,8 @@ class ZaptecChargerDriver(ChargerDriver):
                     headers={"Authorization": f"Bearer {tok}"},
                 )
                 ok = r.status_code in (200, 202, 204)
+                if r.status_code == 401:
+                    self._token = ""
                 event("command", "Zaptec authorizecharge", target="charger", charger_id=self.charger_id, command="authorizecharge",
                       mode_before=self._mode, http_status=r.status_code, ok=ok, response=("" if ok else r.text[:200]))
                 if not ok:
@@ -480,6 +488,7 @@ class ZaptecChargerDriver(ChargerDriver):
     async def _send_command(self, cmd_id: int) -> bool:
         if not self.charger_id:
             return False
+        self._last_cmd = cmd_id
         try:
             async with httpx.AsyncClient(timeout=12.0) as client:
                 tok = await self._ensure_token(client)
@@ -488,6 +497,8 @@ class ZaptecChargerDriver(ChargerDriver):
                     headers={"Authorization": f"Bearer {tok}"},
                 )
                 ok = r.status_code in (200, 202, 204)
+                if r.status_code == 401:
+                    self._token = ""
                 event("command", f"Zaptec {ZAPTEC_COMMANDS.get(cmd_id, cmd_id)}", target="charger", charger_id=self.charger_id,
                       command=cmd_id, command_name=ZAPTEC_COMMANDS.get(cmd_id, str(cmd_id)), mode_before=self._mode,
                       http_status=r.status_code, ok=ok, response=("" if ok else r.text[:200]))
@@ -516,6 +527,8 @@ class ZaptecChargerDriver(ChargerDriver):
                     json={"maxChargeCurrent": round(float(amps), 1)},
                 )
                 ok = r.status_code in (200, 202, 204)
+                if r.status_code == 401:
+                    self._token = ""
                 if ok:
                     self._setpoint = amps
                 event("command", "Zaptec maxChargeCurrent", target="charger", charger_id=self.charger_id, command="set_current",

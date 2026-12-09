@@ -1,0 +1,290 @@
+"""Charging safety after the 7 and 9 Dec 2026 charging faults on EnerGitte.
+
+What went wrong (from Zaptec charge history, HA history and the code):
+- 9 Dec 02:05-04:39 the charger was offline in Zaptec's cloud (internet on the 4G backup line); at 04:39:36 it came
+  back, the charge was interrupted and the car stopped taking current. The watchdog then sent authorise/507/501/
+  10001+authorise every 20 s and charge_start to the car every 60 s: 22 empty sessions until the plan ended.
+- 7 Dec 16:18-16:27: stop with 502 (not final) resumed by itself; the stop was repeated every ~50 s; ten pulses.
+- Regulation compared the target with the MEASURED current, so a car drawing less than offered had maxChargeCurrent
+  re-written every 10 s.
+"""
+import asyncio
+import json
+import sys
+import tempfile
+import time
+import unittest
+from datetime import UTC, datetime, timedelta
+from pathlib import Path
+from unittest.mock import AsyncMock, MagicMock, patch
+
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+for _opt in ("websockets", "websockets.asyncio", "websockets.asyncio.server"):
+    sys.modules.setdefault(_opt, MagicMock())
+
+from backend.core.control import ChargerState, Controller
+from backend.db import Database
+from backend.drivers import chargers as chargers_mod
+from backend.drivers.chargers import ChargerTelemetry, ZaptecChargerDriver
+from backend import engine as engine_mod
+from backend.engine import TOGGLE_MAX_COMMANDS, ChargingEngine
+
+
+def run(coro):
+    return asyncio.run(coro)
+
+
+# ----------------------------------------------------------------------------------------------- Zaptec driver
+class _Resp:
+    def __init__(self, status: int = 200, data=None) -> None:
+        self.status_code = status
+        self._data = data
+        self.text = json.dumps(data) if data is not None else ""
+
+    def json(self):
+        return self._data
+
+    def raise_for_status(self) -> None:
+        if self.status_code >= 400:
+            raise RuntimeError(f"HTTP {self.status_code}")
+
+
+class _FakeClient:
+    """Stands in for httpx.AsyncClient; records every request."""
+
+    calls: list = []
+    state: list = []
+    fail = False
+
+    def __init__(self, *a, **kw) -> None:
+        pass
+
+    async def __aenter__(self):
+        return self
+
+    async def __aexit__(self, *exc):
+        return False
+
+    async def post(self, url, **kw):
+        if url.endswith("/oauth/token"):
+            return _Resp(200, {"access_token": "tok", "expires_in": 3600})
+        _FakeClient.calls.append(("POST", url.split("/api/")[-1], kw.get("json")))
+        return _Resp(200, {})
+
+    async def get(self, url, **kw):
+        if _FakeClient.fail:
+            raise ConnectionError("no route to host")
+        _FakeClient.calls.append(("GET", url.split("/api/")[-1], None))
+        return _Resp(200, _FakeClient.state)
+
+
+def _obs(mode: str, online: str = "1", power: str = "0", amps: str = "0.02", setpoint: str = "16.000"):
+    return [
+        {"StateId": 710, "ValueAsString": mode},
+        {"StateId": -2, "ValueAsString": online},
+        {"StateId": 513, "ValueAsString": power},
+        {"StateId": 507, "ValueAsString": amps},
+        {"StateId": 508, "ValueAsString": amps},
+        {"StateId": 509, "ValueAsString": amps},
+        {"StateId": 510, "ValueAsString": setpoint},
+        {"StateId": 553, "ValueAsString": "1.0"},
+    ]
+
+
+class ZaptecDriverSafety(unittest.TestCase):
+    def setUp(self) -> None:
+        _FakeClient.calls = []
+        _FakeClient.state = []
+        _FakeClient.fail = False
+        self._p = patch.object(chargers_mod.httpx, "AsyncClient", _FakeClient)
+        self._p.start()
+        self.drv = ZaptecChargerDriver({"charger_id": "z1", "user": "u", "password": "p"})
+
+    def tearDown(self) -> None:
+        self._p.stop()
+
+    def posts(self):
+        return [c[1] for c in _FakeClient.calls if c[0] == "POST"]
+
+    def test_start_sends_one_command_that_fits_the_mode_and_never_deauthorises(self) -> None:
+        for mode, expected in (("2", ["chargers/z1/authorizecharge"]), ("5", ["chargers/z1/sendCommand/507"]), ("3", [])):
+            _FakeClient.calls = []
+            _FakeClient.state = _obs(mode)
+            run(self.drv.poll())
+            for _ in range(3):  # repeated starts never escalate
+                run(self.drv.start())
+            self.assertEqual(sorted(set(self.posts())), expected, mode)
+            self.assertFalse(any("10001" in p or "/501" in p or "/502" in p for p in self.posts()), mode)
+
+    def test_stop_is_only_final_stop_506(self) -> None:
+        _FakeClient.state = _obs("3", power="10800", amps="16")
+        run(self.drv.poll())
+        run(self.drv.stop())
+        self.assertEqual(self.posts(), ["chargers/z1/sendCommand/506"])
+
+    def test_offline_charger_reports_unknown_and_gets_no_commands(self) -> None:
+        # 8-9 Dec: the cloud said "charging 10.8 kW" for 2.5 h while the charger itself was offline.
+        _FakeClient.state = _obs("3", online="0", power="10800", amps="16")
+        tel = run(self.drv.poll())
+        self.assertEqual(tel.state, ChargerState.UNKNOWN)
+        self.assertFalse(tel.online)
+        self.assertFalse(run(self.drv.start()))
+        self.assertFalse(run(self.drv.stop()))
+        self.assertFalse(run(self.drv.set_current(10)))
+        self.assertEqual(self.posts(), [])
+
+    def test_poll_failures_back_off_and_block_commands(self) -> None:
+        _FakeClient.fail = True
+        self.assertFalse(run(self.drv.poll()).online)
+        gets_after_first = len([c for c in _FakeClient.calls if c[0] == "GET"])
+        run(self.drv.poll())  # inside the backoff window: no request at all
+        self.assertEqual(len([c for c in _FakeClient.calls if c[0] == "GET"]), gets_after_first)
+        self.assertFalse(run(self.drv.start()))
+        self.assertEqual(self.posts(), [])
+
+    def test_set_current_is_idempotent(self) -> None:
+        _FakeClient.state = _obs("3", power="10800", amps="16", setpoint="16.000")
+        run(self.drv.poll())
+        self.assertTrue(run(self.drv.set_current(16)))
+        self.assertEqual(self.posts(), [])
+        self.assertTrue(run(self.drv.set_current(10)))
+        self.assertTrue(run(self.drv.set_current(10)))
+        self.assertEqual(self.posts(), ["chargers/z1/update"])
+
+    def test_same_phase_count_is_never_resent(self) -> None:
+        self.assertTrue(run(self.drv.set_phases(3)))
+        self.assertEqual(self.posts(), [])
+
+
+# ----------------------------------------------------------------------------------------------- engine
+class EngineSafety(unittest.TestCase):
+    def setUp(self) -> None:
+        self.tmp = tempfile.TemporaryDirectory()
+        self.db = Database(Path(self.tmp.name) / "test.db")
+        self.db.save_charger({"id": "chg1", "name": "TH.Charger", "driver": "simulator", "enabled": 1, "phases": 3,
+                              "max_current": 16.0, "min_current": 6.0, "active_vehicle_id": "veh1"})
+        self.db.save_vehicle({"id": "veh1", "name": "EnerGitte", "model_key": "tesla_m3_rwd_lfp_60", "capacity_kwh": 57.5,
+                              "chemistry": "lfp", "charge_mode": "now", "target_soc": 100.0, "min_soc": 20.0,
+                              "ready_by": "06:15", "soc": 81.0, "plugged": 1, "charging": 0}, "veh1")
+        self.eng = ChargingEngine(self.db, MagicMock())
+        self.eng.prices.refresh_if_due = AsyncMock()
+        self.eng.prices.current_price = MagicMock(return_value=1.5)
+        self.eng.prices.all_slots = MagicMock(return_value=[])
+        self.eng.send_vehicle_command = AsyncMock(return_value={"ok": True})
+        self.eng._send_notification = AsyncMock(return_value=True)
+        self.drv = MagicMock()
+        self.drv.set_current = AsyncMock(return_value=True)
+        self.drv.start = AsyncMock(return_value=True)
+        self.drv.stop = AsyncMock(return_value=True)
+        self.drv.last_error = ""
+        self.eng.charger_drivers["chg1"] = self.drv
+        self.ctrl = Controller()
+        self.ctrl.last_desired = True
+        self.ctrl.desired_since = datetime.now(UTC) - timedelta(minutes=2)
+        self.eng.controllers["chg1"] = self.ctrl
+        self.eng._online_since["chg1"] = time.time() - 600  # data has been good for 10 min
+
+    def tearDown(self) -> None:
+        self.tmp.cleanup()
+
+    def tel(self, state, **kw):
+        base = dict(state=state, power_w=0.0, current_a=0.0, phases=3, online=True, setpoint_a=16.0, raw_mode="5")
+        base.update(kw)
+        self.drv.poll = AsyncMock(return_value=ChargerTelemetry(**base))
+
+    def test_car_that_stopped_gets_one_start_not_a_hammering(self) -> None:
+        self.tel(ChargerState.PAUSED)
+        for _ in range(8):
+            run(self.eng.tick())
+        self.assertEqual(self.drv.start.await_count, 1)
+        self.assertEqual(self.drv.stop.await_count, 0)
+        sent = [c.args[1] for c in self.eng.send_vehicle_command.await_args_list]
+        self.assertNotIn("charge_start", sent)
+
+    def test_no_commands_on_offline_or_unknown_data(self) -> None:
+        self.tel(ChargerState.UNKNOWN, online=False)
+        self.eng._online_since.pop("chg1", None)
+        for _ in range(3):
+            run(self.eng.tick())
+        self.assertEqual(self.drv.start.await_count + self.drv.stop.await_count + self.drv.set_current.await_count, 0)
+
+    def test_back_online_waits_for_fresh_data(self) -> None:
+        self.tel(ChargerState.READY, raw_mode="2")
+        self.eng._online_since.pop("chg1", None)  # it just came back
+        run(self.eng.tick())
+        self.assertEqual(self.drv.start.await_count, 0)
+        self.eng._online_since["chg1"] = time.time() - 61
+        run(self.eng.tick())
+        self.assertEqual(self.drv.start.await_count, 1)
+
+    def test_regulation_uses_the_setting_not_what_the_car_draws(self) -> None:
+        # Brother's car drew 6.1 A of 16 A offered; the old code re-wrote maxChargeCurrent=16 every 10 s.
+        self.tel(ChargerState.CHARGING, power_w=4100.0, current_a=6.1, setpoint_a=16.0, raw_mode="3")
+        for _ in range(5):
+            run(self.eng.tick())
+        self.assertEqual(self.drv.set_current.await_count, 0)
+
+    def test_regulation_is_rate_limited(self) -> None:
+        self.tel(ChargerState.CHARGING, power_w=6900.0, current_a=10.0, setpoint_a=10.0, raw_mode="3")
+        for _ in range(4):
+            run(self.eng.tick())
+        self.assertEqual(self.drv.set_current.await_count, 1)  # one change to 16 A, then wait a minute
+
+    def test_fault_is_reported_once_with_plain_danish(self) -> None:
+        self.tel(ChargerState.PAUSED)
+        run(self.eng.tick())  # the one start
+        self.eng._not_charging_since["chg1"] = time.time() - 16 * 60
+        run(self.eng.tick())
+        run(self.eng.tick())
+        self.assertEqual(self.eng._send_notification.await_count, 1)
+        title, message = self.eng._send_notification.await_args.args
+        self.assertEqual(title, "EnerGitte lader ikke")
+        self.assertIn("Tag ladekablet ud af bilen og sæt det i igen", message)
+        self.assertEqual(self.eng.live_state["chargers"]["chg1"]["fault"]["kind"], "no_current")
+        # unplugging clears it, so the next plug-in can report again
+        self.tel(ChargerState.DISCONNECTED, raw_mode="1")
+        run(self.eng.tick())
+        self.assertNotIn("chg1", self.eng.charger_faults)
+
+    def test_toggle_guard(self) -> None:
+        now = time.time()
+        for _ in range(TOGGLE_MAX_COMMANDS):
+            self.assertTrue(self.eng._command_budget_ok("chg1", now))
+            self.eng._note_command("chg1", now)
+        self.assertFalse(self.eng._command_budget_ok("chg1", now))
+        self.assertTrue(self.eng._command_budget_ok("chg1", now + engine_mod.TOGGLE_WINDOW_S + 1))
+
+    def test_notification_carries_icon_and_colour(self) -> None:
+        eng = ChargingEngine(self.db, MagicMock())
+        self.db.set_settings({"notify_targets": "notify.mobile_app_x, mobile_app_y", "ha_url": "http://ha:8123", "ha_token": "t"})
+        sent = []
+
+        class _HA(_FakeClient):
+            async def post(self, url, **kw):
+                sent.append((url, kw.get("json")))
+                return _Resp(200, [])
+
+        with patch.object(engine_mod.httpx, "AsyncClient", _HA):
+            self.assertTrue(run(eng._send_notification("EnerGitte lader ikke", "Tag ladekablet ud")))
+        self.assertEqual([u for u, _ in sent], ["http://ha:8123/api/services/notify/mobile_app_x",
+                                                 "http://ha:8123/api/services/notify/mobile_app_y"])
+        data = sent[0][1]["data"]
+        self.assertEqual(data["notification_icon"], "mdi:ev-station")
+        self.assertEqual(data["notification_icon_color"], "white")
+        self.assertEqual(data["color"], "#16a34a")
+        self.assertEqual(sent[0][1]["title"], "EnerGitte lader ikke")
+
+    def test_late_energy_after_an_outage_stays_in_the_session(self) -> None:
+        ch = self.db.list_rows("chargers")[0]
+        veh = self.db.list_rows("vehicles")[0]
+        active = self.db.add_session({"vehicle_id": "veh1", "charger_id": "chg1", "charger_name": "TH.Charger",
+                                      "kwh": 0.716, "cost": 1.39, "start_soc": 35.0, "end_soc": 35.0})
+        active["_last_energy"] = 0.716
+        self.eng._active_sessions["chg1"] = active
+        tel = ChargerTelemetry(state=ChargerState.PAUSED, energy_kwh=28.48, online=True)
+        self.eng._track_session(ch, tel, veh, 1.0, None, 0.0, "DKK")
+        self.assertAlmostEqual(self.eng._active_sessions["chg1"]["kwh"], 28.48, places=2)
+
+
+if __name__ == "__main__":
+    unittest.main()

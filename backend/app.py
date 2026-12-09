@@ -552,6 +552,7 @@ async def update_settings(payload: dict[str, Any], _: dict = Depends(require_adm
         "stromligning_postal", "stromligning_lat", "stromligning_lon",
         "stromligning_supplier", "stromligning_company_id", "stromligning_company_name",
         "stromligning_forecasts", "stromligning_api_key",
+        "notify_targets",  # HA notify services for charging faults, e.g. "mobile_app_jth_iphone, mobile_app_mettes_iphone"
     }
     clean = {}
     for k, v in payload.items():

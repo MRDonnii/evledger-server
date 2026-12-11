@@ -4,7 +4,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import time as time_mod
-from datetime import UTC, datetime, time, timedelta
+from datetime import UTC, datetime, timedelta
 from typing import Any
 from zoneinfo import ZoneInfo
 
@@ -17,7 +17,7 @@ from .core import solar as solar_core
 from .core.control import Action, ChargerState, Controller
 from .core.governor import RESTART_COMMANDS, STOP_COMMANDS, TOGGLE_COMMANDS, CommandGovernor
 from .core.eventlog import event, read_events
-from .db import Database, utcnow_iso
+from .db import Database, lookup_ev_model, utcnow_iso
 from .drivers.chargers import (
     ChargerDriver,
     ChargerTelemetry,
@@ -80,6 +80,7 @@ AUTO_RESTART_SETTING = "auto_restart_charger_fault"  # "Genstart laderen automat
 NOTIFY_ICON = "mdi:ev-station"    # user's rule: every phone notification has an icon and a colour
 NOTIFY_COLOR = "#16a34a"
 LOCAL_TZ = ZoneInfo("Europe/Copenhagen")
+LFP_FULL_SOC = 98.5               # an LFP car at or above this has had its full (calibration) charge
 
 
 class ChargingEngine:
@@ -148,6 +149,8 @@ class ChargingEngine:
         self._deadline_kick: set[str] = set()
         # Charger restart (CLAUDE.md, "Ladesikkerhed" 12): per charger and plug-in, kept in kv
         self._restart: dict[str, dict[str, Any]] = {}
+        self._rate_cache: dict[str, dict] = {}     # per car: learned charging power per battery band (plan)
+        self._rate_saved: dict[str, float] = {}    # per car: ts the learned power was last saved
         self._cur_track: dict[str, tuple[float, float]] = {}   # per charger: (amps we set, ts of the first accepted setting)
         self._warn_since: dict[str, float] = {}               # per charger: a restartable charger fault seen since
         self._start_probe: dict[str, tuple[float, str]] = {}  # per charger: (ts, Zaptec mode) of our last accepted start
@@ -509,9 +512,12 @@ class ChargingEngine:
         if res.get("ok") and isinstance(live, dict):
             live.setdefault("telemetry", {})["charge_limit_soc"] = want
 
-    def _merge_plan_windows(self, blocks: list[dict[str, Any]], settings: dict[str, Any]) -> list[dict[str, Any]]:
+    def _merge_plan_windows(self, blocks: list[dict[str, Any]], settings: dict[str, Any], power_kw: float = 11.0,
+                            cap: float | None = None) -> list[dict[str, Any]]:
         """Join plan windows whose gap is short (setting plan_merge_gap_min, default 60) or cheap (the extra cost of
-        charging through the gap at full power instead of later is at most plan_merge_max_kr, default 10 kr)."""
+        charging through the gap at full power instead of later is at most plan_merge_max_kr, default 10 kr). The energy
+        pulled into the gap is priced in time order (it is drawn at the gap's start) at the plan's power. With a price
+        cap, a gap whose energy would cost more than the cap is never joined: the cap is a real cap."""
         if len(blocks) < 2:
             return blocks
         try:
@@ -519,6 +525,7 @@ class ChargingEngine:
             cost_max = float(settings.get("plan_merge_max_kr") or 10)
         except (TypeError, ValueError):
             gap_max_s, cost_max = 3600.0, 10.0
+        power_kw = max(float(power_kw or 0.0), 1.0)
         out = [dict(blocks[0])]
         for b in blocks[1:]:
             prev = out[-1]
@@ -526,23 +533,245 @@ class ChargingEngine:
             b_start = datetime.fromisoformat(b["start"]).astimezone(UTC)
             gap_s = (b_start - p_end).total_seconds()
             extra = 0.0
+            over_cap = False
             if gap_s > 0:
-                gap_prices = [sl.price for sl in self.prices.slots if p_end <= sl.start < b_start] or [0.0]
-                gap_price = sum(gap_prices) / len(gap_prices)
                 later_price = float(b.get("cost") or 0) / max(float(b.get("kwh") or 0), 0.01)
-                gap_kwh = min(gap_s / 3600.0 * 11.0, float(b.get("kwh") or 0))
-                extra = max(0.0, gap_price - later_price) * gap_kwh
-            if gap_s <= gap_max_s or extra <= cost_max:
+                remaining = min(gap_s / 3600.0 * power_kw, float(b.get("kwh") or 0))
+                gap_cost = gap_kwh = 0.0
+                for sl in sorted((sl for sl in self.prices.slots
+                                  if getattr(sl, "end", sl.start + plan_core.SLOT) > p_end and sl.start < b_start),
+                                 key=lambda sl: sl.start):
+                    if remaining <= 1e-9:
+                        break
+                    sl_end = getattr(sl, "end", sl.start + plan_core.SLOT)
+                    hours = (min(sl_end, b_start) - max(sl.start, p_end)).total_seconds() / 3600.0
+                    amount = min(hours * power_kw, remaining)
+                    gap_cost += amount * sl.price
+                    gap_kwh += amount
+                    remaining -= amount
+                    if cap is not None and amount > 1e-6 and sl.price > cap + 1e-9:
+                        over_cap = True
+                extra = max(0.0, gap_cost - later_price * gap_kwh)
+            if not over_cap and (gap_s <= gap_max_s or extra <= cost_max):
                 prev["end"] = b["end"]
                 prev["kwh"] = round(float(prev.get("kwh") or 0) + float(b.get("kwh") or 0), 2)
                 prev["cost"] = round(float(prev.get("cost") or 0) + float(b.get("cost") or 0) + extra, 2)
-                dur_h = max(0.05, (datetime.fromisoformat(prev["end"]) - datetime.fromisoformat(prev["start"])).total_seconds() / 3600.0)
-                prev["kw"] = round(prev["kwh"] / dur_h, 1)
                 prev["merged"] = int(prev.get("merged") or 1) + 1
                 prev.pop("reduced_amps", None)
+                prev["throttled"] = False
             else:
                 out.append(dict(b))
         return out
+
+    def _charger_for_vehicle(self, v: dict[str, Any]) -> dict[str, Any] | None:
+        """The charger this car uses: the one it is set as active on, else the first enabled one."""
+        try:
+            chargers = self.db.list_rows("chargers")
+        except Exception:
+            return None
+        return (next((c for c in chargers if c.get("active_vehicle_id") == v.get("id")), None)
+                or next((c for c in chargers if c.get("enabled", True)), None))
+
+    def _note_lfp_full(self, v: dict[str, Any]) -> None:
+        """An LFP car at about 100 % has had its calibration charge: last_full_at is set (at most every 6 h), so the
+        calibration comes once per interval and not every night."""
+        soc = plan_core.finite(v.get("soc"))
+        if soc is None or soc < LFP_FULL_SOC:
+            return
+        try:
+            last = datetime.fromisoformat(str(v.get("last_full_at"))) if v.get("last_full_at") else None
+            if last is not None and last.tzinfo is None:
+                last = last.replace(tzinfo=UTC)
+        except ValueError:
+            last = None
+        now = datetime.now(UTC)
+        if last is not None and (now - last).total_seconds() < 6 * 3600:
+            return
+        stamp = now.isoformat()
+        try:
+            self.db.save_vehicle({"last_full_at": stamp}, v["id"])
+        except Exception:
+            _LOGGER.exception("Could not save last_full_at for %s", v.get("id"))
+            return
+        v["last_full_at"] = stamp
+        event("plan", f"{v.get('name')}: batteriet er fuldt ({soc:.0f} %) – næste kalibrering til 100 % om "
+              f"{int(v.get('lfp_calibration_days') or 0)} dage", vehicle_id=v.get("id"), soc=soc)
+
+    def _learn_charge_rate(self, cid: str, vehicle: dict[str, Any] | None, tel: Any, status_text: str, max_a: float,
+                           fuse_throttled: bool, now_ts: float) -> None:
+        """Learn the car's real charging power per battery band from the charger's measured power, only while it
+        charges at the charger's full current (no planned reduction, no fuse limit, not ramping up after a start)."""
+        if not vehicle or fuse_throttled or status_text in ("solar_charging", "waiting_solar"):
+            return
+        if not tel.online or tel.state != ChargerState.CHARGING or float(tel.power_w or 0.0) < 1000.0:
+            return
+        if tel.setpoint_a is not None and float(tel.setpoint_a) < max_a - 0.5:
+            return
+        if now_ts - self._last_start_cmd.get(cid, 0.0) < RAMP_HOLD_S:
+            return
+        soc = plan_core.finite(vehicle.get("soc"))
+        if soc is None:
+            return
+        try:
+            synced = datetime.fromisoformat(str(vehicle.get("last_api_sync")))
+            if synced.tzinfo is None:
+                synced = synced.replace(tzinfo=UTC)
+            if (datetime.now(UTC) - synced).total_seconds() > 900:
+                return  # the SoC is old: the band could be wrong
+        except Exception:
+            return
+        vid = vehicle["id"]
+        key = f"charge_rate:{vid}"
+        store = self._rate_cache.get(vid)
+        if store is None:
+            saved = self.db.get_archive(key)
+            store = saved if isinstance(saved, dict) else {}
+        store = plan_core.learn_rate(store, soc, float(tel.power_w) / 1000.0)
+        self._rate_cache[vid] = store
+        if now_ts - self._rate_saved.get(vid, 0.0) >= 300.0:
+            self._rate_saved[vid] = now_ts
+            self._safe_archive(key, store)
+
+    def _keep_saved_plan(self, saved_plan: Any, new_blocks: list[dict[str, Any]], v: dict[str, Any], mode: str,
+                         target: float, deadline: datetime, timeline: list[Any], power_kw: float, wake_h: float,
+                         now_utc: datetime, settings: dict[str, Any]) -> list[dict[str, Any]] | None:
+        """Plan stability: the plan already made (and saved) is kept when new prices or a new battery reading give a
+        new plan that is not clearly better: it must save more than plan_keep_min_kr (0.50 kr) and plan_keep_min_pct
+        (2 %), or finish earlier for at most a few øre more. The kept plan must still deliver what the new one does by
+        the departure, otherwise the new plan is used. Returns the kept windows (trimmed to the energy needed) or None."""
+        if not v.get("plugged") or not isinstance(saved_plan, dict):
+            return None
+        try:
+            if saved_plan.get("mode") != mode or abs(float(saved_plan.get("target_soc") or 0) - target) >= 1.0:
+                return None
+            if abs((datetime.fromisoformat(saved_plan["deadline"]) - deadline).total_seconds()) > 60:
+                return None
+            old = [b for b in (saved_plan.get("blocks") or [])
+                   if datetime.fromisoformat(b["end"]).astimezone(UTC) > now_utc]
+            if not old or any(datetime.fromisoformat(b["start"]).astimezone(UTC) <= now_utc for b in old):
+                return None  # a running window is handled by the restore above
+            soc = plan_core.finite(v.get("soc"))
+            cap_kwh = float(v.get("capacity_kwh") or 0)
+            if soc is None or cap_kwh <= 0:
+                return None
+            need = max(target - soc, 0.0) * cap_kwh / 100.0 / 0.90
+            if need <= 0.05:
+                return None
+            dl = deadline.astimezone(UTC)
+
+            def windows(blocks):
+                return [(datetime.fromisoformat(b["start"]), datetime.fromisoformat(b["end"])) for b in blocks]
+
+            new_got, _, _ = plan_core.allocate_windows(windows(new_blocks), timeline, need, power_kw, wake_h, now_utc, dl)
+            required = min(need, new_got)
+            if required <= 0.05:
+                return None
+            old_got, old_cost, old_uses = plan_core.allocate_windows(windows(old), timeline, required, power_kw, wake_h,
+                                                                     now_utc, dl)
+            if old_got < required - 0.05:
+                return None  # the old plan no longer gets the car there: the new one
+            _, new_cost, new_uses = plan_core.allocate_windows(windows(new_blocks), timeline, required, power_kw,
+                                                               wake_h, now_utc, dl)
+            old_end = max((u.end for u in old_uses if u.kwh > 0), default=None)
+            new_end = max((u.end for u in new_uses if u.kwh > 0), default=None)
+            try:
+                min_kr = float(settings.get("plan_keep_min_kr", plan_core.PLAN_KEEP_MIN_KR))
+                min_pct = float(settings.get("plan_keep_min_pct", plan_core.PLAN_KEEP_MIN_PCT))
+            except (TypeError, ValueError):
+                min_kr, min_pct = plan_core.PLAN_KEEP_MIN_KR, plan_core.PLAN_KEEP_MIN_PCT
+            if plan_core.new_plan_wins(old_cost, new_cost, old_end, new_end, min_kr, min_pct):
+                return None
+            kept: list[dict[str, Any]] = []
+            for b, use in zip(old, old_uses, strict=True):
+                if use.kwh <= 0.01:
+                    continue  # a window no longer needed is dropped (it has not started)
+                blk = dict(b)
+                end = datetime.fromisoformat(b["end"]).astimezone(UTC)
+                if use.end < end:
+                    blk["end"] = use.end.astimezone(LOCAL_TZ).isoformat()
+                blk["kwh"] = round(use.kwh, 2)
+                blk["cost"] = round(use.cost, 2)
+                blk["kw"] = round(power_kw, 1)
+                blk["throttled"] = False
+                kept.append(blk)
+            return kept or None
+        except Exception:
+            _LOGGER.exception("Plan stability check failed for %s", v.get("id"))
+            return None
+
+    def _prices_status(self, deadline: datetime) -> dict[str, Any]:
+        """Are the prices up to the departure out? If not, the plan uses an estimate for the rest (the same time on an
+        earlier day) and still gets the car ready in time; it is made again when the prices come."""
+        known = [sl.end for sl in self.prices.slots if not sl.estimated]
+        until = max(known) if known else None
+        waiting = until is None or until < deadline.astimezone(UTC)
+        return {
+            "waiting_for_prices": waiting,
+            "prices_known_until": until.astimezone(LOCAL_TZ).isoformat() if until else None,
+            "prices_text": ("Venter på morgendagens priser – planen bruger et skøn indtil da, så bilen bliver klar til tiden"
+                            if waiting else None),
+        }
+
+    @staticmethod
+    def _price_cap_status(sched: Any, cap: float | None, deadline: datetime) -> dict[str, Any]:
+        """Price cap: charges only when the price is at or below the cap, except the energy that is needed to reach the
+        target by the departure – said plainly."""
+        if cap is None:
+            return {"price_cap_text": None, "over_cap_kwh": None}
+        cap_txt = f"{cap:.2f}".replace(".", ",")
+        over = float(getattr(sched, "over_cap_kwh", 0.0) or 0.0) if sched is not None else 0.0
+        if over > 0.05:
+            top = getattr(sched, "over_cap_max_price", None)
+            top_txt = f" (op til {top:.2f} kr/kWh)".replace(".", ",") if top is not None else ""
+            over_txt = f"{over:.1f}".replace(".", ",")
+            text = (f"Lader kun under {cap_txt} kr/kWh – undtagen {over_txt} kWh{top_txt}, "
+                    f"som skal til for at bilen er klar kl. {deadline.astimezone(LOCAL_TZ):%H:%M}")
+        else:
+            text = f"Lader kun, når prisen er højst {cap_txt} kr/kWh"
+        return {"price_cap_text": text, "over_cap_kwh": round(over, 2)}
+
+    @staticmethod
+    def _honest_status(v: dict[str, Any], mode: str, target: float, deadline: datetime, blocks: list[dict[str, Any]],
+                       now_local: datetime, power_kw: float) -> dict[str, Any]:
+        """Does the plan get the car to its target by the departure? "Klar kl. 05:40" only when a charge is planned
+        before it, "Har nok til 05:40" when none is needed, "Når ikke målet – mangler ca. X %" when it cannot."""
+        dl_local = deadline.astimezone(LOCAL_TZ)
+        days = ["mandag", "tirsdag", "onsdag", "torsdag", "fredag", "lørdag", "søndag"]
+        far = (dl_local - now_local.astimezone(LOCAL_TZ)).total_seconds() > 24 * 3600
+        clock = f"{dl_local:%H:%M}"
+        when = f"{days[dl_local.weekday()]} kl. {clock}" if far else f"kl. {clock}"
+        soc = plan_core.finite(v.get("soc"))
+        cap_kwh = float(v.get("capacity_kwh") or 0)
+        if soc is None or cap_kwh <= 0:
+            return {"reaches_target": None, "ready_text": "Kender ikke batteriniveauet", "shortfall_pct": None}
+        need_pct = max(target - soc, 0.0)
+        if need_pct <= 0.5:
+            return {"reaches_target": True,
+                    "ready_text": f"Har nok til {days[dl_local.weekday()]} {clock}" if far else f"Har nok til {clock}",
+                    "shortfall_pct": 0.0}
+        need_kwh = need_pct * cap_kwh / 100.0 / 0.90
+        got_kwh = 0.0
+        planned_before = False
+        now_utc = now_local.astimezone(UTC)
+        dl = deadline.astimezone(UTC)
+        if mode not in ("off", "pause", "manual", "solar"):
+            for b in blocks:
+                start = datetime.fromisoformat(b["start"]).astimezone(UTC)
+                end = min(datetime.fromisoformat(b["end"]).astimezone(UTC), dl)
+                hours = (end - max(start, now_utc)).total_seconds() / 3600.0
+                if hours <= 0:
+                    continue
+                planned_before = True
+                # What the window can still deliver: its planned energy, or less when part of it has passed.
+                full_h = max((end - start).total_seconds() / 3600.0, 1e-6)
+                got_kwh += min(float(b.get("kwh") or 0.0) * min(hours / full_h, 1.0) if start < now_utc
+                               else float(b.get("kwh") or 0.0), hours * max(power_kw, 0.1))
+        short_pct = max(0.0, need_kwh - got_kwh) * 0.90 / cap_kwh * 100.0
+        if planned_before and short_pct < 1.0:
+            return {"reaches_target": True, "ready_text": f"Klar {when}", "shortfall_pct": 0.0}
+        short = max(1, round(short_pct))
+        return {"reaches_target": False, "ready_text": f"Når ikke målet – mangler ca. {short} %",
+                "shortfall_pct": round(short_pct, 1)}
 
     def _edge_state(self, cid: str) -> dict[str, Any]:
         if cid not in self._edge:
@@ -811,7 +1040,9 @@ class ChargingEngine:
             return False
         if now >= deadline:
             return False
-        kw = min(11.0, max(6.0, float(max_a)) * max(1, int(phases or 3)) * 230.0 / 1000.0) * 0.9
+        # The charger's power, or the plan's (learned, car-limited) power when that is lower; then 10 % slower.
+        kw = min(max(6.0, float(max_a)) * max(1, int(phases or 3)) * 230.0 / 1000.0,
+                 float(v_live.get("plan_power_kw") or 99.0)) * 0.9
         grid_kwh = (target - est_soc) / 100.0 * cap / 0.9
         taper_min = 0.0
         if target > 85.0:
@@ -1999,6 +2230,12 @@ class ChargingEngine:
                 if vehicle:
                     await self._deadline_follow_up(ch, vehicle, tel, now_ts, car_charging)
 
+            # Learn the car's real charging power for the plan (only measurements at the charger's full current)
+            try:
+                self._learn_charge_rate(cid, vehicle, tel, status_text, max_ch_a, fuse_throttled, time_mod.time())
+            except Exception:
+                _LOGGER.exception("Learning the charging power failed for %s", cid)
+
             # Track active charging session in SQLite ledger
             try:
                 self._track_session(ch, tel, vehicle, price_now, co2_now, sun_to_car_w, settings.get("currency", "DKK"))
@@ -2264,7 +2501,8 @@ class ChargingEngine:
                     if opt["date"] > today_iso:
                         try:
                             d_obj = datetime.fromisoformat(opt["date"]).date()
-                            hh, mm = map(int, str(v.get("ready_by", "07:00")).split(":")[:2])
+                            ready_clock = plan_core.parse_clock(v.get("ready_by"))
+                            hh, mm = ready_clock.hour, ready_clock.minute
                             # Target ready_by the morning AFTER the chosen cheap night (or same date morning if cheap window is overnight)
                             cand_dt = datetime(d_obj.year, d_obj.month, d_obj.day, hh, mm, tzinfo=LOCAL_TZ)
                             if cand_dt <= now_local + timedelta(hours=6):
@@ -2288,7 +2526,8 @@ class ChargingEngine:
                 if not isinstance(day_cfg, dict) or not day_cfg.get("enabled"):
                     continue
                 try:
-                    hh, mm = map(int, str(day_cfg.get("ready_by", "07:00")).split(":")[:2])
+                    day_clock = plan_core.parse_clock(day_cfg.get("ready_by", "07:00"))
+                    hh, mm = day_clock.hour, day_clock.minute
                     cand_dt = datetime(cand_date.year, cand_date.month, cand_date.day, hh, mm, tzinfo=LOCAL_TZ)
                 except Exception:
                     continue
@@ -2299,12 +2538,8 @@ class ChargingEngine:
                     break
 
         if deadline is None:
-            try:
-                hh, mm = map(int, str(v.get("ready_by", "07:00")).split(":"))
-                ready_clock = time(hh, mm)
-            except Exception:
-                ready_clock = time(7, 0)
-            deadline = plan_core.next_deadline(now_local, ready_clock)
+            # "05:40:00" (seconds, from HA's time entity) used to fall back to 07:00 without a word.
+            deadline = plan_core.next_deadline(now_local, plan_core.parse_clock(v.get("ready_by")))
 
         # One-session target override (e.g. user skipped expensive/throttled block for tonight only)
         if not one_time_active and v.get("session_target_soc") is not None:
@@ -2317,14 +2552,24 @@ class ChargingEngine:
         lfp_cal_due = False
         lfp_days_since: int | None = None
         if v["chemistry"] == "lfp":
-            if v.get("last_full_at"):
-                try:
-                    dt_full = datetime.fromisoformat(v["last_full_at"])
-                    lfp_days_since = max(0, (datetime.now(UTC) - dt_full).days)
-                except ValueError:
-                    lfp_days_since = None
+            self._note_lfp_full(v)
+            since = v.get("last_full_at")
+            if not since:
+                # Never seen full: counted from the first time EV Ledger saw the car, not "due" every night (the old
+                # code forced 100 % every night because last_full_at was only ever set by the simulator).
+                since = self.db.get_archive(f"lfp_first_seen:{v['id']}")
+                if not since:
+                    since = utcnow_iso()
+                    self._safe_archive(f"lfp_first_seen:{v['id']}", since)
+            try:
+                dt_full = datetime.fromisoformat(str(since))
+                if dt_full.tzinfo is None:
+                    dt_full = dt_full.replace(tzinfo=UTC)
+                lfp_days_since = max(0, (now_local.astimezone(UTC) - dt_full.astimezone(UTC)).days)
+            except ValueError:
+                lfp_days_since = None
             cal_days = int(v.get("lfp_calibration_days") or 0)
-            if cal_days > 0 and (lfp_days_since is None or lfp_days_since >= cal_days):
+            if cal_days > 0 and lfp_days_since is not None and lfp_days_since >= cal_days:
                 eff_target = 100.0
                 lfp_cal_due = True
 
@@ -2343,13 +2588,24 @@ class ChargingEngine:
             plan_mode = plan_core.MODE_SMART
 
         timeline = plan_core.build_timeline(now_local, self.prices.slots, deadline + timedelta(hours=2))
+        # The charging power: the charger's full current x phases x 230 V, capped by the car's AC limit, learned per
+        # battery band from real charges (slower near full). Not a fixed 11 kW (Claude AI, 2026-12-11).
+        ch_v = self._charger_for_vehicle(v)
+        model = lookup_ev_model(str(v.get("model_key") or ""))
+        full_a = float((ch_v or {}).get("max_current") or 16.0)
+        nominal_kw = plan_core.nominal_power_kw(full_a, int((ch_v or {}).get("phases") or 3),
+                                                model.get("max_ac_kw"), model.get("phases"))
+        learned_rate = self.db.get_archive(f"charge_rate:{v['id']}")
+        soc_now = plan_core.finite(v.get("soc"))
+        power_kw = plan_core.plan_power_kw(soc_now, eff_target, nominal_kw,
+                                           learned_rate if isinstance(learned_rate, dict) else None)
         inp = plan_core.ScheduleInput(
             mode=plan_mode,
             soc=v.get("soc"),
             target_soc=eff_target,
             capacity_kwh=float(v["capacity_kwh"]),
             efficiency=0.90,
-            power_kw=11.0,
+            power_kw=power_kw,
             price_factor=1.0,
             charging=bool(v.get("charging")),
             wake_h=5.0 / 60.0,  # the car takes minutes to wake and start (old integration: measured, default 5 min)
@@ -2360,6 +2616,7 @@ class ChargingEngine:
             min_soc=float(v.get("min_soc", 20.0)),
             top_up_soc=top_up_soc,
             top_up_window_h=float(v.get("top_up_window_h", 3.0)),
+            prefer_early=True,  # among windows a few øre apart, the one that finishes first (user, 2026-12-11)
         )
         # Persist & restore active charging blocks across restarts so an ongoing block is never
         # dropped or rescheduled mid-session when EV Ledger or Home Assistant restarts.
@@ -2391,59 +2648,48 @@ class ChargingEngine:
             except Exception:
                 restored_blocks = None
 
-        restored_charge_now = False
+        settings = self.db.get_settings()
+        cap_kr = float(v.get("price_cap", 2.0)) if plan_mode == plan_core.MODE_PRICE_CAP else None
+        sched = plan_core.build_schedule(inp, now_utc) if restored_blocks is None else None
+        plan_source = "restored" if restored_blocks is not None else "new"
         if restored_blocks is not None:
-            blocks = restored_blocks
-            restored_charge_now = any(
-                datetime.fromisoformat(b["start"]).astimezone(UTC) <= now_utc < datetime.fromisoformat(b["end"]).astimezone(UTC)
-                for b in blocks
-            )
-            nxt = None
-            for b in blocks:
-                if datetime.fromisoformat(b["end"]).astimezone(UTC) > now_utc:
-                    nxt = type("_Blk", (), {
-                        "start": datetime.fromisoformat(b["start"]).astimezone(UTC),
-                        "end": datetime.fromisoformat(b["end"]).astimezone(UTC),
-                        "kwh": float(b.get("kwh") or 0),
-                    })()
-                    break
+            # A plan saved by an older version may carry "throttled"/14 A from the wake-up minutes: only a block with
+            # reduced_amps is reduced.
+            blocks = [{**b, "throttled": bool(b.get("reduced_amps"))} for b in restored_blocks]
         else:
-            sched = plan_core.build_schedule(inp, now_utc)
             blocks = []
             for b in sched.blocks:
-                dur_h = max(0.05, (b.end - b.start).total_seconds() / 3600.0)
-                b_kw = b.kwh / dur_h
-                b_amps = max(6, min(16, round((b_kw * 1000.0) / (3 * 230.0))))
+                # The plan charges at full current: kw is the planned charging power and amps the charger's full
+                # current. A block is only "reduced" when the planner chose a lower current for it (reduced_amps). The old
+                # amps/throttled came from kWh / block length, where the car's wake-up minutes made a short block look
+                # like 14 A "throttled" (night 9→10 Dec 2026) – shown and offered as a block to skip, never planned.
                 blocks.append({
                     "start": b.start.astimezone(LOCAL_TZ).isoformat(),
                     "end": b.end.astimezone(LOCAL_TZ).isoformat(),
                     "kwh": round(b.kwh, 2),
                     "cost": round(b.cost, 2),
-                    "kw": round(b_kw, 1),
-                    "amps": b_amps,
-                    "throttled": b_kw < (11.0 * 0.92),
+                    "kw": round(power_kw, 1),
+                    "amps": round(full_a),
+                    "throttled": False,
                 })
-            nxt = sched.next_block(now_utc)
             # Fewest possible windows: every window is one start and one stop for the car. Windows with a short or
             # cheap gap between them are joined, so a normal night is one continuous charge.
-            merged = self._merge_plan_windows(blocks, self.db.get_settings())
-            if len(merged) != len(blocks):
-                blocks = merged
-                merged_now = any(
-                    datetime.fromisoformat(b["start"]).astimezone(UTC) <= now_utc < datetime.fromisoformat(b["end"]).astimezone(UTC)
-                    for b in blocks
-                )
-                restored_charge_now = merged_now
-                sched = type("_Merged", (), {"charge_now": merged_now or sched.charge_now,
-                                             "energy_kwh": sched.energy_kwh, "cost": sched.cost,
-                                             "next_block": sched.next_block})()
-                nxt = None
-                for b in blocks:
-                    if datetime.fromisoformat(b["end"]).astimezone(UTC) > now_utc:
-                        nxt = type("_Blk", (), {"start": datetime.fromisoformat(b["start"]).astimezone(UTC),
-                                                "end": datetime.fromisoformat(b["end"]).astimezone(UTC),
-                                                "kwh": float(b.get("kwh") or 0)})()
-                        break
+            blocks = self._merge_plan_windows(blocks, settings, power_kw=power_kw, cap=cap_kr)
+            # Plan stability: the plan already made is kept unless the new one is clearly cheaper, or finishes earlier
+            # for at most a few øre more.
+            kept = self._keep_saved_plan(saved_plan, blocks, v, mode, eff_target, deadline, timeline, power_kw,
+                                         inp.wake_h, now_utc, settings)
+            if kept is not None:
+                blocks, plan_source = kept, "kept"
+
+        live_now = any(
+            datetime.fromisoformat(b["start"]).astimezone(UTC) <= now_utc < datetime.fromisoformat(b["end"]).astimezone(UTC)
+            for b in blocks
+        )
+        plan_charge_now = live_now or (plan_source == "new" and bool(sched.charge_now))
+        nxt = next(({"start": datetime.fromisoformat(b["start"]).astimezone(UTC),
+                     "end": datetime.fromisoformat(b["end"]).astimezone(UTC)}
+                    for b in blocks if datetime.fromisoformat(b["end"]).astimezone(UTC) > now_utc), None)
 
         if v.get("plugged") and blocks:
             self._safe_archive(plan_key, {
@@ -2496,12 +2742,18 @@ class ChargingEngine:
             "active_schedule_label": active_schedule_label,
             "deferred_reason": deferred_reason,
             "one_time_active": one_time_active,
-            "charge_now": False if (deferred_reason and (deadline - now_local).total_seconds() > 20 * 3600) else (restored_charge_now if restored_blocks is not None else sched.charge_now),
-            "planned_kwh": round(sum(float(b.get("kwh") or 0) for b in blocks), 2) if restored_blocks is not None else round(sched.energy_kwh, 2),
-            "planned_cost": round(sum(float(b.get("cost") or 0) for b in blocks), 2) if restored_blocks is not None else (round(sched.cost, 2) if sched.cost is not None else None),
-            "next_start": nxt.start.astimezone(LOCAL_TZ).isoformat() if nxt else None,
-            "next_end": nxt.end.astimezone(LOCAL_TZ).isoformat() if nxt else None,
+            "charge_now": False if (deferred_reason and (deadline - now_local).total_seconds() > 20 * 3600) else plan_charge_now,
+            "planned_kwh": round(sum(float(b.get("kwh") or 0) for b in blocks), 2),
+            "planned_cost": round(sum(float(b.get("cost") or 0) for b in blocks), 2) if blocks else None,
+            "next_start": nxt["start"].astimezone(LOCAL_TZ).isoformat() if nxt else None,
+            "next_end": nxt["end"].astimezone(LOCAL_TZ).isoformat() if nxt else None,
             "blocks": blocks,
+            "plan_source": plan_source,
+            "plan_power_kw": power_kw,
+            "plan_power_learned": isinstance(learned_rate, dict) and bool(learned_rate),
+            **self._prices_status(deadline),
+            **self._price_cap_status(sched, cap_kr, deadline),
+            **self._honest_status(v, mode, eff_target, deadline, blocks, now_local, power_kw),
         }
 
     def _track_session(

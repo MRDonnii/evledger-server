@@ -328,7 +328,25 @@ function openMobileSubmenu(tab) {
   backdrop.classList.remove("hidden");
 }
 
+// På mobil er menuen en svævende bjælke i bunden (position: fixed). Sidder den inde i den klæbende topbjælke,
+// kan nogle browsere (bl.a. iPhone-appen på hjemmeskærmen) lægge den i/under topbjælken og klippe den væk.
+// Derfor flyttes den ud som eget element under #app på mobil og tilbage i topbjælken på computer.
+function placeNavForViewport() {
+  const nav = document.getElementById("nav-tabs");
+  const header = document.querySelector("#app > header.topbar");
+  const app = document.getElementById("app");
+  if (!nav || !header || !app) return;
+  const mob = window.matchMedia("(max-width: 720px)").matches;
+  if (mob && nav.parentElement !== app) {
+    app.appendChild(nav);
+  } else if (!mob && nav.parentElement !== header) {
+    header.insertBefore(nav, header.querySelector(".topbar-right"));
+  }
+}
+
 function setupNav() {
+  placeNavForViewport();
+  window.matchMedia("(max-width: 720px)").addEventListener?.("change", placeNavForViewport);
   document.getElementById("mob-sub-backdrop")?.addEventListener("click", closeMobileSubmenu);
   document.querySelectorAll("#nav-tabs .tab").forEach((btn) => {
     btn.onclick = () => {

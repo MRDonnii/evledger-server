@@ -71,8 +71,21 @@ def _poll_cache_ttl(cached: VehicleTelemetry | None) -> float:
     return 300.0
 
 
+FAST_POLL_S = 60.0           # right after a command to the car (or its charger): read it every minute ...
+FAST_POLL_FOR_S = 600.0      # ... for ten minutes, then back to the normal interval
+
+
 class VehicleDriver:
     supports_commands: bool = False
+    fast_poll_until: float = 0.0
+
+    def poll_fast(self, seconds: float = FAST_POLL_FOR_S) -> None:
+        """We just sent the car (or its charger) a command: see the result quickly, for a while."""
+        self.fast_poll_until = max(self.fast_poll_until, time.time() + seconds)
+
+    def _ttl(self, normal: float) -> float:
+        """The cache time of a reading: the normal one, or FAST_POLL_S for a while after a command."""
+        return min(normal, FAST_POLL_S) if time.time() < self.fast_poll_until else normal
 
     async def poll(self) -> VehicleTelemetry:
         return VehicleTelemetry(online=False)
@@ -412,7 +425,7 @@ class TeslaFleetDriver(VehicleDriver):
 
     async def poll(self) -> VehicleTelemetry:
         # Respect Tesla Fleet API quota & sleep: keep 5 min cache
-        if self._cached and (time.time() - self._last_poll) < 300:
+        if self._cached and (time.time() - self._last_poll) < self._ttl(300.0):
             return self._cached
         vin = str(self.cfg.get("vin") or "")
         if not vin or not self.cfg.get("accessToken"):
@@ -540,7 +553,7 @@ class MercedesMeDriver(VehicleDriver):
         return access
 
     async def poll(self) -> VehicleTelemetry:
-        if self._cached and (time.time() - self._last_poll) < _poll_cache_ttl(self._cached):
+        if self._cached and (time.time() - self._last_poll) < self._ttl(_poll_cache_ttl(self._cached)):
             return self._cached
         vin = str(self.cfg.get("vin") or "")
         if not vin or not self.cfg.get("accessToken"):
@@ -591,7 +604,7 @@ class GenericHttpVehicleDriver(VehicleDriver):
         self._cached: VehicleTelemetry | None = None
 
     async def poll(self) -> VehicleTelemetry:
-        if self._cached and (time.time() - self._last_poll) < 180:
+        if self._cached and (time.time() - self._last_poll) < self._ttl(180.0):
             return self._cached
         url = str(self.cfg.get("status_url") or self.cfg.get("uri") or "").strip()
         if not url:
@@ -748,7 +761,7 @@ class TeslaOwnerReadOnlyDriver(VehicleDriver):
             ]
 
     async def poll(self) -> VehicleTelemetry:
-        if self._cached and (time.time() - self._last_poll) < _poll_cache_ttl(self._cached):
+        if self._cached and (time.time() - self._last_poll) < self._ttl(_poll_cache_ttl(self._cached)):
             return self._cached
         if not (self.cfg.get("accessToken") or self.cfg.get("refreshToken")):
             return VehicleTelemetry(online=False, error="Token mangler")

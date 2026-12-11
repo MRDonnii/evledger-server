@@ -65,7 +65,9 @@
     <main class="container">
       <!-- DASHBOARD -->
       <section id="tab-dashboard" class="tab-panel">
+        <div id="setup-checks" class="setup-checks"></div>
         <div id="hero-cockpit" class="card hero-cockpit"></div>
+        <div id="plan-ready-box"></div>
 
         <div id="energy-cards" style="display:none">
           <div id="card-solar"><div id="val-pv"></div><div id="sub-surplus"></div></div>
@@ -601,6 +603,16 @@
 
         <!-- SUBTAB 2 (PART B): CIRCUITS -->
         <div class="settings-pane hidden" data-pane="control">
+          <div class="card mt" id="selftest-card">
+            <div class="card-head">
+              <div>
+                <h2>🩺 Test opsætning</h2>
+                <p class="muted small">Tjekker lader, bil, elpriser, husmåler og sikring på cirka 10 sekunder. Testen kun læser – den sender ingen kommandoer til laderen eller bilen.</p>
+              </div>
+              <button type="button" class="btn primary" id="btn-selftest">Test opsætning</button>
+            </div>
+            <div id="selftest-result" class="selftest-result"></div>
+          </div>
           <div class="card mt">
             <h2>🔌 Sikringsgrupper og fordeling af strøm</h2>
             <p class="muted small">Del en sikring mellem flere ladebokse efter prioritet, så hovedsikringen aldrig ryger.</p>

@@ -50,6 +50,7 @@ from .drivers.solar_meters import (
 )
 from .drivers.vehicles import TeslaFleetDriver, TeslaOwnerReadOnlyDriver
 from .engine import ChargingEngine
+from .core import checks as setup_checks
 from .core.eventlog import event as log_event, format_text as format_events, read_events, setup_logging
 
 FRONTEND_DIR = Path(__file__).resolve().parent.parent / "frontend"
@@ -528,6 +529,48 @@ def get_prices(_: dict = Depends(current_user)) -> dict[str, Any]:
             for s in engine.prices.slots
         ],
     }
+
+
+# --- Setup checks and self-test (read-only; fixes change settings only) ---
+@app.get("/api/checks")
+def api_checks(_: dict = Depends(current_user)) -> dict[str, Any]:
+    return setup_checks.list_checks(engine)
+
+
+@app.post("/api/checks/{check_id}/fix")
+async def api_check_fix(check_id: str, user: dict = Depends(current_user)) -> dict[str, Any]:
+    if user.get("role") not in ("admin", "family"):
+        raise HTTPException(status_code=403, detail="Kun husstandens brugere kan rette opsætningen")
+    res = await setup_checks.apply_fix(engine, check_id)
+    await engine.tick()
+    return res
+
+
+@app.post("/api/checks/{check_id}/hide")
+def api_check_hide(check_id: str, payload: dict[str, Any], _: dict = Depends(current_user)) -> dict[str, bool]:
+    setup_checks.hide(db, check_id, str(payload.get("sig") or ""))
+    return {"ok": True}
+
+
+@app.post("/api/checks/unhide")
+def api_check_unhide(_: dict = Depends(current_user)) -> dict[str, bool]:
+    setup_checks.unhide_all(db)
+    return {"ok": True}
+
+
+@app.post("/api/checks/undo")
+async def api_check_undo(payload: dict[str, Any], user: dict = Depends(current_user)) -> dict[str, Any]:
+    if user.get("role") not in ("admin", "family"):
+        raise HTTPException(status_code=403, detail="Kun husstandens brugere kan rette opsætningen")
+    res = await setup_checks.undo_fix(engine, str(payload.get("token") or ""))
+    await engine.tick()
+    return res
+
+
+@app.post("/api/selftest")
+async def api_selftest(_: dict = Depends(current_user)) -> dict[str, Any]:
+    """"Test opsætning": reads only, sends no charge commands."""
+    return await setup_checks.self_test(engine)
 
 
 # --- Settings ---

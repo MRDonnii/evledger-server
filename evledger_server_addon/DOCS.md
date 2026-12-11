@@ -20,3 +20,15 @@ Kør hele **EV Ledger Server** direkte inde i Home Assistant (Supervisor / HAOS)
 - `auto_install_integration` (`true`/`false`): Installér og hold `evledger_server`-integrationen opdateret automatisk.
 - `tz`: Tidszone (standard `Europe/Copenhagen`).
 - `ocpp_port`: Port til OCPP 1.6J ladebokse (standard `8887`).
+
+## Fjernadgang med Tailscale (valgfri)
+
+EV Ledger kan selv gøres tilgængelig hjemmefra via Tailscale – uden at åbne porte i routeren.
+Kun dine egne enheder på dit Tailscale-net kan nå EV Ledger. Telefonen skal have Tailscale-appen tændt.
+
+1. Indstillinger → 🌐 Fjernadgang → **Log på Tailscale**.
+2. Tryk på login-linket og log på med din Tailscale-konto.
+3. Kopiér adressen (https://evledger.<dit-net>.ts.net) og åbn den på telefonen.
+
+Får du besked om manglende certifikat: åbn login.tailscale.com → DNS → **HTTPS Certificates** → Enable.
+"Slå fra" stopper Tailscale; "Log ud og glem" fjerner også login fra EV Ledger.

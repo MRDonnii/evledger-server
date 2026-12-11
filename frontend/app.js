@@ -4332,6 +4332,7 @@ document.getElementById("btn-wp-save")?.addEventListener("click", () => saveWeek
 
 document.querySelectorAll("#settings-subnav .subtab").forEach((btn) => {
   btn.onclick = () => {
+    if (btn.dataset.href) { location.href = btn.dataset.href; return; }  // own page (fx Fjernadgang → /tailscale)
     const sub = btn.dataset.sub;
     document.querySelectorAll("#settings-subnav .subtab").forEach((b) => b.classList.toggle("active", b === btn));
     document.querySelectorAll("#tab-settings .settings-pane").forEach((p) => p.classList.toggle("hidden", p.dataset.pane !== sub));

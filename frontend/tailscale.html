@@ -38,7 +38,7 @@
   .row > .btn { flex:1 1 180px; }
   label { display:block; font-weight:600; font-size:14px; margin-bottom:6px; }
   input[type=text] { font:inherit; width:100%; padding:11px 12px; border-radius:12px; border:1px solid var(--line); background:var(--card2); color:inherit; }
-  .addr { font-size:22px; font-weight:800; word-break:break-all; letter-spacing:-.01em; margin:4px 0 12px; }
+  .addr { font-size:clamp(17px,5vw,22px); font-weight:800; word-break:normal; overflow-wrap:normal; letter-spacing:-.01em; margin:4px 0 12px; }
   .addr a { color:var(--fg); text-decoration:none; }
   .login { display:block; word-break:break-all; padding:12px; border-radius:12px; background:var(--card2); border:1px dashed var(--accent);
            color:var(--accent); font-weight:700; text-decoration:none; margin:8px 0; }
@@ -138,7 +138,7 @@ function render() {
   $("host-ex").textContent = $("hostname").value.trim().toLowerCase() || "evledger";
 
   show("card-addr", !!st.url);
-  if (st.url) { $("addr").textContent = st.url; $("addr").href = st.url; $("btn-open").href = st.url; }
+  if (st.url) { $("addr").textContent = st.url.replace(/(\/\/|\.)/g, "$1\u200B");  // break only after "//" or a dot $("addr").href = st.url; $("btn-open").href = st.url; }
   show("card-https", !!st.https_hint);
   $("https-hint").textContent = st.https_hint || "";
   $("dns-name").textContent = st.dns_name ? `Navnet på nettet er ${st.dns_name}.` : "";

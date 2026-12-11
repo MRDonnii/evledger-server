@@ -50,6 +50,7 @@ from .drivers.solar_meters import (
 )
 from .drivers.vehicles import TeslaFleetDriver, TeslaOwnerReadOnlyDriver
 from .engine import ChargingEngine
+from .push import ACTIONS as PUSH_ACTIONS, CHANNELS as PUSH_CHANNELS, PushService
 from .core import checks as setup_checks
 from .core.eventlog import event as log_event, format_text as format_events, read_events, setup_logging
 
@@ -66,6 +67,8 @@ current_user, require_admin = make_auth_deps(auth)
 ocpp_port = int(os.environ.get("EVLEDGER_OCPP_PORT", db.get_settings().get("ocpp_port", "8887")))
 ocpp_server = OcppCentralSystem(port=ocpp_port)
 engine = ChargingEngine(db, ocpp_server)
+push_service = PushService(db)  # VAPID keys are made here on first start (data dir, encrypted)
+engine.push = push_service
 
 
 @asynccontextmanager
@@ -595,7 +598,7 @@ async def update_settings(payload: dict[str, Any], _: dict = Depends(require_adm
         "stromligning_postal", "stromligning_lat", "stromligning_lon",
         "stromligning_supplier", "stromligning_company_id", "stromligning_company_name",
         "stromligning_forecasts", "stromligning_api_key",
-        "notify_targets",
+        "notify_targets", "public_base_url",
         "fuse_protection_enabled", "auto_restart_charger_fault",
         "plan_merge_gap_min", "plan_merge_max_kr",  # join plan windows with a gap up to N min or costing up to N kr  # "1" = main-fuse/circuit load balancing may lower the current (default off)  # HA notify services for charging faults, e.g. "mobile_app_my_phone, mobile_app_partner_phone"
     }
@@ -615,6 +618,108 @@ async def update_settings(payload: dict[str, Any], _: dict = Depends(require_adm
     await engine.prices.refresh_if_due(db.get_settings(), force=True)
     await engine.tick()
     return get_settings()
+
+
+# --- EV Ledger's own notifications (Web Push to the installed app) ---
+def _push_user_id(user: dict[str, Any]) -> str:
+    uid = str(user.get("id") or "")
+    if uid.startswith("apikey:"):  # API keys are not a person with devices
+        raise HTTPException(status_code=403, detail="Kun for brugere, der er logget ind")
+    return uid
+
+
+@app.get("/api/push/vapid-public-key")
+def push_vapid_public_key(_: dict = Depends(current_user)) -> dict[str, str]:
+    return {"public_key": push_service.public_key}
+
+
+@app.get("/api/push/settings")
+def push_get_settings(user: dict = Depends(current_user)) -> dict[str, Any]:
+    uid = _push_user_id(user)
+    s = db.get_settings()
+    return {"notify_channel": push_service.get_channel(uid), "channels": list(PUSH_CHANNELS),
+            "public_base_url": s.get("public_base_url", ""),
+            "ha_configured": bool(str(s.get("notify_targets") or "").strip() and str(s.get("ha_url") or "").strip())}
+
+
+@app.put("/api/push/settings")
+def push_put_settings(payload: dict[str, Any], user: dict = Depends(current_user)) -> dict[str, Any]:
+    uid = _push_user_id(user)
+    if "notify_channel" in payload:
+        try:
+            push_service.set_channel(uid, str(payload["notify_channel"]))
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+    if "public_base_url" in payload:
+        if user.get("role") != "admin":
+            raise HTTPException(status_code=403, detail="Kun administrator")
+        url = str(payload["public_base_url"] or "").strip().rstrip("/")
+        if url and not url.startswith("https://"):
+            raise HTTPException(status_code=400, detail="Adressen skal starte med https://")
+        db.set_settings({"public_base_url": url})
+    return push_get_settings(user)
+
+
+@app.post("/api/push/subscribe")
+def push_subscribe(payload: dict[str, Any], user: dict = Depends(current_user)) -> dict[str, Any]:
+    uid = _push_user_id(user)
+    try:
+        return push_service.subscribe(uid, payload.get("subscription") or {}, str(payload.get("label") or ""))
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@app.post("/api/push/unsubscribe")
+def push_unsubscribe(payload: dict[str, Any], user: dict = Depends(current_user)) -> dict[str, bool]:
+    return {"ok": push_service.unsubscribe(_push_user_id(user), str(payload.get("endpoint") or ""))}
+
+
+@app.get("/api/push/devices")
+def push_devices(user: dict = Depends(current_user)) -> list[dict[str, Any]]:
+    return push_service.list_devices(_push_user_id(user))
+
+
+@app.delete("/api/push/devices/{device_id}")
+def push_delete_device(device_id: str, user: dict = Depends(current_user)) -> dict[str, bool]:
+    if not push_service.delete_device(_push_user_id(user), device_id):
+        raise HTTPException(status_code=404, detail="Enheden findes ikke")
+    return {"ok": True}
+
+
+@app.post("/api/push/test")
+async def push_test(user: dict = Depends(current_user)) -> dict[str, Any]:
+    uid = _push_user_id(user)
+    if not push_service.list_devices(uid):
+        raise HTTPException(status_code=400, detail="Slå først beskeder til på en enhed")
+    payload = push_service.build_payload("EV Ledger", "Det virker! Her kommer beskederne fra EV Ledger.", tag="evl-test")
+    res = await push_service.send_to_users([uid], payload)
+    return {"ok": res["accepted"] > 0, **res}
+
+
+@app.post("/api/push/action")
+async def push_action(request: Request, payload: dict[str, Any], user: dict = Depends(current_user)) -> dict[str, Any]:
+    """An action button from a notification. Needs the logged-in session (or a confirmed click in the app), a known
+    action, a role that may use it and a target the action accepts."""
+    _push_user_id(user)
+    if not request.headers.get("content-type", "").startswith("application/json"):
+        raise HTTPException(status_code=415, detail="JSON påkrævet")
+    action = PUSH_ACTIONS.get(str(payload.get("action") or ""))
+    if action is None:
+        raise HTTPException(status_code=400, detail="Ukendt handling")
+    if user.get("role") not in action.roles:
+        raise HTTPException(status_code=403, detail="Ikke tilladt for din bruger")
+    target = str(payload.get("target") or "")[:120]
+    try:
+        valid = bool(action.validate(target))
+    except Exception:
+        valid = False
+    if not valid:
+        raise HTTPException(status_code=400, detail="Ugyldigt mål for handlingen")
+    log_event("notify", f"Handling fra besked: {action.name}", user=user.get("username"), action=action.name, target=target)
+    result = action.handler(user, target)
+    if hasattr(result, "__await__"):
+        result = await result
+    return {"ok": True, "action": action.name, **(result or {})}
 
 
 # --- Vehicles ---
@@ -1379,6 +1484,12 @@ if FRONTEND_DIR.exists():
     @app.get("/manifest.json", include_in_schema=False)
     def serve_manifest():
         return FileResponse(FRONTEND_DIR / "manifest.json", media_type="application/manifest+json")
+
+    @app.get("/sw.js", include_in_schema=False)
+    def serve_service_worker():
+        # Served from the app's root (under any BASE_PATH) so its scope covers the whole app. Never cached.
+        return FileResponse(FRONTEND_DIR / "sw.js", media_type="application/javascript",
+                            headers={"Cache-Control": "no-cache, no-store, must-revalidate"})
 
     @app.get("/log", include_in_schema=False)
     def serve_event_log_page():

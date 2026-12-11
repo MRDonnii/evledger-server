@@ -224,6 +224,7 @@ class Database:
                 ("vehicles", "bonus_soc", "REAL"),
                 ("vehicles", "priority", "INTEGER NOT NULL DEFAULT 1"),
                 ("vehicles", "session_target_soc", "REAL"),
+                ("vehicles", "default_charge_mode", "TEXT NOT NULL DEFAULT ''"),
                 ("chargers", "template_id", "TEXT NOT NULL DEFAULT ''"),
                 ("chargers", "circuit_id", "TEXT"),
                 ("chargers", "priority", "INTEGER NOT NULL DEFAULT 1"),
@@ -429,6 +430,7 @@ class Database:
                 None if ("session_target_soc" in data and data["session_target_soc"] in ("", None))
                 else (float(data["session_target_soc"]) if "session_target_soc" in data else (existing.get("session_target_soc") if existing else None))
             ),
+            "default_charge_mode": str(data.get("default_charge_mode", (existing or {}).get("default_charge_mode") or "") or ""),
             "created_at": existing["created_at"] if existing else utcnow_iso(),
         }
         cols = ", ".join(row.keys())

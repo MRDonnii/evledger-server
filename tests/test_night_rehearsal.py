@@ -267,6 +267,25 @@ class NightRehearsalControl(unittest.TestCase):
             self.assertGreaterEqual(n.car.displayed_soc, 79.4)
             self.assertEqual([t for _, t, _ in n.notifications], ["Bil A: ladegrænsen er for lav"])
 
+    def test_charger_that_flips_back_to_waiting_is_not_a_replug(self) -> None:
+        # safety review 11 Dec 2026: the charger fell back from 3 (0 W) to 2 every 6 min without any cable change (same
+        # session). That must not be taken for a replug each time (it gave 8 starts in 48 min): the plan's one start,
+        # plus at most the deadline guard's one documented start (CLAUDE.md, "Ladesikkerhed" 11), then one message to
+        # replug and nothing more.
+        def flip(n):
+            if n.cloud.mode in ("3", "5"):
+                n.cloud.mode, n.cloud.authorised = "2", False
+
+        events = {"02:40": _set("accepts", False)}
+        for i in range(1, 30):
+            events[f"{2 + (40 + 6 * i) // 60:02d}:{(40 + 6 * i) % 60:02d}"] = flip
+        n = nmc_smart(events=events).run()
+        self.assertLessEqual(len(n.starts()), 2, n.commands())
+        self.assertEqual(n.stops(), [])
+        titles = [t for _, t, _ in n.notifications]
+        self.assertEqual(sum(1 for t in titles if "kunne ikke startes" in t or "lader ikke" in t), 1, titles)
+        self.assertFalse([t for t in titles if "tog ikke imod" in t])
+
     def test_server_restart_mid_saving_period_restores_full_current_once(self) -> None:
         def restart_on_reduced(n):
             n.cloud.setpoint = 10.0  # the charger was left on a reduced current from a saving period

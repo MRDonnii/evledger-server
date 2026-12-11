@@ -74,6 +74,8 @@ DEADLINE_MODES = ("smart", "now", "cheapest", "fixed", "solar_cheapest")
 # plug-in ("Lad nu" also when its target is reached).
 DEFAULT_MODES = DEFAULT_CHARGE_MODES
 ONE_TIME_MODES = ONE_TIME_CHARGE_MODES
+GUESSED_REPLUG_QUIET_S = 600.0    # a new session within this time of our own start/stop is not taken for a replug
+GUESSED_REPLUG_EVERY_S = 1800.0   # ... and at most one guessed replug per this time
 CAR_LIMIT_MAX_PER_PLUG = 3        # charge limit commands to the car per plug-in (up for a one-time target, down again)
 CHARGER_DATA_MAX_AGE_S = 900.0    # a charger showing charging whose own power/energy reports are older is stale
 CAR_CHARGING_FRESH_S = 900.0      # the car's own "charging" counts when its data is at most this old (9 Dec 2026: the
@@ -170,6 +172,8 @@ class ChargingEngine:
         self._start_probe: dict[str, tuple[float, str]] = {}  # per charger: (ts, Zaptec mode) of our last accepted start
         self._current_hint: dict[str, str] = {}               # per charger: the user changed the full current (log reason)
         self._last_refused: dict[str, str] = {}               # per charger: the governor rule that held back the last command
+        self._last_stop_cmd: dict[str, float] = {}            # per charger: our last stop that was sent
+        self._guessed_replug_at: dict[str, float] = {}        # per charger: the last replug guessed from a new session
         self._held_loaded: set[str] = set()                   # per charger: the held-back current was read from kv
         self._known_state: dict[str, tuple[ChargerState, str]] = {}  # per charger: last known (state, raw mode)
         self._session_seen: dict[str, str] = {}               # per charger: the charger's session id
@@ -551,6 +555,9 @@ class ChargingEngine:
         if self._restarting(cid, now_ts) or self._restart_state(cid).get("cur_stuck"):
             return None  # rebooting, or the charger would not take the last setting (told once; no resending)
         track = self._cur_track.get(cid)
+        if track and tel.setpoint_a is not None and abs(float(tel.setpoint_a) - track[0]) < 0.5:
+            self._cur_track.pop(cid, None)  # the setting took (any driver that reports it, not only Zaptec)
+            track = None
         if track and abs(track[0] - target_a) < 0.5 and now_ts - track[1] >= CURRENT_TAKE_S:
             return None  # this value did not take after one setting: not resent (no retry loop); see _restart_cause
         last = self._last_set_a.get(cid)  # (amps, ts) of our last accepted setting
@@ -623,7 +630,7 @@ class ChargingEngine:
         self._safe_archive(f"car_limit:{vehicle_id}", self._car_limit.get(vehicle_id))
 
     async def _follow_car_limit(self, ch: dict[str, Any], vehicle: dict[str, Any], v_live: dict[str, Any],
-                                now: datetime) -> None:
+                                now: datetime, tel: Any = None) -> None:
         """The car's own charge limit follows the plan's effective target, up and down, so the car stops by itself at
         the target (CLAUDE.md, "Ladesikkerhed" 4). Never below what the plan may charge to (a cheap-price or solar bonus
         above the target, the minimum). One command per value per plug-in (the car may be woken for it), at most
@@ -645,6 +652,13 @@ class ChargingEngine:
             fresh = False
         if not fresh:
             return  # never act on a limit read long ago
+        if not vehicle.get("plugged"):
+            # Only the car that is really in this charger (its own fresh "plugged in"): the charger's vehicle can be a
+            # fallback (active car / the first car) or a guest car, and another car must never be woken or changed.
+            return
+        tag = getattr(tel, "rfid_tag", None)
+        if tag and vehicle.get("rfid_tag") != tag:
+            return  # the charger names another car (RFID)
         eff = float(v_live.get("effective_target_soc") or vehicle.get("target_soc") or 80.0)
         want = eff
         bonus = vehicle.get("bonus_soc")
@@ -1237,9 +1251,51 @@ class ChargingEngine:
             return False  # a charger restart also begins a new session: not a replug
         if now_ts - self._user_cmd_at.get(cid, 0.0) < 600.0:
             return False  # a button on the Zaptec page (e.g. "tag lov")
-        new_session = bool(sess and prev_sess and sess != prev_sess and tel.state == ChargerState.READY)
-        reauth = prev[1] in ("3", "5") and str(getattr(tel, "raw_mode", "")) == "2"
-        return new_session or reauth
+        # A guess, so it must be cautious (safety review 11 Dec 2026: a charger that flipped 3 -> 2 every 6 min without
+        # any cable change gave 8 starts in 48 min): only a NEW SESSION id while it waits for authorisation counts, never
+        # within GUESSED_REPLUG_QUIET_S of our own start/stop, and at most one guess per GUESSED_REPLUG_EVERY_S.
+        if not (sess and prev_sess and sess != prev_sess and tel.state == ChargerState.READY):
+            return False
+        own = max(self._last_start_cmd.get(cid, 0.0), self._last_stop_cmd.get(cid, 0.0))
+        if now_ts - own < GUESSED_REPLUG_QUIET_S:
+            return False
+        if now_ts - self._guessed_replug_at.get(cid, 0.0) < GUESSED_REPLUG_EVERY_S:
+            return False
+        return True
+
+    def _car_finished(self, vehicle: dict[str, Any], v_live: dict[str, Any], tel: Any, cid: str, target: float,
+                      now: datetime) -> bool:
+        """The car reports that it has finished charging at a limit that is at the target: its own fresh
+        charging_state "complete", or the charger finished (Zaptec mode 5) after our start without a stop of ours."""
+        telemetry = v_live.get("telemetry") or {}
+        lim = telemetry.get("charge_limit_soc")
+        if lim is None or float(lim) < target - 1.0:
+            return False
+        try:
+            synced = datetime.fromisoformat(str(vehicle.get("last_api_sync")))
+            synced = synced if synced.tzinfo else synced.replace(tzinfo=UTC)
+            fresh = (now - synced).total_seconds() <= CAR_CHARGING_FRESH_S
+        except (TypeError, ValueError):
+            fresh = False
+        if fresh and str(telemetry.get("charging_state") or "").lower() == "complete":
+            return True
+        edge = self._edge_state(cid)
+        return (str(getattr(tel, "raw_mode", "")) == "5" and bool(edge.get("start")) and not edge.get("stopped")
+                and self._last_stop_cmd.get(cid, 0.0) <= self._last_start_cmd.get(cid, 0.0))
+
+    def _guessed_replug(self, ch: dict[str, Any], ctrl: Any, now: datetime, now_ts: float) -> None:
+        """A replug we did not see (only a new session id): the window may be started once more, and nothing else is
+        reset – the command governor, the start/stop budget, what the user was told, the deadline guard, the charger
+        restart and the one-time choices all stay (only a real "disconnected" resets those)."""
+        cid = ch["id"]
+        self._guessed_replug_at[cid] = now_ts
+        self._set_edge(cid, start=None, stopped=None, failed=None, start_end=None, cur_blk=None)
+        self._clear_manual_hold(cid)
+        self._start_probe.pop(cid, None)
+        ctrl.observe(ChargerState.DISCONNECTED, now)  # (the controller starts clean: next round is a plug-in)
+        self._online_since[cid] = now_ts               # and nothing is sent before the data have settled
+        event("plug", f"{ch.get('name')}: ny ladesession uden at kablet sås taget ud – planens start må sendes én gang til",
+              charger_id=cid, replug=True, guessed=True)
 
     def _plug_in_ended(self, ch: dict[str, Any], vehicle: dict[str, Any] | None, live_vehicles: dict[str, Any],
                        replug: bool) -> None:
@@ -1557,7 +1613,7 @@ class ChargingEngine:
             return
         kind, text = cause
         charger = ch.get("name") or "Laderen"
-        if kind == "current" and not st.get("cur_stuck"):
+        if kind == "current" and not st.get("cur_stuck") and data_fresh:  # (never on an old cloud setpoint)
             self._set_restart_state(cid, cur_stuck=True)  # told once: the plan does not set it again for this plug-in
         if st.get("at") is not None or not data_fresh or dry_run or not ch.get("enabled", True):
             return  # at most one restart per plug-in; never on old data
@@ -2214,11 +2270,10 @@ class ChargingEngine:
             # the user's own start and the one-time choices ("Lad nu", "Manuel", 100 % this time) end with it.
             replug = (self._detect_replug(ch, tel, time_mod.time())
                       and not self._car_says_charging(vehicle, now))  # (a cloud stuck at "2" while the car charges)
-            if tel.state == ChargerState.DISCONNECTED or replug:
-                self._plug_in_ended(ch, vehicle, live_vehicles, replug)
-                if replug:
-                    ctrl.observe(ChargerState.DISCONNECTED, now)  # (the controller starts clean: next round is a plug-in)
-                    self._online_since[cid] = time_mod.time()     # and nothing is sent before the data have settled
+            if tel.state == ChargerState.DISCONNECTED:
+                self._plug_in_ended(ch, vehicle, live_vehicles, False)
+            elif replug:
+                self._guessed_replug(ch, ctrl, now, time_mod.time())
             if (tel.state in (ChargerState.READY, ChargerState.CHARGING, ChargerState.PAUSED)
                     and not self._plug_of(cid)):
                 self._plug_id[cid] = now.isoformat()  # this plug-in's identity (kept over a restart), in every mode
@@ -2411,8 +2466,10 @@ class ChargingEngine:
                 if not car_full:
                     self._evl_last.pop(f"carfull:{cid}", None)
                 # "Lad nu" and a target for this time only end when the target is reached (back to the car's default).
+                # Reached means the SoC is at the target (-1), or the car itself has finished at a limit that is at the
+                # target: not just "near its own limit" (car_full is SoC >= limit - 3: a one-time 100 % ended at 97 %).
                 if (status_text == "target_reached" and (mode == "now" or vehicle.get("session_target_soc") is not None)
-                        and (soc >= eff_target - 0.5 or (car_lim_now is not None and float(car_lim_now) >= eff_target - 1.0))):
+                        and (soc >= eff_target - 1.0 or self._car_finished(vehicle, v_live, tel, cid, eff_target, now))):
                     self._end_one_time(vehicle, live_vehicles, "target")
                 # Fail-safe towards charging (CLAUDE.md, "Ladesikkerhed" 11): one start at the last moment the target can
                 # still be reached, when the car is plugged in, below target and not charging.
@@ -2439,7 +2496,7 @@ class ChargingEngine:
 
             # The car's own charge limit follows the plan's target, up and down (one command per value and plug-in).
             if vehicle and not dry_run and tel.state in (ChargerState.READY, ChargerState.CHARGING, ChargerState.PAUSED):
-                await self._follow_car_limit(ch, vehicle, live_vehicles.get(vehicle["id"]) or {}, now)
+                await self._follow_car_limit(ch, vehicle, live_vehicles.get(vehicle["id"]) or {}, now, tel)
 
             # Persist watchdog state when charging is desired, clear when stopped intentionally
             wd_key = f"watchdog_charge:{cid}"
@@ -2622,6 +2679,7 @@ class ChargingEngine:
                         self._note_command(cid, now_ts)
                         ok_stop = await self._charger_cmd(ch, "stop", drv.stop, reason=status_text, state=tel.state.value)
                         if cid not in self._last_refused:
+                            self._last_stop_cmd[cid] = now_ts
                             self._poll_car_soon((vehicle or {}).get("id"))
                             if ok_stop:
                                 self._set_edge(cid, stopped=stop_tok, failed=None, drv_last_cmd=self._drv_last_cmd(drv))

@@ -511,3 +511,83 @@ class DeadlinePerDeparture(EngineBase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class SafetyReview(EngineBase):
+    """Independent safety review of 11 Dec 2026."""
+
+    def _tick_tel(self, state, **kw) -> None:
+        self.tel(state, **kw)
+        run(self.eng.tick())
+
+    def test_a_guessed_replug_needs_a_new_session_and_resets_nothing_else(self) -> None:
+        self._tick_tel(ChargerState.PAUSED, raw_mode="3", session_id="s1")  # the plan's one start goes out
+        self.assertEqual(self.drv.start.await_count, 1)
+        plug = self.eng._plug_of("chg1")
+        self.eng._last_start_cmd["chg1"] = time.time() - 900  # (our start was 15 min ago)
+        self._tick_tel(ChargerState.READY, raw_mode="2", session_id="s1")  # 3 -> 2, same session: not a replug
+        self.assertTrue(self.eng._edge_state("chg1").get("start"))
+        history = len(self.eng.governor.history("charger:chg1"))
+        self.eng._fault_notified["chg1"] = {"no_current"}
+        self._tick_tel(ChargerState.READY, raw_mode="2", session_id="s2")  # a new session: one guessed replug
+        edge = self.eng._edge_state("chg1")
+        self.assertFalse(edge.get("start"))
+        self.assertEqual(self.eng._plug_of("chg1"), plug)  # the same plug-in: deadline guard, restart, told faults stay
+        self.assertEqual(len(self.eng.governor.history("charger:chg1")), history)  # the governor keeps its history
+        self.assertEqual(self.eng._fault_notified["chg1"], {"no_current"})
+        self.eng._set_edge("chg1", start="x")
+        self._tick_tel(ChargerState.PAUSED, raw_mode="3", session_id="s2")
+        self._tick_tel(ChargerState.READY, raw_mode="2", session_id="s3")  # a second guess within 30 min: no
+        self.assertEqual(self.eng._edge_state("chg1").get("start"), "x")
+
+    def test_no_guessed_replug_right_after_our_own_start(self) -> None:
+        self._tick_tel(ChargerState.PAUSED, raw_mode="3", session_id="s1")
+        self.eng._set_edge("chg1", start="x")
+        self.eng._last_start_cmd["chg1"] = time.time() - 120
+        self._tick_tel(ChargerState.READY, raw_mode="2", session_id="s2")
+        self.assertEqual(self.eng._edge_state("chg1").get("start"), "x")
+
+    def test_one_time_target_is_not_ended_near_the_car_limit(self) -> None:
+        # car_full (SoC >= limit - 3) says target reached at 97 %, but a one-time 100 % is not reached yet
+        self.db.save_vehicle({"default_charge_mode": "smart", "charge_mode": "now", "session_target_soc": 100,
+                              "soc": 97.5, "last_api_sync": datetime.now(UTC).isoformat()}, "veh1")
+        self.db.set_archive("veh_tel_veh1", {"charge_limit_soc": 100.0})
+        self._tick_tel(ChargerState.PAUSED, raw_mode="2")
+        v = self.db.get_row("vehicles", "veh1")
+        self.assertEqual(v["charge_mode"], "now")
+        self.assertEqual(v["session_target_soc"], 100)
+        # the car itself reports it has finished at the target: reached
+        self.db.set_archive("veh_tel_veh1", {"charge_limit_soc": 100.0, "charging_state": "Complete"})
+        self._tick_tel(ChargerState.PAUSED, raw_mode="2")
+        v = self.db.get_row("vehicles", "veh1")
+        self.assertEqual(v["charge_mode"], "smart")
+        self.assertIsNone(v["session_target_soc"])
+
+    def test_car_limit_only_for_the_car_that_is_plugged_in(self) -> None:
+        self.eng.vehicle_drivers["veh1"] = SimpleNamespace(supports_commands=True, poll_fast=lambda *a: None)
+        self.db.set_archive("veh_tel_veh1", {"charge_limit_soc": 80.0})
+        self.db.save_vehicle({"soc": 60.0, "plugged": 0, "last_api_sync": datetime.now(UTC).isoformat()}, "veh1")
+        for _ in range(2):
+            self._tick_tel(ChargerState.PAUSED)
+        self.db.save_vehicle({"plugged": 1, "rfid_tag": "mine"}, "veh1")
+        self._tick_tel(ChargerState.PAUSED, rfid_tag="guest")  # another car's tag on the charger
+        sent = [c for c in self.eng.send_vehicle_command.await_args_list if c.args[1] == "set_charge_limit"]
+        self.assertEqual(sent, [])
+        self.assertEqual(self.titles().count("Bilen: ladegrænsen er for lav"), 0)
+
+    def test_stale_setpoint_never_marks_the_current_as_stuck(self) -> None:
+        drv = MagicMock()
+        drv.restart = AsyncMock(return_value=True)
+        self.eng._cur_track["chg1"] = (16.0, time.time() - 900)
+        tel = ChargerTelemetry(state=ChargerState.PAUSED, online=True, setpoint_a=8.0, raw_mode="5")
+        ch = self.db.get_row("chargers", "chg1")
+        run(self.eng._charger_restart_guard(ch, drv, self.ctrl, None, {}, tel, True, 16.0, datetime.now(UTC),
+                                            time.time(), False, False, False, False))
+        self.assertFalse(self.eng._restart_state("chg1").get("cur_stuck"))
+
+    def test_current_track_cleared_for_any_driver_when_the_setting_took(self) -> None:
+        self.eng._cur_track["chg1"] = (16.0, time.time() - 900)
+        ch = self.db.get_row("chargers", "chg1")
+        tel = ChargerTelemetry(state=ChargerState.PAUSED, online=True, setpoint_a=16.0, raw_mode="5")
+        run(self.eng._apply_plan_current(ch, self.drv, tel, 16.0, "plan", time.time(), False))
+        self.assertNotIn("chg1", self.eng._cur_track)

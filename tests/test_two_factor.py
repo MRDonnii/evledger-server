@@ -54,6 +54,38 @@ class ExternalDetectionTest(unittest.TestCase):
         self.assertTrue(is_external_request({"X-Forwarded-For": "garbage"}, "10.0.0.1"))
 
 
+class TailscaleIsExternalTest(unittest.TestCase):
+    """Trafik gennem Tailscale (tailscale serve eller en sidecar-proxy) tæller som udefra."""
+
+    def test_cgnat_tailnet_range_is_not_local(self) -> None:
+        for ip in ("100.64.0.1", "100.100.100.100", "100.101.2.3", "100.127.255.254"):
+            self.assertFalse(twofactor.is_local_ip(ip), ip)
+            self.assertTrue(is_external_request({}, ip), ip)
+        # Lige uden for 100.64.0.0/10 er heller ikke lokalt (offentligt) - kun RFC1918 m.fl. er lokalt.
+        self.assertTrue(is_external_request({}, "100.63.255.255"))
+
+    def test_tailscale_serve_from_loopback(self) -> None:
+        from types import SimpleNamespace
+
+        from backend.remote_access import request_via_tailscale
+
+        hdrs = {"X-Forwarded-For": "100.101.2.3", "X-Forwarded-Proto": "https", "X-Forwarded-Host": "evl.tail1234.ts.net",
+                "Tailscale-User-Login": "someone@example.com"}
+        req = SimpleNamespace(client=SimpleNamespace(host="127.0.0.1"), headers={k.lower(): v for k, v in hdrs.items()})
+        self.assertTrue(request_via_tailscale(req))
+        self.assertTrue(is_external_request(hdrs, "127.0.0.1"))
+        # https alene (serve uden brugerheadere, fx funnel) og 100.x alene giver samme svar.
+        self.assertTrue(is_external_request({"X-Forwarded-Proto": "https"}, "127.0.0.1"))
+        self.assertTrue(is_external_request({"X-Forwarded-For": "100.101.2.3"}, "127.0.0.1"))
+        self.assertTrue(is_external_request({"Tailscale-User-Login": "someone@example.com"}, "127.0.0.1"))
+
+    def test_sidecar_proxy_from_docker_bridge(self) -> None:
+        # Sidecar-containeren proxyer fra en docker-bro-IP (lokal) med tailnet-klienten i X-Forwarded-For.
+        self.assertTrue(is_external_request({"X-Forwarded-For": "100.88.1.2"}, "172.17.0.3"))
+        self.assertTrue(is_external_request({"X-Forwarded-For": "100.88.1.2", "X-Forwarded-Proto": "http"}, "172.18.0.5"))
+        self.assertFalse(is_external_request({"X-Forwarded-For": "192.168.1.20"}, "172.17.0.3"))
+
+
 class TotpTest(unittest.TestCase):
     def test_rfc6238_vectors(self) -> None:
         # Tillæg B (8 cifre) - de sidste 6 cifre er 6-cifret TOTP for samme tidspunkt.

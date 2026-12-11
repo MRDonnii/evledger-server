@@ -353,6 +353,13 @@ class ApiTests(unittest.TestCase):
         self.assertEqual((m["start_url"], m["scope"], m["id"]), ("./", "./", "./"))
         self.assertTrue(all(not i["src"].startswith("/") for i in m["icons"]))  # works under any BASE_PATH
         self.assertEqual(self.anon.get("/static/badge-72.png").status_code, 200)
+        # Also from outside (tunnel / Tailscale serve headers, where two-factor applies): reachable without login,
+        # while the API still needs it. The worker has no fetch handler, so API answers are never cached.
+        ext = {"X-Forwarded-Proto": "https", "X-Forwarded-For": "100.101.2.3", "CF-Ray": "x"}
+        for path in ("/sw.js", "/manifest.json", "/static/icon-192.png", "/static/badge-72.png"):
+            self.assertEqual(self.anon.get(path, headers=ext).status_code, 200, path)
+        self.assertEqual(self.anon.get("/api/state", headers=ext).status_code, 401)
+        self.assertNotIn("addEventListener(\"fetch\"", r.text)
 
 
 if __name__ == "__main__":

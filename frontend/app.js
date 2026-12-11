@@ -403,6 +403,7 @@ async function refreshAll() {
 function renderDashboard() {
   if (!state) return;
   renderPlanReady();
+  focusCheapFillFromUrl();
   const s = state.site || {};
   document.getElementById("pill-price").textContent = state.price_now != null ? `${fmtKr(state.price_now)}/kWh` : "–";
   document.getElementById("pill-co2").textContent = state.co2_now != null ? `${Math.round(state.co2_now)} g CO₂` : "– g CO₂";
@@ -812,20 +813,39 @@ function renderPlanReady() {
 }
 
 // ---------------------------------------------------------------- "Fyld op når det er billigt" (kun et forslag)
+// Beskeden åbner appen med ?cheap_fill=<bil>: vis Overblik med kortet (iPhone viser ingen knapper i beskeden).
+let _cheapFillFocus = new URLSearchParams(location.search).get("cheap_fill");
+function focusCheapFillFromUrl() {
+  if (!_cheapFillFocus) return;
+  const vid = _cheapFillFocus;
+  _cheapFillFocus = null;
+  const params = new URLSearchParams(location.search);
+  params.delete("cheap_fill");
+  const rest = params.toString();
+  history.replaceState(null, "", `${location.pathname}${rest ? "?" + rest : ""}${location.hash}`);
+  const tab = document.querySelector('#nav-tabs .tab[data-tab="dashboard"]');
+  if (tab && !tab.classList.contains("active")) tab.click();
+  const card = document.getElementById(`cheap-fill-${vid}`) || document.querySelector(".plan-ready.cheap-fill");
+  if (!card) return;
+  card.classList.add("cheap-fill-focus");
+  setTimeout(() => card.scrollIntoView({ behavior: "smooth", block: "center" }), 50);
+  setTimeout(() => card.classList.remove("cheap-fill-focus"), 4000);
+}
+
 function renderCheapFill() {
   const vs = Object.values(state?.vehicles || {});
   return vs.map((v) => {
     const cf = v.cheap_fill;
     const pend = v.cheap_fill_pending;
     if (pend && (!cf || cf.accepted)) {
-      return `<div class="plan-ready cheap-fill">
+      return `<div class="plan-ready cheap-fill" id="cheap-fill-${escapeHtml(v.id)}">
         <span style="font-size:1.4rem">🐷</span>
         <div><div class="pr-car">${escapeHtml(v.name || "Bilen")}</div>
         <div class="pr-main">Billig opfyldning valgt: ${Math.round(Number(pend.target_soc))} % ${pend.applied ? "i nat" : "– sæt bilen til inden natten"}</div>
         <div class="pr-note">Kun denne gang. Bagefter gælder det normale mål igen.</div></div></div>`;
     }
     if (!cf || cf.accepted) return "";
-    return `<div class="plan-ready cheap-fill">
+    return `<div class="plan-ready cheap-fill" id="cheap-fill-${escapeHtml(v.id)}">
       <span style="font-size:1.4rem">🐷</span>
       <div style="flex:1"><div class="pr-car">${escapeHtml(v.name || "Bilen")} · billig strøm</div>
       <div class="pr-main">${escapeHtml(cf.text)}</div>

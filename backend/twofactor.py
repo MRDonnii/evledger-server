@@ -24,11 +24,15 @@ from urllib.parse import quote
 # Headere som kun Cloudflare (tunnelen) sætter. Er én af dem der, kom forespørgslen gennem tunnelen.
 CLOUDFLARE_HEADERS = ("cf-connecting-ip", "cf-ray", "cf-visitor")
 
+# Headere som `tailscale serve` sætter for brugere på tailnettet. Trafik gennem Tailscale er udefra.
+TAILSCALE_HEADERS = ("tailscale-user-login", "tailscale-user-name")
+
 # Headere med klientens "rigtige" IP, sat af en proxy foran os. De bruges kun til at gøre reglen
 # strengere: en offentlig IP i en af dem gør forespørgslen ekstern, en privat IP gør aldrig noget lokalt.
 FORWARDED_IP_HEADERS = ("cf-connecting-ip", "x-forwarded-for", "x-real-ip", "true-client-ip")
 
 # Lokale net: RFC1918, loopback, link-local og IPv6 unique-local. Alt andet regnes som udefra.
+# 100.64.0.0/10 (CGNAT, som Tailscale bruger til tailnettet) er IKKE med: en klient derfra er udefra.
 # (Bevidst en fast liste i stedet for ipaddress.is_private, som også tæller fx dokumentations- og
 # reserverede net med, og hvis betydning har skiftet mellem Python-versioner.)
 LOCAL_NETWORKS = tuple(
@@ -80,7 +84,8 @@ def is_external_request(headers: Mapping[str, str], client_host: str | None) -> 
     """Kommer forespørgslen udefra (og skal derfor have tofaktor)?
 
     Udefra, hvis BLOT ÉN af disse gælder:
-      1. Der er en Cloudflare-header: `CF-Connecting-IP`, `CF-Ray` eller `Cf-Visitor`.
+      1. Der er en Cloudflare-header: `CF-Connecting-IP`, `CF-Ray` eller `Cf-Visitor`, eller en
+         Tailscale-header (`Tailscale-User-Login`/`-Name`, sat af `tailscale serve`).
       2. `X-Forwarded-Proto` (eller `Forwarded: proto=`) siger `https` - en proxy foran os tog imod https.
       3. Den rigtige klient-IP er ikke lokal. Det tjekkes både for TCP-modparten (`client_host`) og for
          hver IP i `CF-Connecting-IP`, `X-Forwarded-For`, `X-Real-IP` og `True-Client-IP`.
@@ -92,7 +97,7 @@ def is_external_request(headers: Mapping[str, str], client_host: str | None) -> 
     `client_host` er None for en Unix-socket (en lokal proces) og tæller så som lokal. Står der noget,
     som ikke er en IP (fx "testclient"), tæller det som udefra.
     """
-    for name in CLOUDFLARE_HEADERS:
+    for name in CLOUDFLARE_HEADERS + TAILSCALE_HEADERS:
         if _header(headers, name).strip():
             return True
 

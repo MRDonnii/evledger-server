@@ -8,6 +8,7 @@ import logging
 import time as time_mod
 from datetime import UTC, datetime, timedelta
 from typing import Any
+from urllib.parse import quote
 from zoneinfo import ZoneInfo
 
 import httpx
@@ -3416,11 +3417,21 @@ class ChargingEngine:
                 {"action": f"EVL_CHEAP_FILL_NO|{vid}|{sug['night']}", "title": "Nej tak"},
             ],
         }
-        web = str(self.db.get_settings().get("web_url") or "").strip().rstrip("/")
-        if web:
-            extra["url"] = extra["clickAction"] = f"{web}/?cheap_fill={vid}"
+        # One address for everything: public_base_url (set by hand or by Tailscale). The old `web_url` is read only as
+        # a fallback when it was already set. The link opens Overblik with the cheap fill card (iOS shows no buttons).
+        st = self.db.get_settings()
+        base = next((u for u in (str(st.get(k) or "").strip().rstrip("/") for k in ("public_base_url", "web_url"))
+                     if u.startswith(("https://", "http://"))), "")
+        path = f"?cheap_fill={quote(vid)}"
+        if base:
+            extra["url"] = extra["clickAction"] = f"{base}/{path}"
+        target = f"{vid}|{sug['night']}"
+        push = {"url": f"./{path}", "tag": tag, "actions": [
+            {"action": "cheap_fill_yes", "title": "Ja, lad op", "target": target},
+            {"action": "cheap_fill_no", "title": "Nej tak", "target": target},
+        ]}
         await self._notify_once(vid, key, f"{car}: billig strøm", sug["text"], CHEAP_FILL_ICON, CHEAP_FILL_COLOR,
-                                extra=extra)
+                                extra=extra, push=push)
 
     # ---------------------------------------------------------------- notifications about the night (per car, default on)
     @staticmethod
@@ -3428,8 +3439,9 @@ class ChargingEngine:
         return f"{x:.{dec}f}".replace(".", ",")
 
     async def _notify_once(self, vid: str, key: str, title: str, message: str, icon: str, color: str,
-                           extra: dict[str, Any] | None = None) -> None:
-        """At most one message per car and event. Persisted only when delivered; one retry if it failed."""
+                           extra: dict[str, Any] | None = None, push: dict[str, Any] | None = None) -> None:
+        """At most one message per car and event. Persisted only when delivered; one retry if it failed. `extra` goes
+        to Home Assistant's `data`, `push` (url/tag/actions) to EV Ledger's own Web Push."""
         mark = (vid, key)
         if mark in self._notif_seen:
             return
@@ -3437,6 +3449,7 @@ class ChargingEngine:
         archive_key = f"notif_sent:{vid}"
         await self._send_notification(
             title, message, icon=icon, color=color, **({"extra": extra} if extra else {}),
+            **({"push": push} if push else {}),
             on_delivered=lambda: self._safe_archive(archive_key, {**(self._safe_get(archive_key) or {}), key: True}))
 
     def _safe_get(self, key: str) -> Any:

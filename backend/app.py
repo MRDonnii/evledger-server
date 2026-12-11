@@ -10,7 +10,7 @@ import secrets
 import threading
 import time
 from contextlib import asynccontextmanager
-from datetime import UTC, datetime
+from datetime import UTC, date, datetime
 from pathlib import Path
 from typing import Any
 
@@ -62,7 +62,8 @@ from .drivers.solar_meters import (
 )
 from .drivers.vehicles import TeslaFleetDriver, TeslaOwnerReadOnlyDriver
 from .engine import ChargingEngine
-from .push import ACTIONS as PUSH_ACTIONS, CHANNELS as PUSH_CHANNELS, PushService
+from .push import ACTIONS as PUSH_ACTIONS, CHANNELS as PUSH_CHANNELS, PushAction, PushService
+from .push import register_action as register_push_action
 from .remote_access import RemoteAccess, request_via_tailscale
 from .core import checks as setup_checks
 from .core.eventlog import event as log_event, format_text as format_events, read_events, setup_logging
@@ -87,7 +88,7 @@ remote_access = RemoteAccess(db)
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
-    log_event("startup", "EV Ledger starter", version="0.25.41")
+    log_event("startup", "EV Ledger starter", version="0.25.42")
     await ocpp_server.start()
     await engine.start()
     await remote_access.autostart()  # opt-in Tailscale; never blocks or touches charging
@@ -99,7 +100,7 @@ async def lifespan(app: FastAPI):
         await ocpp_server.stop()
 
 
-app = FastAPI(title="EV Ledger Server", version="0.25.41", lifespan=lifespan)
+app = FastAPI(title="EV Ledger Server", version="0.25.42", lifespan=lifespan)
 
 _agent_log = RingLogHandler()
 logging.getLogger().addHandler(_agent_log)
@@ -880,7 +881,7 @@ async def update_settings(payload: dict[str, Any], _: dict = Depends(require_adm
         "stromligning_forecasts", "stromligning_api_key",
         "notify_targets", "public_base_url",
         "fuse_protection_enabled", "auto_restart_charger_fault",
-        "cheap_fill_min_kr", "cheap_fill_min_pct", "web_url",
+        "cheap_fill_min_kr", "cheap_fill_min_pct",
         "plan_merge_gap_min", "plan_merge_max_kr",  # join plan windows with a gap up to N min or costing up to N kr  # "1" = main-fuse/circuit load balancing may lower the current (default off)  # HA notify services for charging faults, e.g. "mobile_app_my_phone, mobile_app_partner_phone"
     }
     clean = {}
@@ -1027,18 +1028,55 @@ async def update_vehicle(vehicle_id: str, payload: dict[str, Any], _: dict = Dep
     return db.mask_row(v)
 
 
-@app.post("/api/vehicles/{vehicle_id}/cheap-fill")
-async def answer_cheap_fill(vehicle_id: str, payload: dict[str, Any], _: dict = Depends(current_user)) -> dict[str, Any]:
-    """"Fyld op når det er billigt": {"night": "YYYY-MM-DD", "answer": "yes" | "no"}."""
+async def _answer_cheap_fill(vehicle_id: str, night: str, answer: str) -> dict[str, Any]:
+    """Shared by the Overblik buttons (POST below) and the Web Push buttons ("Ja, lad op" / "Nej tak")."""
     if not db.get_row("vehicles", vehicle_id):
         raise HTTPException(status_code=404, detail="Bil ikke fundet")
-    night = str(payload.get("night") or "").strip()
-    answer = str(payload.get("answer") or "").strip().lower()
     if len(night) != 10 or answer not in ("yes", "no"):
         raise HTTPException(status_code=400, detail="Mangler 'night' eller 'answer' (yes/no)")
     res = await engine.answer_cheap_fill(vehicle_id, night, answer == "yes")
     await engine.tick()
     return res
+
+
+@app.post("/api/vehicles/{vehicle_id}/cheap-fill")
+async def answer_cheap_fill(vehicle_id: str, payload: dict[str, Any], user: dict = Depends(current_user)) -> dict[str, Any]:
+    """"Fyld op når det er billigt": {"night": "YYYY-MM-DD", "answer": "yes" | "no"}. Admin and family only."""
+    if user.get("role") not in ("admin", "family"):
+        raise HTTPException(status_code=403, detail="Ikke tilladt for din bruger")
+    return await _answer_cheap_fill(vehicle_id, str(payload.get("night") or "").strip(),
+                                    str(payload.get("answer") or "").strip().lower())
+
+
+def _cheap_fill_target(target: str) -> tuple[str, str] | None:
+    """Push action target "<vehicle id>|<YYYY-MM-DD>" -> (vehicle id, night), or None when it is not valid."""
+    vid, sep, night = str(target or "").partition("|")
+    if not sep or not vid or not db.get_row("vehicles", vid):
+        return None
+    try:
+        date.fromisoformat(night)
+    except ValueError:
+        return None
+    return (vid, night) if len(night) == 10 else None
+
+
+def _cheap_fill_push_handler(answer: str):
+    async def handler(user: dict[str, Any], target: str) -> dict[str, Any]:
+        parsed = _cheap_fill_target(target)
+        if parsed is None:
+            raise HTTPException(status_code=400, detail="Ugyldigt mål for handlingen")
+        res = await _answer_cheap_fill(parsed[0], parsed[1], answer)
+        if res.get("ok") is False:
+            raise HTTPException(status_code=409, detail=res.get("error") or "Forslaget gælder ikke længere")
+        return {"pending": res.get("pending")}
+    return handler
+
+
+# Web Push buttons on the cheap fill message. Only admin and family (NOTIFY_ROLES) may answer.
+register_push_action(PushAction("cheap_fill_yes", _cheap_fill_push_handler("yes"),
+                                validate=lambda t: _cheap_fill_target(t) is not None, roles=("admin", "family")))
+register_push_action(PushAction("cheap_fill_no", _cheap_fill_push_handler("no"),
+                                validate=lambda t: _cheap_fill_target(t) is not None, roles=("admin", "family")))
 
 
 @app.post("/api/vehicles/{vehicle_id}/sync")

@@ -52,7 +52,8 @@ HTTPS_HINT = (
     "HTTPS Certificates → Enable. Så får adressen et gyldigt certifikat."
 )
 APPROVAL_HINT = "Enheden venter på at blive godkendt i Tailscale (login.tailscale.com → Machines)."
-MISSING_HINT = "Tailscale følger kun med i Docker-udgaven og Home Assistant-tilføjelsen af EV Ledger."
+MISSING_HINT = ("Tailscale er ikke med i denne installation – kræver en ny version af Docker-imaget "
+                "(eller brug en separat Tailscale-container).")
 
 
 def _data_dir() -> Path:
@@ -134,6 +135,12 @@ class RemoteAccess:
             return str(Path(d) / name)
         return shutil.which(name)
 
+    @property
+    def available(self) -> bool:
+        """Are the tailscale binaries in this image? An in-app update copies only backend/frontend, so an older
+        image has none until it is rebuilt - then remote access stays off quietly (no loop, no crash)."""
+        return bool(self._bin("tailscaled") and self._bin("tailscale"))
+
     def daemon_argv(self) -> list[str]:
         return [self._bin("tailscaled") or "tailscaled", "--tun=userspace-networking",
                 f"--state={self.state_file}", f"--statedir={self.dir}",
@@ -197,10 +204,13 @@ class RemoteAccess:
     # --- status for the API ---
     def status(self) -> dict[str, Any]:
         enabled = self.enabled
-        state = self.state if enabled or self.state == "missing" else "off"
+        available = self.available
+        state = "missing" if not available else (self.state if enabled else "off")
+        if state == "missing" and available:
+            state = "off"
         return {
             "enabled": enabled,
-            "available": bool(self._bin("tailscaled") and self._bin("tailscale")),
+            "available": available,
             "hostname": self.hostname,
             "state": state,
             "logged_in": state == "running",
@@ -228,6 +238,9 @@ class RemoteAccess:
 
     # --- actions ---
     async def enable(self, hostname: str | None = None) -> dict[str, Any]:
+        if not self.available:  # nothing to start - do not turn the setting on
+            self.state = "missing"
+            return self.status()
         async with self._lock:
             old = self.hostname
             h = normalize_hostname(hostname) if hostname else old
@@ -281,6 +294,11 @@ class RemoteAccess:
         """Called at app start: bring remote access back up if it was on."""
         try:
             if self.enabled:
+                if not self.available:
+                    self.state = "missing"
+                    log.warning("Fjernadgang er slået til, men Tailscale er ikke med i dette Docker-image - "
+                                "starter ikke (kræver et nyt image)")
+                    return
                 self._ensure_loop()
         except Exception:  # never stop the app from starting
             log.exception("Fjernadgang: autostart fejlede")
@@ -325,6 +343,8 @@ class RemoteAccess:
             except Exception as exc:  # keep supervising
                 self.state, self.error = "error", "Tailscale svarer ikke lige nu."
                 log.warning("Fjernadgang: fejl i overvågning: %s", type(exc).__name__)
+            if self.state == "missing" or not self.enabled:  # binaries gone or turned off: stop supervising
+                return
             await asyncio.sleep(self.POLL_UP_S if self.state == "running" and self.served else self.POLL_S)
 
     async def _start_daemon(self) -> bool:

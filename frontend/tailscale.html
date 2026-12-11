@@ -150,9 +150,9 @@ function render() {
 
   const on = st.enabled;
   show("btn-on", !on && st.available !== false);
-  show("btn-save", on);
+  show("btn-save", on && st.available !== false);
   show("btn-off", on);
-  show("btn-logout", on || st.state === "off");
+  show("btn-logout", st.available !== false && (on || st.state === "off"));
   $("btn-on").textContent = "Log på Tailscale";
 }
 

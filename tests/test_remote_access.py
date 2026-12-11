@@ -260,6 +260,29 @@ class RemoteAccessTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(st["state"], "missing")
         self.assertEqual(self.ts.calls, [])
 
+    async def test_missing_binaries_after_in_app_update(self) -> None:
+        """An in-app update copies only backend/frontend: an old image has no tailscale. Nothing starts, no loop,
+        no crash, the setting is not turned on, and the page explains it in plain Danish."""
+        self.assertFalse(self.r.enabled)  # off by default - never clashes with a separate Tailscale container
+        with mock.patch.dict(os.environ, {"EVLEDGER_TAILSCALE_BIN_DIR": str(self.tmp / "nope"), "PATH": ""}):
+            st = self.r.status()
+            self.assertEqual((st["state"], st["available"], st["enabled"]), ("missing", False, False))
+            self.assertIn("Tailscale er ikke med i denne installation", st["message"])
+            self.assertIn("Docker-imaget", st["message"])
+            st = await self.r.enable("evledger")
+            self.assertFalse(st["enabled"])
+            self.assertEqual(self.db.s.get(ra.K_ENABLED, "0"), "0")
+            # Was on before the update (setting kept): autostart quietly does nothing.
+            self.db.set_settings({ra.K_ENABLED: "1"})
+            await self.r.autostart()
+            self.assertIsNone(self.r._loop_task)
+            self.assertEqual(self.r.status()["state"], "missing")
+            # A supervision step that finds no binaries ends the loop instead of polling forever.
+            self.r._loop_task = None
+            await asyncio.wait_for(self.r._run_loop(), 2)
+        self.assertEqual(self.ts.calls, [])
+        self.assertEqual(self.ts.daemons, [])
+
     def test_hostname_normalize(self) -> None:
         self.assertEqual(ra.normalize_hostname("Min Bil!"), "min-bil")
         self.assertEqual(ra.normalize_hostname(""), "evledger")

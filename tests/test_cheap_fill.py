@@ -2,6 +2,7 @@
 accepted fill is a one-time target for that night that never lowers anything and gives one start and one stop."""
 import asyncio
 import logging
+import os
 import sys
 import tempfile
 import unittest
@@ -10,6 +11,7 @@ from pathlib import Path
 from unittest.mock import MagicMock
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+os.environ.setdefault("EVLEDGER_DB_PATH", str(Path(tempfile.mkdtemp()) / "evledger-test.db"))
 for _opt in ("websockets", "websockets.asyncio", "websockets.asyncio.server"):
     sys.modules.setdefault(_opt, MagicMock())
 
@@ -138,6 +140,30 @@ class EngineSide(unittest.TestCase):
         self.assertEqual((kw["icon"], kw["color"]), ("mdi:piggy-bank", "#16a34a"))
         self.assertEqual([a["title"] for a in kw["extra"]["actions"]], ["Ja, lad op", "Nej tak"])
         self.assertEqual(kw["extra"]["actions"][0]["action"], "EVL_CHEAP_FILL_YES|veh1|2026-12-12")
+        # Web Push: same buttons as push actions, and the click opens Overblik with the card (iOS has no buttons).
+        self.assertEqual([(a["action"], a["title"], a["target"]) for a in kw["push"]["actions"]],
+                         [("cheap_fill_yes", "Ja, lad op", "veh1|2026-12-12"), ("cheap_fill_no", "Nej tak", "veh1|2026-12-12")])
+        self.assertEqual(kw["push"]["url"], "./?cheap_fill=veh1")
+        self.assertEqual(kw["push"]["tag"], "evl_cheap_fill_veh1")
+        self.assertNotIn("url", kw["extra"])  # no address set up -> no link for Home Assistant
+
+    def _click_url(self, settings: dict) -> str | None:
+        self.db.set_settings(settings)
+        sent = []
+
+        async def notify(title, message, **kw):
+            sent.append(kw)
+            return True
+
+        self.eng._send_notification = notify
+        self.eng._notif_seen.clear()
+        run(self.eng._check_cheap_fill_notification(self.v(), self.sug, SAT.astimezone(UTC)))
+        return sent[0]["extra"].get("url")
+
+    def test_click_url_uses_public_base_url_and_web_url_only_as_fallback(self):
+        self.assertEqual(self._click_url({"web_url": "https://old.example.com/"}), "https://old.example.com/?cheap_fill=veh1")
+        self.assertEqual(self._click_url({"public_base_url": "https://evl.example.ts.net"}),
+                         "https://evl.example.ts.net/?cheap_fill=veh1")
 
     def test_quiet_at_night_and_setting_off(self):
         sent = []

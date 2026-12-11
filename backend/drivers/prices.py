@@ -375,7 +375,9 @@ class PriceProvider:
         for slot in self.slots:
             if slot.start <= now < slot.end:
                 return slot.price
-        return self.slots[0].price if self.slots else None
+        # No price covers now (old prices, a failed fetch): unknown. The oldest price must never pass for "pris nu" – a
+        # cheap night price at peak time started the cheap-price charging and priced the ledger (Claude AI, 2026-12-11).
+        return None
 
     def current_co2(self, now: datetime | None = None) -> float | None:
         now = (now or datetime.now(UTC)).astimezone(UTC)

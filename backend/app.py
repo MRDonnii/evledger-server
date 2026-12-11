@@ -600,6 +600,7 @@ async def update_settings(payload: dict[str, Any], _: dict = Depends(require_adm
         "stromligning_forecasts", "stromligning_api_key",
         "notify_targets", "public_base_url",
         "fuse_protection_enabled", "auto_restart_charger_fault",
+        "cheap_fill_min_kr", "cheap_fill_min_pct", "web_url",
         "plan_merge_gap_min", "plan_merge_max_kr",  # join plan windows with a gap up to N min or costing up to N kr  # "1" = main-fuse/circuit load balancing may lower the current (default off)  # HA notify services for charging faults, e.g. "mobile_app_my_phone, mobile_app_partner_phone"
     }
     clean = {}
@@ -744,6 +745,20 @@ async def update_vehicle(vehicle_id: str, payload: dict[str, Any], _: dict = Dep
     engine.reload_drivers()
     await engine.tick()
     return db.mask_row(v)
+
+
+@app.post("/api/vehicles/{vehicle_id}/cheap-fill")
+async def answer_cheap_fill(vehicle_id: str, payload: dict[str, Any], _: dict = Depends(current_user)) -> dict[str, Any]:
+    """"Fyld op når det er billigt": {"night": "YYYY-MM-DD", "answer": "yes" | "no"}."""
+    if not db.get_row("vehicles", vehicle_id):
+        raise HTTPException(status_code=404, detail="Bil ikke fundet")
+    night = str(payload.get("night") or "").strip()
+    answer = str(payload.get("answer") or "").strip().lower()
+    if len(night) != 10 or answer not in ("yes", "no"):
+        raise HTTPException(status_code=400, detail="Mangler 'night' eller 'answer' (yes/no)")
+    res = await engine.answer_cheap_fill(vehicle_id, night, answer == "yes")
+    await engine.tick()
+    return res
 
 
 @app.post("/api/vehicles/{vehicle_id}/sync")

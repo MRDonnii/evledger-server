@@ -128,7 +128,15 @@ async function api(path, opts = {}) {
   });
   if (!res.ok) {
     const err = await res.json().catch(() => ({ detail: res.statusText }));
-    throw new Error(err.detail || res.statusText);
+    const d = err.detail;
+    const e = new Error((d && typeof d === "object" ? d.message : d) || res.statusText);
+    e.status = res.status;
+    if (d && typeof d === "object") { e.code = d.code; e.retryAfter = d.retry_after; }
+    // Tofaktor udefra: sessionen skal bekræftes med en kode (eller tofaktor mangler helt).
+    if (res.status === 401 && (e.code === "mfa_step_up" || e.code === "mfa_setup_required") && !opts.noMfaPrompt) {
+      showCodeScreen({ mode: e.code === "mfa_step_up" ? "stepup" : "blocked", message: e.message });
+    }
+    throw e;
   }
   return res.json();
 }
@@ -146,6 +154,10 @@ function fmtTime(iso) {
 
 async function init() {
   const me = await api("/api/auth/me");
+  if (!me.user && me.mfa) {
+    showCodeScreen({ mode: me.mfa.code === "mfa_step_up" ? "stepup" : "blocked", message: me.mfa.message });
+    return;
+  }
   if (!me.user) {
     showAuth(me.setup_required);
     return;
@@ -157,6 +169,8 @@ async function init() {
 function showAuth(isSetup) {
   document.getElementById("auth-screen").classList.remove("hidden");
   document.getElementById("app").classList.add("hidden");
+  document.getElementById("auth-form").classList.remove("hidden");
+  document.getElementById("auth-code-form").classList.add("hidden");
   document.getElementById("auth-title").textContent = isSetup ? "Opret administrator" : "Log ind";
   document.getElementById("auth-subtitle").textContent = isSetup
     ? "Første opstart — vælg brugernavn og adgangskode til EV Ledger Server"
@@ -177,12 +191,79 @@ function showAuth(isSetup) {
       const res = await api(isSetup ? "/api/auth/setup" : "/api/auth/login", {
         method: "POST",
         body: JSON.stringify(payload),
+        noMfaPrompt: true,
       });
+      if (res.mfa_required) {
+        showCodeScreen({ mode: "login", ticket: res.ticket });
+        return;
+      }
       currentUser = res.user;
       startApp();
     } catch (err) {
       errEl.textContent = err.message;
       errEl.classList.remove("hidden");
+    }
+  };
+}
+
+// Trin 2 af login udefra (mode "login"), bekræftelse af en session lavet hjemmefra ("stepup"),
+// eller besked om at tofaktor skal slås til hjemmefra ("blocked").
+let _codeScreenOpen = false;
+function showCodeScreen({ mode, ticket = "", message = "" }) {
+  if (_codeScreenOpen && mode !== "login") return;
+  _codeScreenOpen = true;
+  document.getElementById("auth-screen").classList.remove("hidden");
+  document.getElementById("app").classList.add("hidden");
+  document.getElementById("auth-form").classList.add("hidden");
+  const form = document.getElementById("auth-code-form");
+  form.classList.remove("hidden");
+  const blocked = mode === "blocked";
+  document.getElementById("auth-title").textContent = blocked ? "Tofaktor mangler" : "Bekræft at det er dig";
+  document.getElementById("auth-subtitle").textContent = blocked ? "" : "Ekstra sikkerhed, fordi du er på EV Ledger udefra";
+  const text = document.getElementById("auth-code-text");
+  text.textContent = blocked
+    ? (message || "Tofaktor kræves udefra – slå det til hjemmefra under Indstillinger → Sikkerhed.")
+    : "Du logger ind udefra. Skriv koden fra din godkender-app (fx Google Authenticator eller Microsoft Authenticator).";
+  text.classList.toggle("error", blocked);
+  text.classList.toggle("muted", !blocked);
+  form.querySelectorAll("label, p.small, #auth-code-btn").forEach((el) => el.classList.toggle("hidden", blocked));
+  const input = document.getElementById("auth-code");
+  input.required = !blocked;
+  input.value = "";
+  const errEl = document.getElementById("auth-code-err");
+  errEl.classList.add("hidden");
+  const back = document.getElementById("auth-code-back");
+  back.textContent = mode === "login" ? "Tilbage" : "Log ud";
+  back.onclick = async () => {
+    _codeScreenOpen = false;
+    if (mode !== "login") await api("/api/auth/logout", { method: "POST", noMfaPrompt: true }).catch(() => {});
+    showAuth(false);
+  };
+  if (!blocked) setTimeout(() => input.focus(), 50);
+  form.onsubmit = async (e) => {
+    e.preventDefault();
+    if (blocked) return;
+    errEl.classList.add("hidden");
+    const btn = document.getElementById("auth-code-btn");
+    btn.disabled = true;
+    try {
+      const code = input.value.trim();
+      if (mode === "login") {
+        const res = await api("/api/auth/login/code", { method: "POST", body: JSON.stringify({ ticket, code }), noMfaPrompt: true });
+        currentUser = res.user;
+        _codeScreenOpen = false;
+        startApp();
+      } else {
+        await api("/api/auth/step-up", { method: "POST", body: JSON.stringify({ code }), noMfaPrompt: true });
+        location.reload();
+      }
+    } catch (err) {
+      errEl.textContent = err.message;
+      errEl.classList.remove("hidden");
+      if (err.code === "mfa_ticket_expired") setTimeout(() => { _codeScreenOpen = false; showAuth(false); }, 1800);
+      input.select();
+    } finally {
+      btn.disabled = false;
     }
   };
 }
@@ -193,6 +274,9 @@ async function startApp() {
   document.getElementById("user-badge").textContent = `${currentUser.display_name || currentUser.username} (${roleLabel(currentUser.role)})`;
   const isAdmin = currentUser.role === "admin";
   document.querySelectorAll(".admin-only").forEach((el) => el.classList.toggle("hidden", !isAdmin));
+  setupPush();
+  // Alle har Indstillinger → Beskeder og Sikkerhed (pr. bruger); resten af Indstillinger er kun for admin.
+  if (!isAdmin) document.querySelector('#settings-subnav .subtab[data-sub="beskeder"]')?.click();
 
   catalog = await api("/api/catalog");
   const modelSel = document.getElementById("v-model");
@@ -217,11 +301,11 @@ function openMobileSubmenu(tab) {
   if (!sheet || !backdrop) return;
   const cfg = {
     sessions: { title: "Regnskab", ico: "📊", sel: "#history-subnav .subtab", activeCls: "active" },
-    settings: { title: "Indstillinger", ico: "⚙️", sel: "#settings-subnav .subtab", activeCls: "active" },
+    settings: { title: "Indstillinger", ico: "⚙️", sel: "#settings-subnav .subtab:not(.hidden)", activeCls: "active" },
     catalog: { title: "Katalog", ico: "📚", sel: "#cat-subtabs button", activeCls: "primary" },
   }[tab];
   if (!cfg) { closeMobileSubmenu(); return; }
-  const items = [...document.querySelectorAll(cfg.sel)];
+  const items = [...document.querySelectorAll(cfg.sel)].filter((el) => !el.classList.contains("hidden"));
   if (!items.length) { closeMobileSubmenu(); return; }
   sheet.innerHTML = `<div class="mob-sub-head"><span class="mob-sub-title"><span>${cfg.ico}</span><span>${cfg.title}</span></span><button type="button" class="mob-sub-close" aria-label="Luk">✕</button></div>` + items.map((el, i) => {
     const isAct = el.classList.contains(cfg.activeCls);
@@ -265,7 +349,14 @@ function setupNav() {
       document.getElementById(`tab-${tab}`).classList.remove("hidden");
       if (tab === "map") loadMapTab();
       if (tab === "sessions") loadSessions();
-      if (tab === "settings") loadSettings();
+      if (tab === "settings") {
+        loadSettings();
+        const activeSub = document.querySelector("#settings-subnav .subtab.active");
+        if (currentUser.role !== "admin" && (!activeSub || activeSub.classList.contains("admin-only"))) {
+          document.querySelector('#settings-subnav .subtab[data-sub="beskeder"]')?.click();
+        } else if (activeSub?.dataset.sub === "security") loadSecurity();
+        else if (activeSub?.dataset.sub === "beskeder") loadPushSettings();
+      }
 
       if (isMob && hasSub) {
         openMobileSubmenu(tab);
@@ -312,6 +403,7 @@ async function refreshAll() {
 function renderDashboard() {
   if (!state) return;
   renderPlanReady();
+  focusCheapFillFromUrl();
   const s = state.site || {};
   document.getElementById("pill-price").textContent = state.price_now != null ? `${fmtKr(state.price_now)}/kWh` : "–";
   document.getElementById("pill-co2").textContent = state.co2_now != null ? `${Math.round(state.co2_now)} g CO₂` : "– g CO₂";
@@ -421,7 +513,7 @@ function renderDashboard() {
                 </div>
                 <div style="display:flex;gap:6px;align-items:center;flex-wrap:wrap;margin-top:6px;font-size:11px;color:var(--tx-94a3b8)">
                   <span>Beskeder:</span>
-                  ${[["notify_morning_receipt", "🌅 Morgenkvittering"], ["notify_evening_warning", "🌙 Advarsel om aftenen"]].map(([k, lbl]) => { const on = !(v[k] === 0 || v[k] === false); return `<button type="button" class="dep-chip ${on ? "active" : ""}" style="padding:2px 7px;font-size:10.5px" title="${on ? "Slået til – tryk for at slå fra" : "Slået fra – tryk for at slå til"}" onclick="updateVehicleField('${v.id}', {${k}:${on ? "false" : "true"}})">${lbl} ${on ? "til" : "fra"}</button>`; }).join("")}
+                  ${[["notify_morning_receipt", "🌅 Morgenkvittering"], ["notify_evening_warning", "🌙 Advarsel om aftenen"], ["notify_cheap_fill", "🐷 Billig strøm"]].map(([k, lbl]) => { const on = !(v[k] === 0 || v[k] === false); return `<button type="button" class="dep-chip ${on ? "active" : ""}" style="padding:2px 7px;font-size:10.5px" title="${on ? "Slået til – tryk for at slå fra" : "Slået fra – tryk for at slå til"}" onclick="updateVehicleField('${v.id}', {${k}:${on ? "false" : "true"}})">${lbl} ${on ? "til" : "fra"}</button>`; }).join("")}
                 </div>
               `;
             })()}
@@ -717,8 +809,63 @@ function renderPlanReady() {
       <div><div class="pr-car">${escapeHtml(v.name || "Bilen")}</div>
       <div class="pr-main">${escapeHtml(v.ready_text)}</div>
       ${short ? `<div class="pr-note">Bilen når ikke målet${lack}.</div>` : ""}</div></div>`;
+  }).join("") + renderCheapFill();
+}
+
+// ---------------------------------------------------------------- "Fyld op når det er billigt" (kun et forslag)
+// Beskeden åbner appen med ?cheap_fill=<bil>: vis Overblik med kortet (iPhone viser ingen knapper i beskeden).
+let _cheapFillFocus = new URLSearchParams(location.search).get("cheap_fill");
+function focusCheapFillFromUrl() {
+  if (!_cheapFillFocus) return;
+  const vid = _cheapFillFocus;
+  _cheapFillFocus = null;
+  const params = new URLSearchParams(location.search);
+  params.delete("cheap_fill");
+  const rest = params.toString();
+  history.replaceState(null, "", `${location.pathname}${rest ? "?" + rest : ""}${location.hash}`);
+  const tab = document.querySelector('#nav-tabs .tab[data-tab="dashboard"]');
+  if (tab && !tab.classList.contains("active")) tab.click();
+  const card = document.getElementById(`cheap-fill-${vid}`) || document.querySelector(".plan-ready.cheap-fill");
+  if (!card) return;
+  card.classList.add("cheap-fill-focus");
+  setTimeout(() => card.scrollIntoView({ behavior: "smooth", block: "center" }), 50);
+  setTimeout(() => card.classList.remove("cheap-fill-focus"), 4000);
+}
+
+function renderCheapFill() {
+  const vs = Object.values(state?.vehicles || {});
+  return vs.map((v) => {
+    const cf = v.cheap_fill;
+    const pend = v.cheap_fill_pending;
+    if (pend && (!cf || cf.accepted)) {
+      return `<div class="plan-ready cheap-fill" id="cheap-fill-${escapeHtml(v.id)}">
+        <span style="font-size:1.4rem">🐷</span>
+        <div><div class="pr-car">${escapeHtml(v.name || "Bilen")}</div>
+        <div class="pr-main">Billig opfyldning valgt: ${Math.round(Number(pend.target_soc))} % ${pend.applied ? "i nat" : "– sæt bilen til inden natten"}</div>
+        <div class="pr-note">Kun denne gang. Bagefter gælder det normale mål igen.</div></div></div>`;
+    }
+    if (!cf || cf.accepted) return "";
+    return `<div class="plan-ready cheap-fill" id="cheap-fill-${escapeHtml(v.id)}">
+      <span style="font-size:1.4rem">🐷</span>
+      <div style="flex:1"><div class="pr-car">${escapeHtml(v.name || "Bilen")} · billig strøm</div>
+      <div class="pr-main">${escapeHtml(cf.text)}</div>
+      ${cf.estimated ? `<div class="pr-note">Priserne for de senere dage er skønnet.</div>` : ""}
+      <div style="display:flex;gap:8px;margin-top:8px">
+        <button type="button" class="btn small primary" onclick="answerCheapFill('${v.id}', '${cf.night}', true)">Ja, lad op</button>
+        <button type="button" class="btn small ghost" onclick="answerCheapFill('${v.id}', '${cf.night}', false)">Nej tak</button>
+      </div></div></div>`;
   }).join("");
 }
+
+window.answerCheapFill = async (vid, night, yes) => {
+  try {
+    const r = await api(`/api/vehicles/${vid}/cheap-fill`, { method: "POST", body: JSON.stringify({ night, answer: yes ? "yes" : "no" }) });
+    if (r && r.ok === false) alert(r.error || "Forslaget gælder ikke længere.");
+  } catch (e) {
+    alert(e.message || "Kunne ikke gemme svaret.");
+  }
+  await refreshAll();
+};
 
 function renderHeroCockpit() {
   const heroEl = document.getElementById("hero-cockpit");
@@ -4292,11 +4439,14 @@ document.getElementById("btn-wp-save")?.addEventListener("click", () => saveWeek
 
 document.querySelectorAll("#settings-subnav .subtab").forEach((btn) => {
   btn.onclick = () => {
+    if (btn.dataset.href) { location.href = btn.dataset.href; return; }  // own page (fx Fjernadgang → /tailscale)
     const sub = btn.dataset.sub;
     document.querySelectorAll("#settings-subnav .subtab").forEach((b) => b.classList.toggle("active", b === btn));
     document.querySelectorAll("#tab-settings .settings-pane").forEach((p) => p.classList.toggle("hidden", p.dataset.pane !== sub));
     if (sub === "schedule") loadWeekPlanEditor();
     if (sub === "updates") checkSystemUpdate();
+    if (sub === "beskeder") loadPushSettings();
+    if (sub === "security") loadSecurity();
   };
 });
 
@@ -4612,3 +4762,328 @@ function redrawThemedCharts() {
 }
 document.addEventListener("evl-theme-change", redrawThemedCharts);
 window.matchMedia?.("(prefers-color-scheme: light)").addEventListener?.("change", redrawThemedCharts);
+
+
+// ------------------------------------------------------------------------------------------------
+// Beskeder: EV Ledger's own notifications (Web Push to this device). The service worker lives at
+// <BASE_PATH>/sw.js with scope <BASE_PATH>/ and only shows notifications - it caches nothing.
+const PUSH_SUPPORTED = "serviceWorker" in navigator && "PushManager" in window && "Notification" in window;
+const IS_IOS = /iphone|ipad|ipod/i.test(navigator.userAgent) || (navigator.platform === "MacIntel" && navigator.maxTouchPoints > 1);
+const IS_STANDALONE = window.matchMedia?.("(display-mode: standalone)").matches || navigator.standalone === true;
+let pushReg = null;
+
+function pushB64ToBytes(b64) {
+  const pad = "=".repeat((4 - (b64.length % 4)) % 4);
+  const raw = atob((b64 + pad).replace(/-/g, "+").replace(/_/g, "/"));
+  return Uint8Array.from(raw, (c) => c.charCodeAt(0));
+}
+
+function pushDeviceLabel() {
+  const ua = navigator.userAgent;
+  const dev = /iphone/i.test(ua) ? "iPhone" : /ipad/i.test(ua) || (IS_IOS && !/iphone/i.test(ua)) ? "iPad"
+    : /android/i.test(ua) ? "Android" : /windows/i.test(ua) ? "Windows" : /mac os/i.test(ua) ? "Mac" : /linux/i.test(ua) ? "Linux" : "Enhed";
+  const br = /edg\//i.test(ua) ? "Edge" : /chrome|crios/i.test(ua) ? "Chrome" : /firefox|fxios/i.test(ua) ? "Firefox" : /safari/i.test(ua) ? "Safari" : "";
+  return `${dev}${br ? " · " + br : ""}${IS_STANDALONE ? " (app)" : ""}`;
+}
+
+async function setupPush() {
+  if (!("serviceWorker" in navigator)) return;
+  try {
+    pushReg = await navigator.serviceWorker.register(`${BASE_PATH}/sw.js`, { scope: `${BASE_PATH}/` });
+  } catch (e) {
+    console.warn("Service worker kunne ikke registreres", e);
+  }
+  navigator.serviceWorker.addEventListener("message", (ev) => {
+    if (ev.data?.type === "evl-open" && ev.data.url) location.href = ev.data.url;
+  });
+  handlePushActionFromUrl();
+}
+
+// A notification button that could not run in the background opens the app with ?push_action=…;
+// we do it here only after the user confirms.
+async function handlePushActionFromUrl() {
+  const params = new URLSearchParams(location.search);
+  const action = params.get("push_action");
+  if (!action) return;
+  const target = params.get("push_target") || "";
+  params.delete("push_action");
+  params.delete("push_target");
+  const rest = params.toString();
+  history.replaceState(null, "", `${location.pathname}${rest ? "?" + rest : ""}${location.hash}`);
+  if (action === "open") return;
+  if (!confirm("Vil du gøre det, du trykkede på i beskeden?")) return;
+  try {
+    await api("/api/push/action", { method: "POST", body: JSON.stringify({ action, target }) });
+    alert("Klaret.");
+  } catch (e) {
+    alert(`Det kunne ikke lade sig gøre: ${e.message}`);
+  }
+}
+
+function pushStatus(text) {
+  const el = document.getElementById("push-status");
+  if (el) el.textContent = text || "";
+}
+
+async function currentPushSubscription() {
+  if (!PUSH_SUPPORTED) return null;
+  const reg = pushReg || (await navigator.serviceWorker.getRegistration(`${BASE_PATH}/`));
+  return reg ? reg.pushManager.getSubscription() : null;
+}
+
+async function loadPushSettings(message = null) {
+  const iosHint = document.getElementById("push-ios-hint");
+  const unsup = document.getElementById("push-unsupported");
+  const needsHome = IS_IOS && !IS_STANDALONE;
+  iosHint?.classList.toggle("hidden", !needsHome);
+  unsup?.classList.toggle("hidden", needsHome || PUSH_SUPPORTED);
+  const enableBtn = document.getElementById("btn-push-enable");
+  if (enableBtn) enableBtn.disabled = !PUSH_SUPPORTED || needsHome;
+  try {
+    const [cfg, devices, sub] = await Promise.all([api("/api/push/settings"), api("/api/push/devices"), currentPushSubscription().catch(() => null)]);
+    document.querySelectorAll('input[name="push-channel"]').forEach((r) => { r.checked = r.value === cfg.notify_channel; });
+    const urlInput = document.getElementById("push-public-url");
+    if (urlInput && document.activeElement !== urlInput) urlInput.value = cfg.public_base_url || "";
+    const myKey = sub ? await pushEndpointKey(sub.endpoint) : "";
+    const known = !!myKey && devices.some((d) => d.key === myKey);
+    renderPushDevices(devices, myKey);
+    if (message !== null) pushStatus(message);
+    else if (known) pushStatus("Beskeder er slået til på denne enhed.");
+    else if (PUSH_SUPPORTED && Notification.permission === "denied") pushStatus("Beskeder er blokeret for denne side. Tillad dem i browserens eller telefonens indstillinger.");
+    else pushStatus("");
+    if (enableBtn) enableBtn.textContent = known ? "Beskeder er slået til ✓" : "Slå beskeder til på denne enhed";
+  } catch (e) {
+    pushStatus(`Kunne ikke hente indstillinger: ${e.message}`);
+  }
+}
+
+async function pushEndpointKey(endpoint) {
+  try {
+    const buf = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(endpoint));
+    return [...new Uint8Array(buf)].map((b) => b.toString(16).padStart(2, "0")).join("").slice(0, 16);
+  } catch (e) { return ""; }
+}
+
+function renderPushDevices(devices, myKey = "") {
+  const box = document.getElementById("push-devices");
+  if (!box) return;
+  const when = (iso) => (iso ? new Date(iso).toLocaleString("da-DK", { day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" }) : "");
+  box.innerHTML = devices.map((d) => `
+    <div class="list-item push-device">
+      <div><strong>${escapeHtml(d.label)}</strong>${d.key === myKey ? ' <span class="pill">denne enhed</span>' : ""}
+        <div class="muted small">Tilføjet ${escapeHtml(when(d.created_at))}${d.last_ok ? ` · sidste besked ${escapeHtml(when(d.last_ok))}` : ""}${d.fail_count ? ` · ${d.fail_count} mislykkede` : ""}</div>
+      </div>
+      <button type="button" class="btn danger small" data-push-del="${escapeHtml(d.id)}">Fjern</button>
+    </div>`).join("") || `<div class="muted small">Ingen enheder endnu.</div>`;
+  box.querySelectorAll("[data-push-del]").forEach((b) => {
+    b.onclick = async () => {
+      b.disabled = true;
+      try {
+        await api(`/api/push/devices/${encodeURIComponent(b.dataset.pushDel)}`, { method: "DELETE" });
+        loadPushSettings("Enheden er fjernet.");
+      } catch (e) { loadPushSettings(e.message); }
+    };
+  });
+}
+
+async function enablePush() {
+  if (!PUSH_SUPPORTED) return;
+  const btn = document.getElementById("btn-push-enable");
+  btn.disabled = true;
+  let msg = null;
+  try {
+    const perm = await Notification.requestPermission();
+    if (perm !== "granted") {
+      msg = "Du skal tillade beskeder for at få dem. Det kan ændres i browserens eller telefonens indstillinger.";
+      return;
+    }
+    const reg = pushReg || (await navigator.serviceWorker.register(`${BASE_PATH}/sw.js`, { scope: `${BASE_PATH}/` }));
+    await navigator.serviceWorker.ready;
+    const { public_key } = await api("/api/push/vapid-public-key");
+    let sub = await reg.pushManager.getSubscription();
+    if (!sub) sub = await reg.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: pushB64ToBytes(public_key) });
+    await api("/api/push/subscribe", { method: "POST", body: JSON.stringify({ subscription: sub.toJSON(), label: pushDeviceLabel() }) });
+    msg = "Beskeder er slået til på denne enhed. Tryk på \"Send test\" for at prøve.";
+  } catch (e) {
+    msg = `Det lykkedes ikke: ${e.message}`;
+  } finally {
+    btn.disabled = false;
+    loadPushSettings(msg);
+  }
+}
+
+document.getElementById("btn-push-enable")?.addEventListener("click", enablePush);
+document.getElementById("btn-push-test")?.addEventListener("click", async (ev) => {
+  const btn = ev.currentTarget;
+  btn.disabled = true;
+  let msg = null;
+  try {
+    const r = await api("/api/push/test", { method: "POST" });
+    msg = r.ok ? `Testbesked sendt til ${r.accepted} ${r.accepted === 1 ? "enhed" : "enheder"}.` : "Ingen enhed tog imod testbeskeden.";
+  } catch (e) {
+    msg = e.message;
+  } finally {
+    btn.disabled = false;
+    loadPushSettings(msg);
+  }
+});
+document.querySelectorAll('input[name="push-channel"]').forEach((r) => {
+  r.addEventListener("change", async () => {
+    if (!r.checked) return;
+    try {
+      await api("/api/push/settings", { method: "PUT", body: JSON.stringify({ notify_channel: r.value }) });
+      pushStatus("Gemt.");
+    } catch (e) { pushStatus(e.message); }
+  });
+});
+document.getElementById("btn-push-url-save")?.addEventListener("click", async () => {
+  try {
+    await api("/api/push/settings", { method: "PUT", body: JSON.stringify({ public_base_url: document.getElementById("push-public-url").value.trim() }) });
+    pushStatus("Adressen er gemt.");
+  } catch (e) { pushStatus(e.message); }
+});
+
+// --- Indstillinger → Sikkerhed: tofaktor-login udefra -----------------------------------------
+let _secSetup = null; // { secret, otpauth_uri } mens tofaktor er ved at blive slået til
+let _secNewCodes = null; // reservekoder, der lige er lavet (vises kun én gang)
+
+function secQrSvg(text) {
+  if (typeof qrcode !== "function") return "";
+  const qr = qrcode(0, "M");
+  qr.addData(text);
+  qr.make();
+  return qr.createSvgTag({ cellSize: 5, margin: 3, scalable: true, alt: "QR-kode til godkender-appen" });
+}
+
+function secCodesHtml(codes) {
+  return `<div class="sec-codes-box mt-sm">
+      <p><strong>Dine reservekoder</strong> – gem dem et sikkert sted (fx udskrevet eller i en adgangskode-app). Hver kode kan bruges én gang, hvis du ikke har telefonen. De vises kun nu.</p>
+      <div class="sec-codes">${codes.map((c) => `<code>${escapeHtml(c)}</code>`).join("")}</div>
+      <div class="form-row mt-sm">
+        <button type="button" class="btn ghost" id="sec-codes-copy">📋 Kopiér koderne</button>
+        <button type="button" class="btn primary" id="sec-codes-done">Jeg har gemt dem</button>
+      </div>
+    </div>`;
+}
+
+async function loadSecurity() {
+  const box = document.getElementById("sec-box");
+  if (!box) return;
+  let st;
+  try {
+    st = await api("/api/auth/2fa");
+  } catch (err) {
+    box.innerHTML = `<div class="error">${escapeHtml(err.message)}</div>`;
+    return;
+  }
+  let html = "";
+  if (_secNewCodes) {
+    html = `<p class="sec-status on">✅ Tofaktor er slået til</p>` + secCodesHtml(_secNewCodes);
+  } else if (st.enabled) {
+    html = `<p class="sec-status on">✅ Tofaktor er slået til${st.enabled_at ? ` (siden ${new Date(st.enabled_at).toLocaleDateString("da-DK")})` : ""}</p>
+      <p class="muted small">Reservekoder tilbage: <strong>${st.recovery_codes_left}</strong> af 10.${st.recovery_codes_left <= 3 ? " Lav nye, før de slipper op." : ""}</p>
+      <details class="sec-details mt-sm"><summary>Lav nye reservekoder</summary>
+        <form id="sec-regen-form" class="sec-form">
+          <label>Kode fra din godkender-app<input id="sec-regen-code" inputmode="numeric" autocomplete="one-time-code" maxlength="10" placeholder="6 cifre" required /></label>
+          <p class="muted small">De gamle reservekoder holder op med at virke.</p>
+          <button type="submit" class="btn primary">Lav nye koder</button>
+        </form>
+      </details>
+      <details class="sec-details mt-sm"><summary>Slå tofaktor fra</summary>
+        <form id="sec-disable-form" class="sec-form">
+          <label>Din adgangskode<input id="sec-dis-pass" type="password" autocomplete="current-password" required /></label>
+          <label>Kode fra din godkender-app (eller en reservekode)<input id="sec-dis-code" inputmode="numeric" autocomplete="one-time-code" maxlength="10" placeholder="6 cifre" required /></label>
+          <button type="submit" class="btn danger">Slå tofaktor fra</button>
+        </form>
+      </details>`;
+  } else if (_secSetup) {
+    const pretty = _secSetup.secret.replace(/(.{4})/g, "$1 ").trim();
+    html = `<ol class="sec-steps">
+        <li>Hent en godkender-app på din telefon, fx <strong>Google Authenticator</strong> eller <strong>Microsoft Authenticator</strong>.</li>
+        <li>Tryk på <strong>+</strong> i appen, og scan QR-koden herunder.</li>
+        <li>Skriv den 6-cifrede kode, som appen viser, og tryk <strong>Slå til</strong>.</li>
+      </ol>
+      <div class="sec-qr">${secQrSvg(_secSetup.otpauth_uri)}</div>
+      <p class="muted small">Kan du ikke scanne? Vælg “Indtast nøgle” i appen og skriv:</p>
+      <p class="sec-secret"><code>${escapeHtml(pretty)}</code></p>
+      <form id="sec-enable-form" class="sec-form">
+        <label>Kode fra din godkender-app<input id="sec-en-code" inputmode="numeric" autocomplete="one-time-code" maxlength="10" placeholder="6 cifre" required /></label>
+        <div class="form-row">
+          <button type="button" class="btn ghost" id="sec-cancel">Annuller</button>
+          <button type="submit" class="btn primary">Slå til</button>
+        </div>
+      </form>`;
+  } else {
+    html = `<p class="sec-status off">Tofaktor er ikke slået til</p>
+      <p class="muted small">Du skal bruge en godkender-app på din telefon (fx Google Authenticator eller Microsoft Authenticator). Det tager et par minutter.</p>
+      ${st.require_2fa_external ? `<p class="small sec-warn">Tofaktor kræves for at logge ind udefra. Slå det til her, mens du er hjemme.</p>` : ""}
+      <button type="button" class="btn primary mt-sm" id="sec-start">Slå tofaktor til</button>`;
+  }
+  html += `<div id="sec-err" class="error hidden"></div>`;
+  box.innerHTML = html;
+  const showErr = (m) => { const e = document.getElementById("sec-err"); e.textContent = m; e.classList.remove("hidden"); };
+
+  document.getElementById("sec-start")?.addEventListener("click", async () => {
+    try { _secSetup = await api("/api/auth/2fa/setup", { method: "POST" }); loadSecurity(); } catch (err) { showErr(err.message); }
+  });
+  document.getElementById("sec-cancel")?.addEventListener("click", () => { _secSetup = null; loadSecurity(); });
+  document.getElementById("sec-enable-form")?.addEventListener("submit", async (e) => {
+    e.preventDefault();
+    try {
+      const r = await api("/api/auth/2fa/enable", { method: "POST", body: JSON.stringify({ code: document.getElementById("sec-en-code").value }) });
+      _secSetup = null; _secNewCodes = r.recovery_codes; loadSecurity();
+    } catch (err) { showErr(err.message); }
+  });
+  document.getElementById("sec-regen-form")?.addEventListener("submit", async (e) => {
+    e.preventDefault();
+    try {
+      const r = await api("/api/auth/2fa/recovery-codes", { method: "POST", body: JSON.stringify({ code: document.getElementById("sec-regen-code").value }) });
+      _secNewCodes = r.recovery_codes; loadSecurity();
+    } catch (err) { showErr(err.message); }
+  });
+  document.getElementById("sec-disable-form")?.addEventListener("submit", async (e) => {
+    e.preventDefault();
+    try {
+      await api("/api/auth/2fa/disable", { method: "POST", body: JSON.stringify({
+        password: document.getElementById("sec-dis-pass").value, code: document.getElementById("sec-dis-code").value }) });
+      loadSecurity();
+    } catch (err) { showErr(err.message); }
+  });
+  document.getElementById("sec-codes-copy")?.addEventListener("click", async () => {
+    try { await navigator.clipboard.writeText((_secNewCodes || []).join("\n")); document.getElementById("sec-codes-copy").textContent = "✓ Kopieret"; } catch { /* ingen udklipsholder */ }
+  });
+  document.getElementById("sec-codes-done")?.addEventListener("click", () => { _secNewCodes = null; loadSecurity(); });
+
+  renderSecurityAdmin(st);
+}
+
+function renderSecurityAdmin(st) {
+  const box = document.getElementById("sec-admin-box");
+  if (!box || !st.users) return;
+  const rows = st.users.map((u) => `<div class="sec-user">
+      <span><strong>${escapeHtml(u.display_name || u.username)}</strong> <span class="muted small">${escapeHtml(roleLabel(u.role))}</span></span>
+      <span class="pill ${u.enabled ? "green" : ""}">${u.enabled ? "Slået til" : "Ikke slået til"}</span>
+      ${u.enabled && !st.external ? `<button type="button" class="btn small danger" data-sec-reset="${escapeHtml(u.id)}">Nulstil</button>` : ""}
+    </div>`).join("");
+  box.innerHTML = `
+    ${st.recommend_require ? `<p class="sec-recommend small">💡 Du har selv tofaktor nu. Vi anbefaler at kræve det for alle, der logger ind udefra.</p>` : ""}
+    <label class="sec-toggle">
+      <input type="checkbox" id="sec-require" ${st.require_2fa_external ? "checked" : ""} ${!st.enabled && !st.require_2fa_external ? "disabled" : ""} />
+      <span><strong>Kræv tofaktor for at logge ind udefra</strong><br />
+      <span class="muted small">Brugere uden tofaktor kan så kun logge ind hjemmefra.${!st.enabled ? " Slå først tofaktor til for dig selv." : ""}</span></span>
+    </label>
+    <div class="sec-users mt-sm">${rows}</div>
+    <p class="muted small mt-sm">Har en bruger mistet både telefonen og reservekoderne, kan du nulstille tofaktor her – kun når du er hjemme på eget net. Brugeren slår det så til igen.</p>
+    <div id="sec-admin-err" class="error hidden"></div>`;
+  const showErr = (m) => { const e = document.getElementById("sec-admin-err"); e.textContent = m; e.classList.remove("hidden"); };
+  document.getElementById("sec-require")?.addEventListener("change", async (e) => {
+    try {
+      await api("/api/auth/2fa/policy", { method: "PUT", body: JSON.stringify({ require_2fa_external: e.target.checked }) });
+      loadSecurity();
+    } catch (err) { e.target.checked = !e.target.checked; showErr(err.message); }
+  });
+  box.querySelectorAll("[data-sec-reset]").forEach((b) => b.addEventListener("click", async () => {
+    if (!confirm("Nulstil tofaktor for denne bruger? De skal slå det til igen.")) return;
+    try { await api(`/api/users/${encodeURIComponent(b.dataset.secReset)}/2fa`, { method: "DELETE" }); loadSecurity(); } catch (err) { showErr(err.message); }
+  }));
+}

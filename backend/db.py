@@ -126,6 +126,12 @@ class Database:
                     created_at TEXT NOT NULL,
                     last_used TEXT
                 );
+                CREATE TABLE IF NOT EXISTS mfa_recovery_codes (
+                    user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+                    code_hash TEXT NOT NULL,
+                    created_at TEXT NOT NULL,
+                    PRIMARY KEY (user_id, code_hash)
+                );
                 CREATE TABLE IF NOT EXISTS settings (
                     key TEXT PRIMARY KEY,
                     value TEXT NOT NULL
@@ -253,6 +259,7 @@ class Database:
                 ("vehicles", "session_target_soc", "REAL"),
                 ("vehicles", "notify_morning_receipt", "INTEGER NOT NULL DEFAULT 1"),
                 ("vehicles", "notify_evening_warning", "INTEGER NOT NULL DEFAULT 1"),
+                ("vehicles", "notify_cheap_fill", "INTEGER NOT NULL DEFAULT 1"),
                 ("vehicles", "default_charge_mode", "TEXT NOT NULL DEFAULT ''"),
                 ("chargers", "template_id", "TEXT NOT NULL DEFAULT ''"),
                 ("chargers", "circuit_id", "TEXT"),
@@ -279,6 +286,12 @@ class Database:
                 ("trips", "note", "TEXT NOT NULL DEFAULT ''"),
                 ("trips", "is_manual", "INTEGER NOT NULL DEFAULT 0"),
                 ("charge_sessions", "location_name", "TEXT NOT NULL DEFAULT ''"),
+                # Tofaktor (backend/twofactor.py): hemmeligheden ligger krypteret (SecretBox).
+                ("users", "totp_secret", "TEXT NOT NULL DEFAULT ''"),
+                ("users", "totp_pending", "TEXT NOT NULL DEFAULT ''"),
+                ("users", "totp_last_counter", "INTEGER"),
+                ("users", "totp_enabled_at", "TEXT"),
+                ("auth_sessions", "mfa", "INTEGER NOT NULL DEFAULT 0"),
             ]
             for tbl, col, ddl in migrations:
                 cols = {r["name"] for r in conn.execute(f"PRAGMA table_info({tbl})").fetchall()}
@@ -304,6 +317,9 @@ class Database:
                 "auto_restart_charger_fault": "0",  # "Genstart laderen automatisk ved laderfejl" (CLAUDE.md, Ladesikkerhed 12)
                 "plan_merge_gap_min": "60",
                 "plan_merge_max_kr": "10",
+                # "Fyld op når det er billigt": suggested only when it saves at least this much (kr and %)
+                "cheap_fill_min_kr": "10",
+                "cheap_fill_min_pct": "20",
                 # Plan stability: a new plan replaces the one already made only when it saves more than both (0 = off).
                 "plan_keep_min_kr": "0.50",
                 "plan_keep_min_pct": "2",
@@ -322,6 +338,8 @@ class Database:
                 "business_cutoff_day": "0",
                 "refund_enabled": "0",
                 "refund_rate_kr": "0.89",
+                # "1" = brugere uden tofaktor kan ikke logge ind udefra (Indstillinger -> Sikkerhed). Standard fra.
+                "require_2fa_external": "0",
             }
             for k, v in defaults.items():
                 conn.execute("INSERT OR IGNORE INTO settings (key, value) VALUES (?, ?)", (k, v))
@@ -382,7 +400,7 @@ class Database:
                         row[json_col] = {}
                 else:
                     row[json_col] = {}
-        for bool_col in ("nmc_top_up", "plugged", "charging", "supports_phase_switch", "enabled", "battery_grid_lock", "week_plan_enabled", "notify_morning_receipt", "notify_evening_warning"):
+        for bool_col in ("nmc_top_up", "plugged", "charging", "supports_phase_switch", "enabled", "battery_grid_lock", "week_plan_enabled", "notify_morning_receipt", "notify_evening_warning", "notify_cheap_fill"):
             if bool_col in row:
                 row[bool_col] = bool(row[bool_col])
         return row
@@ -474,6 +492,7 @@ class Database:
             "priority": int(data.get("priority", existing.get("priority", 1) if existing else 1) or 1),
             "notify_morning_receipt": int(bool(data.get("notify_morning_receipt", existing.get("notify_morning_receipt", 1) if existing else 1))),
             "notify_evening_warning": int(bool(data.get("notify_evening_warning", existing.get("notify_evening_warning", 1) if existing else 1))),
+            "notify_cheap_fill": int(bool(data.get("notify_cheap_fill", existing.get("notify_cheap_fill", 1) if existing else 1))),
             "session_target_soc": (
                 None if ("session_target_soc" in data and data["session_target_soc"] in ("", None))
                 else (float(data["session_target_soc"]) if "session_target_soc" in data else (existing.get("session_target_soc") if existing else None))

@@ -11,13 +11,14 @@
   <meta name="apple-mobile-web-app-capable" content="yes" />
   <meta name="apple-mobile-web-app-status-bar-style" content="black" />
   <meta name="apple-mobile-web-app-title" content="EV Ledger" />
-  <link rel="manifest" href="/manifest.json?v=20261208-0705" />
+  <link rel="manifest" href="manifest.json?v=20261211-push" />
   <link rel="icon" type="image/png" sizes="32x32" href="static/favicon-32.png?v=20261208-0655" />
   <link rel="icon" type="image/png" sizes="512x512" href="static/icon.png?v=20261208-0655" />
   <link rel="apple-touch-icon" sizes="180x180" href="static/apple-touch-icon.png?v=20261208-0655" />
   <link rel="stylesheet" href="static/vendor/leaflet.css" />
-  <link rel="stylesheet" href="static/styles.css?v=20261209-ui1" />
+  <link rel="stylesheet" href="static/styles.css?v=20261211-push" />
   <script src="static/vendor/leaflet.js"></script>
+  <script src="static/vendor/qrcode.js"></script>
 </head>
 <body>
   <div id="auth-screen" class="auth-wrap hidden">
@@ -31,6 +32,14 @@
         <label>Adgangskode<input id="auth-pass" type="password" required minlength="6" autocomplete="current-password" placeholder="Mindst 6 tegn" /></label>
         <div id="auth-err" class="error hidden"></div>
         <button type="submit" class="btn primary full" id="auth-btn">Log ind</button>
+      </form>
+      <form id="auth-code-form" class="hidden" autocomplete="off">
+        <p id="auth-code-text" class="muted">Du logger ind udefra. Skriv koden fra din godkender-app (fx Google Authenticator eller Microsoft Authenticator).</p>
+        <label>Kode fra din godkender-app<input id="auth-code" inputmode="numeric" autocomplete="one-time-code" maxlength="10" placeholder="6 cifre" required /></label>
+        <p class="muted small">Har du ikke telefonen ved hånden? Skriv en af dine reservekoder i stedet.</p>
+        <div id="auth-code-err" class="error hidden"></div>
+        <button type="submit" class="btn primary full" id="auth-code-btn">Bekræft</button>
+        <button type="button" class="btn ghost full mt-sm" id="auth-code-back">Tilbage</button>
       </form>
     </div>
   </div>
@@ -49,7 +58,7 @@
         <button data-tab="devices" class="tab"><span class="tab-ico"><svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M5 17h14v-5l-2-5H7l-2 5v5z"/><circle cx="7.5" cy="17" r="1.5"/><circle cx="16.5" cy="17" r="1.5"/></svg></span><span class="tab-txt">Biler</span><span class="tab-txt-desk"> &amp; Ladere</span></button>
         <button data-tab="catalog" class="tab admin-only"><span class="tab-ico"><svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="7" height="7" rx="1.5"/><rect x="14" y="3" width="7" height="7" rx="1.5"/><rect x="3" y="14" width="7" height="7" rx="1.5"/><rect x="14" y="14" width="7" height="7" rx="1.5"/></svg></span><span class="tab-txt">Katalog</span><span class="tab-txt-desk"> &amp; Login</span></button>
         <button data-tab="sessions" class="tab"><span class="tab-ico"><svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M4 19h16"/><path d="M7 15V9"/><path d="M12 15V5"/><path d="M17 15v-3"/></svg></span><span class="tab-txt">Regnskab</span></button>
-        <button data-tab="settings" class="tab admin-only"><span class="tab-ico"><svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09a1.65 1.65 0 0 0-1-1.51 1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09a1.65 1.65 0 0 0 1.51-1 1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33h.08a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51h.08a1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82v.08a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg></span><span class="tab-txt">Indstillinger</span></button>
+        <button data-tab="settings" class="tab"><span class="tab-ico"><svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09a1.65 1.65 0 0 0-1-1.51 1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09a1.65 1.65 0 0 0 1.51-1 1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33h.08a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51h.08a1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82v.08a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg></span><span class="tab-txt">Indstillinger</span></button>
       </nav>
       <div class="topbar-right">
         <span class="muted small" id="user-badge"></span>
@@ -374,12 +383,15 @@
       <!-- SETTINGS (FULL-WIDTH SUB-TABS) -->
       <section id="tab-settings" class="tab-panel hidden">
         <div class="settings-subnav" id="settings-subnav">
-          <button type="button" class="subtab active" data-sub="prices">💸 Elpriser &amp; Strømligning</button>
-          <button type="button" class="subtab" data-sub="schedule">📅 Ugeskema</button>
-          <button type="button" class="subtab" data-sub="control">⚡ Styring &amp; Sikringer</button>
-          <button type="button" class="subtab" data-sub="users">👥 Brugere &amp; Roller</button>
-          <button type="button" class="subtab" data-sub="ha">🏠 Home Assistant &amp; API</button>
-          <button type="button" class="subtab" data-sub="updates">🔄 Opdatering</button>
+          <button type="button" class="subtab admin-only active" data-sub="prices">💸 Elpriser &amp; Strømligning</button>
+          <button type="button" class="subtab admin-only" data-sub="schedule">📅 Ugeskema</button>
+          <button type="button" class="subtab admin-only" data-sub="control">⚡ Styring &amp; Sikringer</button>
+          <button type="button" class="subtab admin-only" data-sub="users">👥 Brugere &amp; Roller</button>
+          <button type="button" class="subtab admin-only" data-sub="ha">🏠 Home Assistant &amp; API</button>
+          <button type="button" class="subtab admin-only" data-sub="updates">🔄 Opdatering</button>
+          <button type="button" class="subtab" data-sub="beskeder">🔔 Beskeder</button>
+          <button type="button" class="subtab" data-sub="security">🔐 Sikkerhed</button>
+          <button type="button" class="subtab admin-only" data-href="tailscale" title="Nå EV Ledger hjemmefra via Tailscale">🌐 Fjernadgang</button>
         </div>
 
         <form id="settings-form">
@@ -658,6 +670,19 @@
           </div>
         </div>
 
+        <!-- SIKKERHED: tofaktor-login udefra (pr. bruger) -->
+        <div class="settings-pane hidden" data-pane="security">
+          <div class="card">
+            <h2>🔐 Tofaktor-login udefra</h2>
+            <p class="muted small">Når du åbner EV Ledger udefra (via internettet), skal du ud over adgangskoden skrive en kode fra en godkender-app på din telefon. Hjemme på eget net bliver du aldrig spurgt.</p>
+            <div id="sec-box" class="mt-sm"><p class="muted small">Henter…</p></div>
+          </div>
+          <div class="card mt admin-only" id="sec-admin-card">
+            <h2>👥 Tofaktor for alle brugere</h2>
+            <div id="sec-admin-box" class="mt-sm"></div>
+          </div>
+        </div>
+
         <div class="settings-pane hidden" data-pane="updates">
           <div class="card">
             <div class="card-head">
@@ -673,6 +698,40 @@
               <button type="button" class="btn primary" id="btn-upd-apply" onclick="applySystemUpdate()">⬇️ Opdatér og genstart nu</button>
             </div>
             <div id="upd-commits-list" class="mt"></div>
+          </div>
+        </div>
+
+        <!-- BESKEDER: EV Ledger's own notifications (Web Push) - for every logged-in user -->
+        <div class="settings-pane hidden" data-pane="beskeder">
+          <div class="card push-card">
+            <h2>🔔 Beskeder på din telefon</h2>
+            <p class="muted small">EV Ledger kan selv sende beskeder til din telefon eller computer – med sit eget ikon, uden om Home Assistant.</p>
+            <div id="push-ios-hint" class="push-hint hidden">Læg først appen på hjemmeskærmen (Del → Føj til hjemmeskærm). Åbn den derfra, og tryk så på knappen herunder.</div>
+            <div id="push-unsupported" class="push-hint hidden">Denne browser kan ikke få beskeder. Brug Chrome eller Edge, eller appen på hjemmeskærmen på iPhone.</div>
+            <div class="push-actions mt-sm">
+              <button type="button" class="btn primary" id="btn-push-enable">Slå beskeder til på denne enhed</button>
+              <button type="button" class="btn ghost" id="btn-push-test">Send test</button>
+            </div>
+            <div id="push-status" class="muted small mt-sm"></div>
+
+            <h3 class="mt">Mine enheder</h3>
+            <div id="push-devices" class="mt-sm"></div>
+
+            <h3 class="mt">Hvor skal beskederne komme fra?</h3>
+            <div class="push-channel mt-sm" role="radiogroup" aria-label="Hvor skal beskederne komme fra?">
+              <label><input type="radio" name="push-channel" value="ha" /> <span><strong>Home Assistant</strong><small>Som nu, via Home Assistant-appen</small></span></label>
+              <label><input type="radio" name="push-channel" value="push" /> <span><strong>EV Ledger</strong><small>Direkte fra EV Ledger til dine enheder</small></span></label>
+              <label><input type="radio" name="push-channel" value="both" /> <span><strong>Begge</strong><small>Både Home Assistant og EV Ledger</small></span></label>
+            </div>
+
+            <div class="admin-only mt">
+              <h3>Adresse udefra</h3>
+              <p class="muted small">Den adresse, appen har på internettet (fx https://evledger.example.dk). Den ene adresse bruges til alle links i beskeder (også "billig strøm") og til ikonet i Home Assistant-beskeder. Slår du Fjernadgang til, sættes den selv, hvis feltet er tomt.</p>
+              <div class="form-row mt-sm">
+                <input id="push-public-url" type="url" inputmode="url" placeholder="https://evledger.example.dk" />
+                <button type="button" class="btn ghost" id="btn-push-url-save">Gem adresse</button>
+              </div>
+            </div>
           </div>
         </div>
       </section>
@@ -753,6 +812,6 @@
   </div>
   <div id="mob-sub-backdrop" class="mob-sub-backdrop hidden"></div>
   <div id="mob-sub-sheet" class="mob-sub-sheet hidden" role="menu" aria-label="Undermenu"></div>
-  <script src="static/app.js?v=20261209-ui1"></script>
+  <script src="static/app.js?v=20261211-push"></script>
 </body>
 </html>

@@ -1,15 +1,18 @@
 """EV Ledger Server Home Assistant integration."""
 from __future__ import annotations
 
+import logging
 from typing import Any
 
 import voluptuous as vol
 from homeassistant.config_entries import ConfigEntry
-from homeassistant.core import HomeAssistant, ServiceCall, ServiceResponse, SupportsResponse
+from homeassistant.core import Event, HomeAssistant, ServiceCall, ServiceResponse, SupportsResponse
 from homeassistant.helpers import config_validation as cv
 
 from .const import CONF_API_KEY, CONF_URL, DOMAIN, PLATFORMS
 from .coordinator import EvLedgerServerCoordinator
+
+_LOGGER = logging.getLogger(__name__)
 
 PUSH_SCHEMA = vol.Schema({
     vol.Required("vehicle_id"): cv.string,
@@ -57,6 +60,18 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     await coordinator.async_config_entry_first_refresh()
     hass.data.setdefault(DOMAIN, {})[entry.entry_id] = coordinator
     await hass.config_entries.async_forward_entry_setups(entry, PLATFORMS)
+
+    async def _cheap_fill_action(event: Event) -> None:
+        # EV Ledger's push "Fyld op når det er billigt" has the buttons EVL_CHEAP_FILL_YES|<car>|<night> / ..._NO
+        parts = str(event.data.get("action") or "").split("|")
+        if len(parts) != 3 or parts[0] not in ("EVL_CHEAP_FILL_YES", "EVL_CHEAP_FILL_NO"):
+            return
+        try:
+            await coordinator.async_answer_cheap_fill(parts[1], parts[2], parts[0] == "EVL_CHEAP_FILL_YES")
+        except Exception as exc:  # noqa: BLE001 - another server's car, or the server is away
+            _LOGGER.debug("EV Ledger cheap fill answer not delivered: %s", exc)
+
+    entry.async_on_unload(hass.bus.async_listen("mobile_app_notification_action", _cheap_fill_action))
 
     if not hass.services.has_service(DOMAIN, "push_vehicle_state"):
         async def _handle_push(call: ServiceCall) -> None:

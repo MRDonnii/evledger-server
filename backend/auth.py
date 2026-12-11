@@ -10,6 +10,7 @@ from typing import Any
 
 from fastapi import Depends, HTTPException, Request, status
 
+from . import twofactor
 from .db import Database, utcnow_iso
 
 SESSION_COOKIE = "evledger_session"
@@ -90,22 +91,153 @@ class AuthManager:
             ).fetchall()
             return [dict(r) for r in rows]
 
-    def authenticate(self, username: str, password: str) -> tuple[dict[str, Any], str] | None:
+    def check_password(self, username: str, password: str) -> dict[str, Any] | None:
+        """Brugeren (uden hash) hvis brugernavn og adgangskode passer - opretter ingen session."""
         with self.db.connect() as conn:
             row = conn.execute("SELECT * FROM users WHERE username = ?", (username.strip().lower(),)).fetchone()
-            if not row or not verify_password(password, row["password_hash"]):
-                return None
-            now = datetime.now(UTC)
-            conn.execute("UPDATE users SET last_login = ? WHERE id = ?", (now.isoformat(), row["id"]))
-            raw_token = secrets.token_urlsafe(32)
-            expires = (now + timedelta(days=SESSION_TTL_DAYS)).isoformat()
+        if not row or not verify_password(password, row["password_hash"]):
+            return None
+        return {k: row[k] for k in ("id", "username", "role", "display_name", "rfid_tag", "created_at")}
+
+    def create_session(self, user: dict[str, Any], mfa: bool = False) -> tuple[dict[str, Any], str]:
+        """Ny login-session. `mfa=True` når den er oprettet med en tofaktor-kode (må bruges udefra)."""
+        now = datetime.now(UTC)
+        raw_token = secrets.token_urlsafe(32)
+        expires = (now + timedelta(days=SESSION_TTL_DAYS)).isoformat()
+        with self.db.connect() as conn:
+            conn.execute("UPDATE users SET last_login = ? WHERE id = ?", (now.isoformat(), user["id"]))
             conn.execute(
-                "INSERT INTO auth_sessions (token_hash, user_id, expires_at, created_at) VALUES (?, ?, ?, ?)",
-                (_sha256(raw_token), row["id"], expires, now.isoformat()),
+                "INSERT INTO auth_sessions (token_hash, user_id, expires_at, created_at, mfa) VALUES (?, ?, ?, ?, ?)",
+                (_sha256(raw_token), user["id"], expires, now.isoformat(), 1 if mfa else 0),
             )
-            user = {k: row[k] for k in ("id", "username", "role", "display_name", "rfid_tag", "created_at")}
-            user["last_login"] = now.isoformat()
-            return user, raw_token
+        out = dict(user)
+        out["last_login"] = now.isoformat()
+        return out, raw_token
+
+    def authenticate(self, username: str, password: str) -> tuple[dict[str, Any], str] | None:
+        user = self.check_password(username, password)
+        if not user:
+            return None
+        return self.create_session(user, mfa=False)
+
+    def mark_session_mfa(self, raw_token: str | None) -> None:
+        if not raw_token:
+            return
+        with self.db.connect() as conn:
+            conn.execute("UPDATE auth_sessions SET mfa = 1 WHERE token_hash = ?", (_sha256(raw_token),))
+
+    # --- Tofaktor (TOTP) -------------------------------------------------------------------------
+    def _totp_row(self, user_id: str) -> Any:
+        with self.db.connect() as conn:
+            return conn.execute(
+                "SELECT id, username, password_hash, totp_secret, totp_pending, totp_last_counter, totp_enabled_at "
+                "FROM users WHERE id = ?", (user_id,),
+            ).fetchone()
+
+    def has_2fa(self, user_id: str) -> bool:
+        row = self._totp_row(user_id)
+        return bool(row and row["totp_secret"])
+
+    def mfa_status(self, user_id: str) -> dict[str, Any]:
+        row = self._totp_row(user_id)
+        with self.db.connect() as conn:
+            left = conn.execute("SELECT COUNT(*) AS c FROM mfa_recovery_codes WHERE user_id = ?", (user_id,)).fetchone()["c"]
+        return {
+            "enabled": bool(row and row["totp_secret"]),
+            "enabled_at": row["totp_enabled_at"] if row else None,
+            "recovery_codes_left": int(left),
+        }
+
+    def require_2fa_external(self) -> bool:
+        return str(self.db.get_settings().get("require_2fa_external", "0")).strip() in ("1", "true", "yes", "on")
+
+    def external_block(self, user_id: str, session_mfa: bool) -> str | None:
+        """Må en session bruges udefra? None = ja. Ellers grunden:
+        'mfa_step_up'         - brugeren har tofaktor, men sessionen er lavet uden kode (fx hjemmefra).
+        'mfa_setup_required'  - tofaktor kræves udefra (require_2fa_external), og brugeren har det ikke.
+        """
+        if self.has_2fa(user_id):
+            return None if session_mfa else "mfa_step_up"
+        if self.require_2fa_external():
+            return "mfa_setup_required"
+        return None
+
+    def start_2fa_setup(self, user_id: str) -> str:
+        secret = twofactor.new_totp_secret()
+        with self.db.connect() as conn:
+            conn.execute("UPDATE users SET totp_pending = ? WHERE id = ?", (self.db.secrets.encrypt_str(secret), user_id))
+        return secret
+
+    def confirm_2fa_setup(self, user_id: str, code: str) -> list[str] | None:
+        """Slår tofaktor til, hvis koden passer til den ventende hemmelighed. Giver reservekoderne (vises én gang)."""
+        row = self._totp_row(user_id)
+        if not row or not row["totp_pending"]:
+            return None
+        secret = self.db.secrets.decrypt_str(row["totp_pending"])
+        counter = twofactor.verify_totp(secret, code)
+        if counter is None:
+            return None
+        with self.db.connect() as conn:
+            conn.execute(
+                "UPDATE users SET totp_secret = totp_pending, totp_pending = '', totp_last_counter = ?, "
+                "totp_enabled_at = ? WHERE id = ?", (counter, utcnow_iso(), user_id),
+            )
+        return self.regenerate_recovery_codes(user_id)
+
+    def regenerate_recovery_codes(self, user_id: str) -> list[str]:
+        codes = twofactor.new_recovery_codes()
+        now = utcnow_iso()
+        with self.db.connect() as conn:
+            conn.execute("DELETE FROM mfa_recovery_codes WHERE user_id = ?", (user_id,))
+            conn.executemany(
+                "INSERT INTO mfa_recovery_codes (user_id, code_hash, created_at) VALUES (?, ?, ?)",
+                [(user_id, twofactor.hash_recovery_code(c), now) for c in codes],
+            )
+        return codes
+
+    def verify_2fa_code(self, user_id: str, code: str) -> str | None:
+        """Tjek en kode fra godkender-appen eller en reservekode. Giver 'totp'/'recovery' eller None.
+
+        Begge kan kun bruges én gang: et brugt tidstrin gemmes (samme kode afvises, mens den stadig er
+        gyldig), og en reservekode slettes. Opdateringen er betinget, så to samtidige forsøg ikke begge
+        kan bruge den samme kode.
+        """
+        row = self._totp_row(user_id)
+        if not row or not row["totp_secret"]:
+            return None
+        if twofactor.looks_like_recovery_code(code):
+            with self.db.connect() as conn:
+                cur = conn.execute(
+                    "DELETE FROM mfa_recovery_codes WHERE user_id = ? AND code_hash = ?",
+                    (user_id, twofactor.hash_recovery_code(code)),
+                )
+                return "recovery" if cur.rowcount > 0 else None
+        secret = self.db.secrets.decrypt_str(row["totp_secret"])
+        counter = twofactor.verify_totp(secret, code, last_counter=row["totp_last_counter"])
+        if counter is None:
+            return None
+        with self.db.connect() as conn:
+            cur = conn.execute(
+                "UPDATE users SET totp_last_counter = ? WHERE id = ? AND (totp_last_counter IS NULL OR totp_last_counter < ?)",
+                (counter, user_id, counter),
+            )
+            return "totp" if cur.rowcount > 0 else None
+
+    def disable_2fa(self, user_id: str) -> None:
+        with self.db.connect() as conn:
+            conn.execute(
+                "UPDATE users SET totp_secret = '', totp_pending = '', totp_last_counter = NULL, totp_enabled_at = NULL "
+                "WHERE id = ?", (user_id,),
+            )
+            conn.execute("DELETE FROM mfa_recovery_codes WHERE user_id = ?", (user_id,))
+
+    def users_2fa_overview(self) -> list[dict[str, Any]]:
+        with self.db.connect() as conn:
+            rows = conn.execute(
+                "SELECT id, username, display_name, role, totp_secret != '' AS enabled FROM users ORDER BY created_at"
+            ).fetchall()
+        return [{"id": r["id"], "username": r["username"], "display_name": r["display_name"], "role": r["role"],
+                 "enabled": bool(r["enabled"])} for r in rows]
 
     def logout(self, raw_token: str | None) -> None:
         if not raw_token:
@@ -150,12 +282,15 @@ class AuthManager:
                     return {"id": f"apikey:{row['id']}", "username": row["name"], "role": row["role"], "display_name": row["name"]}
 
         # 2. HTTP-only session cookie
-        raw_token = request.cookies.get(SESSION_COOKIE)
+        return self.resolve_session_token(request.cookies.get(SESSION_COOKIE))
+
+    def resolve_session_token(self, raw_token: str | None) -> dict[str, Any] | None:
+        """Brugeren bag en session-cookie. `mfa` siger, om sessionen er lavet/bekræftet med tofaktor."""
         if not raw_token:
             return None
         with self.db.connect() as conn:
             row = conn.execute(
-                """SELECT s.expires_at, u.id, u.username, u.role, u.display_name, u.rfid_tag
+                """SELECT s.expires_at, s.mfa, u.id, u.username, u.role, u.display_name, u.rfid_tag
                    FROM auth_sessions s JOIN users u ON u.id = s.user_id
                    WHERE s.token_hash = ?""",
                 (_sha256(raw_token),),
@@ -165,7 +300,24 @@ class AuthManager:
             if datetime.fromisoformat(row["expires_at"]) < datetime.now(UTC):
                 conn.execute("DELETE FROM auth_sessions WHERE token_hash = ?", (_sha256(raw_token),))
                 return None
-            return {k: row[k] for k in ("id", "username", "role", "display_name", "rfid_tag")}
+            user = {k: row[k] for k in ("id", "username", "role", "display_name", "rfid_tag")}
+            user["mfa"] = bool(row["mfa"])
+            user["auth"] = "session"
+            return user
+
+
+MFA_MESSAGES = {
+    "mfa_step_up": "Indtast koden fra din godkender-app for at fortsætte udefra.",
+    "mfa_setup_required": "Tofaktor kræves udefra – slå det til hjemmefra under Indstillinger → Sikkerhed.",
+}
+
+
+def request_client_host(request: Request) -> str | None:
+    return request.client.host if request.client else None
+
+
+def request_is_external(request: Request) -> bool:
+    return twofactor.is_external_request(request.headers, request_client_host(request))
 
 
 def make_auth_deps(auth: AuthManager):
@@ -173,6 +325,12 @@ def make_auth_deps(auth: AuthManager):
         user = auth.resolve_request_user(request)
         if not user:
             raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Login påkrævet")
+        # Tofaktor udefra. API-nøgler (Home Assistant, agenter) berøres ikke; kun login-sessioner.
+        if user.get("auth") == "session" and request_is_external(request):
+            block = auth.external_block(user["id"], bool(user.get("mfa")))
+            if block:
+                raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED,
+                                    detail={"code": block, "message": MFA_MESSAGES[block]})
         return user
 
     def require_admin(user: dict[str, Any] = Depends(current_user)) -> dict[str, Any]:

@@ -1,3 +1,9 @@
+# --- Tailscale (opt-in remote access): official static binaries, pinned + checksum-verified ---
+FROM --platform=$BUILDPLATFORM python:3.12-slim AS tailscale
+ARG TARGETARCH
+COPY scripts/fetch_tailscale.py /fetch_tailscale.py
+RUN python3 /fetch_tailscale.py "${TARGETARCH:-$(uname -m)}" /out
+
 FROM python:3.12-slim
 
 ENV PYTHONDONTWRITEBYTECODE=1 \
@@ -12,6 +18,7 @@ RUN pip install --no-cache-dir -r requirements.txt
 
 COPY backend ./backend
 COPY frontend ./frontend
+COPY --from=tailscale /out/tailscale /out/tailscaled /usr/local/bin/
 
 RUN mkdir -p /data
 

@@ -100,6 +100,17 @@ class EvLedgerServerCoordinator(DataUpdateCoordinator[dict[str, Any]]):
             resp.raise_for_status()
         await self.async_request_refresh()
 
+    async def async_answer_cheap_fill(self, vehicle_id: str, night: str, yes: bool) -> None:
+        """The answer to "Fyld op når det er billigt" (the push's "Ja, lad op" / "Nej tak")."""
+        async with self._session.post(
+            f"{self.base_url}/api/vehicles/{vehicle_id}/cheap-fill",
+            headers=self._headers(),
+            json={"night": night, "answer": "yes" if yes else "no"},
+            timeout=aiohttp.ClientTimeout(total=25),
+        ) as resp:
+            resp.raise_for_status()
+        await self.async_request_refresh()
+
     async def async_sync_vehicle(self, vehicle_id: str) -> None:
         async with self._session.post(
             f"{self.base_url}/api/vehicles/{vehicle_id}/sync",

@@ -267,6 +267,7 @@ class Database:
                 "site_name": "EV Ledger",
                 "phase_switch_enabled": "1",
                 "fuse_protection_enabled": "0",
+                "auto_restart_charger_fault": "0",  # "Genstart laderen automatisk ved laderfejl" (CLAUDE.md, Ladesikkerhed 12)
                 "plan_merge_gap_min": "60",
                 "plan_merge_max_kr": "10",
                 "phase_switch_delay_s": "180",

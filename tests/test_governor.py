@@ -91,6 +91,26 @@ class GovernorRules(unittest.TestCase):
         clock.t += 120
         self.assertEqual(g.check("charger:c", "set_current", 16).rule, "repeat")
 
+    def test_restart_is_a_toggle_and_at_most_one_per_30_min(self) -> None:
+        g, clock = gov()
+        self.assertTrue(send(g, "restart"))
+        clock.t += 10
+        self.assertEqual(g.check("charger:c", "start").rule, "spacing")
+        clock.t += 300
+        self.assertTrue(send(g, "start"))  # the one start after the restart
+        clock.t += 600
+        self.assertEqual(g.check("charger:c", "restart").rule, "restart")
+        self.assertEqual(g.check("charger:c", "firmware_update").rule, "restart")
+        clock.t += 1800
+        self.assertTrue(send(g, "restart"))
+
+    def test_restart_refused_while_offline_or_stale(self) -> None:
+        g, _ = gov()
+        g.note_health("charger:c", False, True)
+        self.assertEqual(g.check("charger:c", "restart").rule, "offline")
+        g.note_health("charger:c", True, False)
+        self.assertEqual(g.check("charger:c", "restart").rule, "stale")
+
     def test_replug_starts_clean(self) -> None:
         g, clock = gov()
         send(g, "start")
@@ -125,7 +145,8 @@ class OnlyThroughTheGovernor(unittest.TestCase):
     """Lint: no code outside the drivers may call a charger or car command directly."""
 
     DIRECT = re.compile(
-        r"\.(start|stop|set_current|set_phases|send_command|remote_start|remote_stop|_send_command|_authorize_charge)\("
+        r"\.(start|stop|set_current|set_phases|send_command|remote_start|remote_stop|_send_command|_authorize_charge"
+        r"|restart|resume|authorize|deauthorize|upgrade_firmware|set_cable_lock)\("
     )
     ALLOWED = {
         ("backend/engine.py", "drv.send_command("),  # inside send_vehicle_command, after governor.check

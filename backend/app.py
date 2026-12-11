@@ -553,7 +553,7 @@ async def update_settings(payload: dict[str, Any], _: dict = Depends(require_adm
         "stromligning_supplier", "stromligning_company_id", "stromligning_company_name",
         "stromligning_forecasts", "stromligning_api_key",
         "notify_targets",
-        "fuse_protection_enabled",
+        "fuse_protection_enabled", "auto_restart_charger_fault",
         "plan_merge_gap_min", "plan_merge_max_kr",  # join plan windows with a gap up to N min or costing up to N kr  # "1" = main-fuse/circuit load balancing may lower the current (default off)  # HA notify services for charging faults, e.g. "mobile_app_my_phone, mobile_app_partner_phone"
     }
     clean = {}
@@ -652,6 +652,29 @@ async def update_charger(charger_id: str, payload: dict[str, Any], _: dict = Dep
     engine.reload_drivers()
     await engine.tick()
     return db.mask_row(ch)
+
+
+@app.get("/api/chargers/{charger_id}/zaptec")
+async def charger_zaptec_info(charger_id: str, _: dict = Depends(current_user)) -> dict[str, Any]:
+    """The Zaptec page: the charger's state, settings, firmware and recent commands (read-only)."""
+    info = await engine.charger_info(charger_id)
+    if info is None:
+        raise HTTPException(status_code=404, detail="Lader ikke fundet")
+    return info
+
+
+@app.post("/api/chargers/{charger_id}/zaptec/command")
+async def charger_zaptec_command(charger_id: str, payload: dict[str, Any], user: dict = Depends(current_user)) -> dict[str, Any]:
+    """A button on the Zaptec page. Every command goes through the command governor and is logged ("brugeren")."""
+    if user.get("role") not in ("admin", "family"):
+        raise HTTPException(status_code=403, detail="Kun husstandens brugere kan styre laderen")
+    if not db.get_row("chargers", charger_id):
+        raise HTTPException(status_code=404, detail="Lader ikke fundet")
+    cmd = str(payload.get("command") or "").strip()
+    if not cmd:
+        raise HTTPException(status_code=400, detail="Mangler 'command'")
+    return await engine.charger_user_command(charger_id, cmd, payload.get("value"),
+                                             user=str(user.get("username") or user.get("name") or ""))
 
 
 @app.delete("/api/chargers/{charger_id}")
@@ -1317,6 +1340,10 @@ if FRONTEND_DIR.exists():
     @app.get("/log", include_in_schema=False)
     def serve_event_log_page():
         return FileResponse(FRONTEND_DIR / "log.html")
+
+    @app.get("/zaptec", include_in_schema=False)
+    def serve_zaptec_page():
+        return FileResponse(FRONTEND_DIR / "zaptec.html")
 
     @app.get("/{full_path:path}")
     def serve_spa(full_path: str):

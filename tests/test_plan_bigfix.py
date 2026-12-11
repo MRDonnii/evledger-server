@@ -109,7 +109,7 @@ class LfpCalibration(_EngineCase):
         self.assertEqual(res["effective_target_soc"], 80.0)
 
     def test_due_after_the_interval_and_not_again_once_full(self) -> None:
-        old = (datetime.now(UTC) - timedelta(days=8)).isoformat()
+        old = (self.now.astimezone(UTC) - timedelta(days=8)).isoformat()  # relative to the test clock, not the wall clock
         res = self.plan(chemistry="lfp", lfp_calibration_days=7, last_full_at=old, target_soc=80.0)
         self.assertTrue(res["lfp_calibration_due"])
         self.assertEqual(res["effective_target_soc"], 100.0)

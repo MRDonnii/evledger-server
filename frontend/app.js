@@ -2230,7 +2230,15 @@ function renderPriceChart() {
   const tip = document.getElementById("chart-tooltip");
   if (!canvas || !shell) return;
 
-  const cssW = Math.max(280, shell.clientWidth || 760);
+  // The width must come from the laid-out page. Right after the HTML above is inserted (or while the card is still
+  // being laid out) clientWidth can be 0; guessing 760 px drew a far too wide chart that then jumped into place.
+  const measured = shell.clientWidth || el.clientWidth || (el.parentElement && el.parentElement.clientWidth) || 0;
+  if (!measured) {
+    if ((renderPriceChart._retry = (renderPriceChart._retry || 0) + 1) <= 20) requestAnimationFrame(() => renderPriceChart());
+    return;
+  }
+  renderPriceChart._retry = 0;
+  const cssW = Math.max(280, measured);
   const isNarrow = cssW < 460;
   const cssH = isNarrow ? 210 : 260;
   const dpr = Math.min(window.devicePixelRatio || 1, 2);
@@ -4471,6 +4479,18 @@ document.querySelectorAll("#settings-subnav .subtab").forEach((btn) => {
 window.addEventListener("resize", () => {
   if (pricesData) renderPriceChart();
 });
+// Redraw when the chart's box changes width (the page settling after load, a tab becoming visible).
+if ("ResizeObserver" in window) {
+  let _pcW = 0, _pcRaf = 0;
+  const _pcEl = document.getElementById("price-chart");
+  if (_pcEl) new ResizeObserver((entries) => {
+    const w = Math.round(entries[0].contentRect.width);
+    if (!w || w === _pcW) return;
+    _pcW = w;
+    cancelAnimationFrame(_pcRaf);
+    _pcRaf = requestAnimationFrame(() => { if (pricesData) renderPriceChart(); });
+  }).observe(_pcEl);
+}
 
 let _armedVehBtn = null;
 let _armedVehInterval = null;

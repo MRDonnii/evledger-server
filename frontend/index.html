@@ -18,6 +18,7 @@
   <link rel="stylesheet" href="static/vendor/leaflet.css" />
   <link rel="stylesheet" href="static/styles.css?v=20261211-push" />
   <script src="static/vendor/leaflet.js"></script>
+  <script src="static/vendor/qrcode.js"></script>
 </head>
 <body>
   <div id="auth-screen" class="auth-wrap hidden">
@@ -31,6 +32,14 @@
         <label>Adgangskode<input id="auth-pass" type="password" required minlength="6" autocomplete="current-password" placeholder="Mindst 6 tegn" /></label>
         <div id="auth-err" class="error hidden"></div>
         <button type="submit" class="btn primary full" id="auth-btn">Log ind</button>
+      </form>
+      <form id="auth-code-form" class="hidden" autocomplete="off">
+        <p id="auth-code-text" class="muted">Du logger ind udefra. Skriv koden fra din godkender-app (fx Google Authenticator eller Microsoft Authenticator).</p>
+        <label>Kode fra din godkender-app<input id="auth-code" inputmode="numeric" autocomplete="one-time-code" maxlength="10" placeholder="6 cifre" required /></label>
+        <p class="muted small">Har du ikke telefonen ved hånden? Skriv en af dine reservekoder i stedet.</p>
+        <div id="auth-code-err" class="error hidden"></div>
+        <button type="submit" class="btn primary full" id="auth-code-btn">Bekræft</button>
+        <button type="button" class="btn ghost full mt-sm" id="auth-code-back">Tilbage</button>
       </form>
     </div>
   </div>
@@ -380,8 +389,9 @@
           <button type="button" class="subtab admin-only" data-sub="users">👥 Brugere &amp; Roller</button>
           <button type="button" class="subtab admin-only" data-sub="ha">🏠 Home Assistant &amp; API</button>
           <button type="button" class="subtab admin-only" data-sub="updates">🔄 Opdatering</button>
-          <button type="button" class="subtab admin-only" data-href="tailscale" title="Nå EV Ledger hjemmefra via Tailscale">🌐 Fjernadgang</button>
           <button type="button" class="subtab" data-sub="beskeder">🔔 Beskeder</button>
+          <button type="button" class="subtab" data-sub="security">🔐 Sikkerhed</button>
+          <button type="button" class="subtab admin-only" data-href="tailscale" title="Nå EV Ledger hjemmefra via Tailscale">🌐 Fjernadgang</button>
         </div>
 
         <form id="settings-form">
@@ -657,6 +667,19 @@
             </form>
             <div id="new-key-box" class="alert hidden"></div>
             <div id="apikeys-list" class="mt-sm"></div>
+          </div>
+        </div>
+
+        <!-- SIKKERHED: tofaktor-login udefra (pr. bruger) -->
+        <div class="settings-pane hidden" data-pane="security">
+          <div class="card">
+            <h2>🔐 Tofaktor-login udefra</h2>
+            <p class="muted small">Når du åbner EV Ledger udefra (via internettet), skal du ud over adgangskoden skrive en kode fra en godkender-app på din telefon. Hjemme på eget net bliver du aldrig spurgt.</p>
+            <div id="sec-box" class="mt-sm"><p class="muted small">Henter…</p></div>
+          </div>
+          <div class="card mt admin-only" id="sec-admin-card">
+            <h2>👥 Tofaktor for alle brugere</h2>
+            <div id="sec-admin-box" class="mt-sm"></div>
           </div>
         </div>
 

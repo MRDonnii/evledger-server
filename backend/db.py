@@ -126,6 +126,12 @@ class Database:
                     created_at TEXT NOT NULL,
                     last_used TEXT
                 );
+                CREATE TABLE IF NOT EXISTS mfa_recovery_codes (
+                    user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+                    code_hash TEXT NOT NULL,
+                    created_at TEXT NOT NULL,
+                    PRIMARY KEY (user_id, code_hash)
+                );
                 CREATE TABLE IF NOT EXISTS settings (
                     key TEXT PRIMARY KEY,
                     value TEXT NOT NULL
@@ -280,6 +286,12 @@ class Database:
                 ("trips", "note", "TEXT NOT NULL DEFAULT ''"),
                 ("trips", "is_manual", "INTEGER NOT NULL DEFAULT 0"),
                 ("charge_sessions", "location_name", "TEXT NOT NULL DEFAULT ''"),
+                # Tofaktor (backend/twofactor.py): hemmeligheden ligger krypteret (SecretBox).
+                ("users", "totp_secret", "TEXT NOT NULL DEFAULT ''"),
+                ("users", "totp_pending", "TEXT NOT NULL DEFAULT ''"),
+                ("users", "totp_last_counter", "INTEGER"),
+                ("users", "totp_enabled_at", "TEXT"),
+                ("auth_sessions", "mfa", "INTEGER NOT NULL DEFAULT 0"),
             ]
             for tbl, col, ddl in migrations:
                 cols = {r["name"] for r in conn.execute(f"PRAGMA table_info({tbl})").fetchall()}
@@ -326,6 +338,8 @@ class Database:
                 "business_cutoff_day": "0",
                 "refund_enabled": "0",
                 "refund_rate_kr": "0.89",
+                # "1" = brugere uden tofaktor kan ikke logge ind udefra (Indstillinger -> Sikkerhed). Standard fra.
+                "require_2fa_external": "0",
             }
             for k, v in defaults.items():
                 conn.execute("INSERT OR IGNORE INTO settings (key, value) VALUES (?, ?)", (k, v))

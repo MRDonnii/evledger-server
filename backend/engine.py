@@ -14,6 +14,7 @@ import httpx
 from .catalog.car_images import resolve_car_image, resolve_default_car_image
 from .commute import compute_commute_advice, fetch_weather_forecast
 from .core import plan as plan_core
+from .core import cheap_fill as cheap_fill_core
 from .core import solar as solar_core
 from .core.control import Action, ChargerState, Controller
 from .core.governor import RESTART_COMMANDS, STOP_COMMANDS, TOGGLE_COMMANDS, CommandGovernor
@@ -92,6 +93,8 @@ NOTIFY_COLOR = "#16a34a"
 NOTIFY_WARN_ICON = "mdi:alert"
 NOTIFY_WARN_COLOR = "#f59e0b"
 NOTIFY_OK_ICON = "mdi:car-electric"
+CHEAP_FILL_ICON = "mdi:piggy-bank"   # "Fyld op når det er billigt"
+CHEAP_FILL_COLOR = "#16a34a"
 NOTIFY_RETRY_S = 600.0            # a failed notification is tried once more after this long, never more
 LOCAL_TZ = ZoneInfo("Europe/Copenhagen")
 LFP_FULL_SOC = 98.5               # an LFP car at or above this has had its full (calibration) charge
@@ -1833,10 +1836,11 @@ class ChargingEngine:
         }
 
     async def _send_notification(self, title: str, message: str, *, icon: str | None = None, color: str | None = None,
-                                 retry: bool = True, on_delivered: Any = None) -> bool:
+                                 retry: bool = True, on_delivered: Any = None, extra: dict[str, Any] | None = None) -> bool:
         """Phone notification with icon and colour. Returns True only when Home Assistant confirmed delivery to every
         target (then `on_delivered` is called). A failed send is tried once more after NOTIFY_RETRY_S - never more."""
-        ok = await self._deliver_notification(title, message, icon or NOTIFY_ICON, color or NOTIFY_COLOR)
+        ok = await self._deliver_notification(title, message, icon or NOTIFY_ICON, color or NOTIFY_COLOR,
+                                              **({"extra": extra} if extra else {}))
         if ok:
             if on_delivered:
                 try:
@@ -1844,7 +1848,7 @@ class ChargingEngine:
                 except Exception:  # bookkeeping must not undo a delivered message
                     _LOGGER.exception("notification bookkeeping failed")
         elif retry and self._notify_configured():
-            task = asyncio.create_task(self._retry_notification(title, message, icon, color, on_delivered))
+            task = asyncio.create_task(self._retry_notification(title, message, icon, color, on_delivered, extra))
             self._notify_tasks.add(task)
             task.add_done_callback(self._notify_tasks.discard)
         return ok
@@ -1854,11 +1858,14 @@ class ChargingEngine:
         return bool(str(st.get("notify_targets") or "").strip() and str(st.get("ha_url") or "").strip()
                     and str(st.get("ha_token") or "").strip())
 
-    async def _retry_notification(self, title: str, message: str, icon: str | None, color: str | None, on_delivered: Any) -> None:
+    async def _retry_notification(self, title: str, message: str, icon: str | None, color: str | None, on_delivered: Any,
+                                  extra: dict[str, Any] | None = None) -> None:
         await asyncio.sleep(NOTIFY_RETRY_S)
-        await self._send_notification(title, message, icon=icon, color=color, retry=False, on_delivered=on_delivered)
+        await self._send_notification(title, message, icon=icon, color=color, retry=False, on_delivered=on_delivered,
+                                      extra=extra)
 
-    async def _deliver_notification(self, title: str, message: str, icon: str, color: str) -> bool:
+    async def _deliver_notification(self, title: str, message: str, icon: str, color: str,
+                                    extra: dict[str, Any] | None = None) -> bool:
         settings = self.db.get_settings()
         targets = [t.strip().removeprefix("notify.") for t in str(settings.get("notify_targets") or "").split(",") if t.strip()]
         ha_url = str(settings.get("ha_url") or "").strip().rstrip("/")
@@ -1868,7 +1875,7 @@ class ChargingEngine:
                   title=title, targets=targets, ha=bool(ha_url and ha_token))
             return False
         payload = {"title": title, "message": message,
-                   "data": {"notification_icon": icon, "notification_icon_color": "white", "color": color}}
+                   "data": {"notification_icon": icon, "notification_icon_color": "white", "color": color, **(extra or {})}}
         all_ok = True
         for target in targets:
             try:
@@ -2102,6 +2109,9 @@ class ChargingEngine:
                 v, self.prices.slots, now_local, recent_trips=v_trips, weather_by_date=weather_by_date
             )
             plan_info = self._plan_vehicle(v, now_local, commute_advice=commute_advice)
+            if self._apply_cheap_fill(v, plan_info, now_local):
+                plan_info = self._plan_vehicle(v, now_local, commute_advice=commute_advice)
+            cheap_fill = self._cheap_fill_suggestion(v, plan_info, commute_advice, now_local)
             self._log_plan(v, plan_info)
             if (
                 commute_advice
@@ -2199,6 +2209,8 @@ class ChargingEngine:
                 "telemetry": v_tel_now,
                 "active_trip_route": (self._active_trips.get(v["id"]) or {}).get("route") or [],
                 "commute_advice": commute_advice,
+                "cheap_fill": cheap_fill,
+                "cheap_fill_pending": self._cheap_fill_pending(v["id"]),
             }
 
         for v in vehicles_list:  # evening warning / morning receipt (per car setting, one message per event)
@@ -2206,6 +2218,7 @@ class ChargingEngine:
                 lv = live_vehicles.get(v["id"])
                 if lv is not None:
                     await self._check_night_notifications({**v, "charging": lv.get("charging", v.get("charging"))}, lv, now)
+                    await self._check_cheap_fill_notification(v, lv.get("cheap_fill"), now)
             except Exception as exc:  # a message must never stop the charging control
                 _LOGGER.warning("Night notification check failed for %s: %s", v.get("name"), exc)
 
@@ -3226,12 +3239,137 @@ class ChargingEngine:
             **self._honest_status(v, mode, eff_target, deadline, blocks, now_local, power_kw),
         }
 
+    # ---------------------------------------------------------------- "Fyld op når det er billigt" (a suggestion only)
+    def _cheap_fill_pending(self, vid: str) -> dict[str, Any] | None:
+        p = self._safe_get(f"cheap_fill_pending:{vid}")
+        return p if isinstance(p, dict) and p.get("night") and p.get("target_soc") is not None else None
+
+    def _cheap_fill_answers(self, vid: str) -> dict[str, Any]:
+        a = self._safe_get(f"cheap_fill_answer:{vid}")
+        return a if isinstance(a, dict) else {}
+
+    def _cheap_fill_suggestion(self, v: dict[str, Any], plan_info: dict[str, Any], commute_advice: Any,
+                               now_local: datetime) -> dict[str, Any] | None:
+        """The current suggestion for this car (None when there is none, or it was answered). Never changes anything."""
+        try:
+            if not isinstance(commute_advice, dict) or not commute_advice.get("enabled"):
+                return None
+            if str(v.get("charge_mode") or "") in ("off", "pause", "manual") or plan_info.get("one_time_active"):
+                return None
+            st = self.db.get_settings()
+            min_kr = float(st.get("cheap_fill_min_kr") or 10.0)
+            min_pct = float(st.get("cheap_fill_min_pct") or 20.0)
+            normal = float(plan_info.get("effective_target_soc") or v.get("target_soc") or 80.0)
+            pending = self._cheap_fill_pending(v["id"])
+            if pending and pending.get("applied"):
+                return None  # this night's fill is already running
+            sug = cheap_fill_core.suggest(v, commute_advice.get("days") or [], self.prices.slots, now_local, normal,
+                                          min_kr=min_kr, min_pct=min_pct,
+                                          power_kw=float(plan_info.get("plan_power_kw") or 11.0))
+            if not sug:
+                return None
+            answer = self._cheap_fill_answers(v["id"]).get(sug["night"])
+            if answer == "no":
+                return None
+            sug["accepted"] = answer == "yes"
+            return sug
+        except Exception as exc:  # a suggestion must never stop the charging control
+            _LOGGER.warning("Cheap fill suggestion failed for %s: %s", v.get("name"), exc)
+            return None
+
+    def _apply_cheap_fill(self, v: dict[str, Any], plan_info: dict[str, Any], now_local: datetime) -> bool:
+        """An accepted fill becomes this time's target (session_target_soc) once the car is plugged in on the day of
+        the cheap night. Only ever raises the target; expires after that night; done when the car has it."""
+        vid = v["id"]
+        p = self._cheap_fill_pending(vid)
+        if not p:
+            return False
+        try:
+            until = datetime.fromisoformat(str(p["until"]))
+            target = float(p["target_soc"])
+            start = cheap_fill_core.apply_from(str(p["night"]), LOCAL_TZ)
+        except (KeyError, TypeError, ValueError):
+            self._safe_archive(f"cheap_fill_pending:{vid}", None)
+            return False
+        soc = v.get("soc")
+        if now_local >= until or (soc is not None and float(soc) >= target - 0.5):
+            self._safe_archive(f"cheap_fill_pending:{vid}", None)
+            event("decision", f"{v.get('name')}: billig opfyldning {'er nået' if now_local < until else 'er udløbet'}",
+                  vehicle_id=vid, night=p["night"], target=target)
+            return False
+        if not v.get("plugged") or now_local < start or plan_info.get("one_time_active"):
+            return False
+        if v.get("session_target_soc") is not None:
+            return False  # the user chose a target for this time already: left alone
+        if target <= float(plan_info.get("effective_target_soc") or 0.0) + 0.5:
+            return False  # never lower (or "change" to the same) target
+        self.db.save_vehicle({"session_target_soc": target}, vid)
+        v["session_target_soc"] = target
+        self._safe_archive(f"cheap_fill_pending:{vid}", {**p, "applied": True})
+        event("decision", f"{v.get('name')}: billig opfyldning – mål denne gang {round(target)} % "
+              f"(normalt {round(float(plan_info.get('effective_target_soc') or 0))} %)",
+              vehicle_id=vid, night=p["night"], target=target)
+        return True
+
+    async def answer_cheap_fill(self, vid: str, night: str, yes: bool) -> dict[str, Any]:
+        """The user's answer ("Ja, lad op" / "Nej tak"). Yes stores the fill as pending for that night; it is applied
+        when the car is plugged in. No changes nothing (the suggestion is just not shown again for that night)."""
+        lv = (self.live_state.get("vehicles") or {}).get(vid) or {}
+        sug = lv.get("cheap_fill") if isinstance(lv.get("cheap_fill"), dict) else None
+        answers = {k: a for k, a in self._cheap_fill_answers(vid).items() if k >= (datetime.now(UTC).astimezone(LOCAL_TZ).date()
+                                                                                  - timedelta(days=7)).isoformat()}
+        answers[night] = "yes" if yes else "no"
+        self._safe_archive(f"cheap_fill_answer:{vid}", answers)
+        if not yes:
+            event("decision", f"{lv.get('name') or vid}: billig opfyldning – nej tak", vehicle_id=vid, night=night)
+            return {"ok": True, "pending": self._cheap_fill_pending(vid)}
+        if not sug or sug.get("night") != night:
+            return {"ok": False, "error": "Forslaget gælder ikke længere"}
+        pend = {"night": night, "target_soc": float(sug["target_soc"]), "until": sug["until"], "applied": False}
+        self._safe_archive(f"cheap_fill_pending:{vid}", pend)
+        event("decision", f"{lv.get('name') or vid}: billig opfyldning – ja, lad op til {sug['target_soc']} % "
+              f"natten {night}", vehicle_id=vid, night=night, target=sug["target_soc"])
+        return {"ok": True, "pending": pend}
+
+    async def _check_cheap_fill_notification(self, v: dict[str, Any], sug: dict[str, Any] | None, now: datetime) -> None:
+        """One push per cheap night per car (setting notify_cheap_fill, default on). Quiet 22:30-07:00, except for
+        tonight's night before its window."""
+        if not sug or sug.get("accepted") or not v.get("notify_cheap_fill", True):
+            return
+        vid, key = v["id"], f"cheap_fill:{sug['night']}"
+        if self._already_told(vid, key):
+            return
+        now_local = now.astimezone(LOCAL_TZ)
+        hm = now_local.hour * 60 + now_local.minute
+        if hm >= 22 * 60 + 30 or hm < 7 * 60:
+            try:
+                ws = datetime.fromisoformat(str(sug.get("window_start")))
+            except (TypeError, ValueError):
+                return
+            if not (sug.get("tonight") and hm >= 12 * 60 and now_local < ws):
+                return
+        car = v.get("name") or "Bilen"
+        tag = f"evl_cheap_fill_{vid}"
+        extra: dict[str, Any] = {
+            "tag": tag,
+            "actions": [
+                {"action": f"EVL_CHEAP_FILL_YES|{vid}|{sug['night']}", "title": "Ja, lad op"},
+                {"action": f"EVL_CHEAP_FILL_NO|{vid}|{sug['night']}", "title": "Nej tak"},
+            ],
+        }
+        web = str(self.db.get_settings().get("web_url") or "").strip().rstrip("/")
+        if web:
+            extra["url"] = extra["clickAction"] = f"{web}/?cheap_fill={vid}"
+        await self._notify_once(vid, key, f"{car}: billig strøm", sug["text"], CHEAP_FILL_ICON, CHEAP_FILL_COLOR,
+                                extra=extra)
+
     # ---------------------------------------------------------------- notifications about the night (per car, default on)
     @staticmethod
     def _dk(x: float, dec: int = 1) -> str:
         return f"{x:.{dec}f}".replace(".", ",")
 
-    async def _notify_once(self, vid: str, key: str, title: str, message: str, icon: str, color: str) -> None:
+    async def _notify_once(self, vid: str, key: str, title: str, message: str, icon: str, color: str,
+                           extra: dict[str, Any] | None = None) -> None:
         """At most one message per car and event. Persisted only when delivered; one retry if it failed."""
         mark = (vid, key)
         if mark in self._notif_seen:
@@ -3239,7 +3377,7 @@ class ChargingEngine:
         self._notif_seen.add(mark)
         archive_key = f"notif_sent:{vid}"
         await self._send_notification(
-            title, message, icon=icon, color=color,
+            title, message, icon=icon, color=color, **({"extra": extra} if extra else {}),
             on_delivered=lambda: self._safe_archive(archive_key, {**(self._safe_get(archive_key) or {}), key: True}))
 
     def _safe_get(self, key: str) -> Any:

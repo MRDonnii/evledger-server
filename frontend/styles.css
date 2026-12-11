@@ -2285,6 +2285,8 @@ body { min-height: 100vh; background-repeat: no-repeat !important; background-at
   background: rgba(52,211,153,.12); border: 1px solid rgba(52,211,153,.4); animation: chkIn .35s cubic-bezier(.2,.8,.2,1) both; }
 .plan-ready .pr-main { font-size: 1.05rem; font-weight: 800; line-height: 1.3; }
 .plan-ready .pr-car { font-size: .78rem; color: var(--muted); }
+.plan-ready.cheap-fill { background: rgba(22,163,74,.10); border-color: rgba(22,163,74,.45); }
+.plan-ready.cheap-fill .pr-note { color: var(--muted); font-weight: 500; }
 .plan-ready.short { background: rgba(249,115,22,.12); border-color: rgba(249,115,22,.5); }
 .plan-ready .pr-note { margin-top: 3px; font-size: .86rem; font-weight: 600; color: #ea580c; }
 @media (max-width: 640px) { .chk-card .chk-btns { width: 100%; justify-content: flex-end; } }

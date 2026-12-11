@@ -421,7 +421,7 @@ function renderDashboard() {
                 </div>
                 <div style="display:flex;gap:6px;align-items:center;flex-wrap:wrap;margin-top:6px;font-size:11px;color:var(--tx-94a3b8)">
                   <span>Beskeder:</span>
-                  ${[["notify_morning_receipt", "🌅 Morgenkvittering"], ["notify_evening_warning", "🌙 Advarsel om aftenen"]].map(([k, lbl]) => { const on = !(v[k] === 0 || v[k] === false); return `<button type="button" class="dep-chip ${on ? "active" : ""}" style="padding:2px 7px;font-size:10.5px" title="${on ? "Slået til – tryk for at slå fra" : "Slået fra – tryk for at slå til"}" onclick="updateVehicleField('${v.id}', {${k}:${on ? "false" : "true"}})">${lbl} ${on ? "til" : "fra"}</button>`; }).join("")}
+                  ${[["notify_morning_receipt", "🌅 Morgenkvittering"], ["notify_evening_warning", "🌙 Advarsel om aftenen"], ["notify_cheap_fill", "🐷 Billig strøm"]].map(([k, lbl]) => { const on = !(v[k] === 0 || v[k] === false); return `<button type="button" class="dep-chip ${on ? "active" : ""}" style="padding:2px 7px;font-size:10.5px" title="${on ? "Slået til – tryk for at slå fra" : "Slået fra – tryk for at slå til"}" onclick="updateVehicleField('${v.id}', {${k}:${on ? "false" : "true"}})">${lbl} ${on ? "til" : "fra"}</button>`; }).join("")}
                 </div>
               `;
             })()}
@@ -717,8 +717,44 @@ function renderPlanReady() {
       <div><div class="pr-car">${escapeHtml(v.name || "Bilen")}</div>
       <div class="pr-main">${escapeHtml(v.ready_text)}</div>
       ${short ? `<div class="pr-note">Bilen når ikke målet${lack}.</div>` : ""}</div></div>`;
+  }).join("") + renderCheapFill();
+}
+
+// ---------------------------------------------------------------- "Fyld op når det er billigt" (kun et forslag)
+function renderCheapFill() {
+  const vs = Object.values(state?.vehicles || {});
+  return vs.map((v) => {
+    const cf = v.cheap_fill;
+    const pend = v.cheap_fill_pending;
+    if (pend && (!cf || cf.accepted)) {
+      return `<div class="plan-ready cheap-fill">
+        <span style="font-size:1.4rem">🐷</span>
+        <div><div class="pr-car">${escapeHtml(v.name || "Bilen")}</div>
+        <div class="pr-main">Billig opfyldning valgt: ${Math.round(Number(pend.target_soc))} % ${pend.applied ? "i nat" : "– sæt bilen til inden natten"}</div>
+        <div class="pr-note">Kun denne gang. Bagefter gælder det normale mål igen.</div></div></div>`;
+    }
+    if (!cf || cf.accepted) return "";
+    return `<div class="plan-ready cheap-fill">
+      <span style="font-size:1.4rem">🐷</span>
+      <div style="flex:1"><div class="pr-car">${escapeHtml(v.name || "Bilen")} · billig strøm</div>
+      <div class="pr-main">${escapeHtml(cf.text)}</div>
+      ${cf.estimated ? `<div class="pr-note">Priserne for de senere dage er skønnet.</div>` : ""}
+      <div style="display:flex;gap:8px;margin-top:8px">
+        <button type="button" class="btn small primary" onclick="answerCheapFill('${v.id}', '${cf.night}', true)">Ja, lad op</button>
+        <button type="button" class="btn small ghost" onclick="answerCheapFill('${v.id}', '${cf.night}', false)">Nej tak</button>
+      </div></div></div>`;
   }).join("");
 }
+
+window.answerCheapFill = async (vid, night, yes) => {
+  try {
+    const r = await api(`/api/vehicles/${vid}/cheap-fill`, { method: "POST", body: JSON.stringify({ night, answer: yes ? "yes" : "no" }) });
+    if (r && r.ok === false) alert(r.error || "Forslaget gælder ikke længere.");
+  } catch (e) {
+    alert(e.message || "Kunne ikke gemme svaret.");
+  }
+  await refreshAll();
+};
 
 function renderHeroCockpit() {
   const heroEl = document.getElementById("hero-cockpit");

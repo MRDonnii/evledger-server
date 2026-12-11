@@ -29,6 +29,16 @@
   .card h2 { font-size:13px; text-transform:uppercase; letter-spacing:.06em; color:var(--mut); margin:0 0 12px; font-weight:700; }
   @media (min-width: 900px) { .c4 { grid-column:span 4; } .c6 { grid-column:span 6; } .c8 { grid-column:span 8; } }
   @media (min-width: 720px) and (max-width: 899px) { .c6 { grid-column:span 6; } }
+
+  .stt { margin-top:12px; display:grid; gap:6px; }
+  .stt .row { display:flex; gap:10px; align-items:flex-start; padding:8px 10px; border-radius:10px; background:var(--card2); border:1px solid var(--line);
+              animation:rise .35s cubic-bezier(.2,.8,.2,1) both; font-size:14px; }
+  .stt .row b { font-weight:700; }
+  .stt .row .ic { flex:none; width:20px; height:20px; border-radius:50%; display:grid; place-items:center; font-size:12px; font-weight:800; color:#fff; background:var(--accent); }
+  .stt .row.warning .ic { background:var(--warn); } .stt .row.error .ic { background:var(--danger); }
+  .stt .sum { font-weight:700; margin-bottom:2px; } .stt .sum.warning { color:var(--warn); } .stt .sum.error { color:var(--danger); }
+  .stbtn { font:inherit; font-weight:700; padding:9px 14px; border-radius:10px; border:1px solid var(--line); background:var(--card2); color:var(--fg); cursor:pointer; }
+  .stbtn:hover { border-color:var(--accent); } .stbtn[disabled] { opacity:.6; cursor:wait; }
   @keyframes rise { from { opacity:0; transform:translateY(10px); } to { opacity:1; transform:none; } }
   .card:nth-child(2) { animation-delay:.04s } .card:nth-child(3) { animation-delay:.08s } .card:nth-child(4) { animation-delay:.12s }
   .card:nth-child(5) { animation-delay:.16s } .card:nth-child(6) { animation-delay:.2s } .card:nth-child(7) { animation-delay:.24s }
@@ -229,6 +239,22 @@ async function api(url, opts) {
   return body;
 }
 
+
+let selfTest = null, selfBusy = false;
+function selfTestHtml() {
+  if (!selfTest) return "";
+  const ic = { ok: "✓", warning: "!", error: "×" };
+  return `<div class="stt"><div class="sum ${selfTest.status}">${esc(selfTest.summary)}</div>${selfTest.lines.map((l) =>
+    `<div class="row ${l.status}"><span class="ic">${ic[l.status] || "?"}</span><span><b>${esc(l.area)} · ${esc(l.name)}</b><br>${esc(l.text)}</span></div>`).join("")}</div>`;
+}
+document.addEventListener("click", async (e) => {
+  if (!e.target.closest("[data-selftest]") || selfBusy) return;
+  selfBusy = true; render();
+  try { selfTest = await api("/api/selftest", { method: "POST", body: "{}" }); }
+  catch (err) { toast(err.message, true); }
+  selfBusy = false; render();
+});
+
 async function loadChargers() {
   const all = await api("/api/chargers");
   chargers = all.filter((c) => c.driver === "zaptec");
@@ -347,6 +373,13 @@ function render() {
         <dt>Genstart ved laderfejl</dt><dd>${d.auto_restart ? '<span class="pill green">Til</span>' : '<span class="pill">Fra</span>'}</dd>
       </dl>
       <p class="note">Genstart ved laderfejl slås til under Indstillinger → Styring. Den bruges kun ved fejl i laderen, højst én gang pr. tilslutning, aldrig ved fejl i bilen.</p>
+    </section>
+
+    <section class="card">
+      <h2>Test opsætning</h2>
+      <p class="note" style="margin-top:0">Tjekker laderen, bilen, elpriserne, husmåleren og sikringen på cirka 10 sekunder. Testen kun læser – den sender ingen kommandoer til laderen eller bilen.</p>
+      <button class="stbtn" data-selftest ${selfBusy ? "disabled" : ""}>${selfBusy ? "Tester…" : "Test opsætning"}</button>
+      ${selfTestHtml()}
     </section>
 
     <section class="card">

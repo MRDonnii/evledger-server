@@ -5,9 +5,10 @@ import json
 import os
 import sqlite3
 import uuid
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
+from zoneinfo import ZoneInfo
 
 from backend.catalog import load_ev_models
 from backend.crypto import SecretBox
@@ -63,6 +64,9 @@ def lookup_ev_model(model_key: str) -> dict[str, Any]:
 
 def utcnow_iso() -> str:
     return datetime.now(UTC).isoformat()
+
+
+LOCAL_TZ = ZoneInfo("Europe/Copenhagen")  # the household's day: "today" and "this month" are Danish local time (with DST)
 
 
 class Database:
@@ -159,6 +163,14 @@ class Database:
                     enabled INTEGER NOT NULL DEFAULT 1,
                     created_at TEXT NOT NULL
                 );
+                CREATE TABLE IF NOT EXISTS charge_energy (
+                    session_id TEXT NOT NULL,
+                    vehicle_id TEXT,
+                    bucket TEXT NOT NULL,
+                    kwh REAL NOT NULL DEFAULT 0,
+                    cost REAL NOT NULL DEFAULT 0,
+                    PRIMARY KEY (session_id, bucket)
+                );
                 CREATE TABLE IF NOT EXISTS charge_sessions (
                     id TEXT PRIMARY KEY,
                     vehicle_id TEXT,
@@ -224,6 +236,8 @@ class Database:
                 ("vehicles", "bonus_soc", "REAL"),
                 ("vehicles", "priority", "INTEGER NOT NULL DEFAULT 1"),
                 ("vehicles", "session_target_soc", "REAL"),
+                ("vehicles", "notify_morning_receipt", "INTEGER NOT NULL DEFAULT 1"),
+                ("vehicles", "notify_evening_warning", "INTEGER NOT NULL DEFAULT 1"),
                 ("chargers", "template_id", "TEXT NOT NULL DEFAULT ''"),
                 ("chargers", "circuit_id", "TEXT"),
                 ("chargers", "priority", "INTEGER NOT NULL DEFAULT 1"),
@@ -345,7 +359,7 @@ class Database:
                         row[json_col] = {}
                 else:
                     row[json_col] = {}
-        for bool_col in ("nmc_top_up", "plugged", "charging", "supports_phase_switch", "enabled", "battery_grid_lock", "week_plan_enabled"):
+        for bool_col in ("nmc_top_up", "plugged", "charging", "supports_phase_switch", "enabled", "battery_grid_lock", "week_plan_enabled", "notify_morning_receipt", "notify_evening_warning"):
             if bool_col in row:
                 row[bool_col] = bool(row[bool_col])
         return row
@@ -425,6 +439,8 @@ class Database:
                 else (float(data["bonus_soc"]) if "bonus_soc" in data else (existing.get("bonus_soc") if existing else None))
             ),
             "priority": int(data.get("priority", existing.get("priority", 1) if existing else 1) or 1),
+            "notify_morning_receipt": int(bool(data.get("notify_morning_receipt", existing.get("notify_morning_receipt", 1) if existing else 1))),
+            "notify_evening_warning": int(bool(data.get("notify_evening_warning", existing.get("notify_evening_warning", 1) if existing else 1))),
             "session_target_soc": (
                 None if ("session_target_soc" in data and data["session_target_soc"] in ("", None))
                 else (float(data["session_target_soc"]) if "session_target_soc" in data else (existing.get("session_target_soc") if existing else None))
@@ -561,6 +577,19 @@ class Database:
             conn.execute(f"INSERT OR REPLACE INTO charge_sessions ({cols}) VALUES ({placeholders})", list(row.values()))
         return self.get_row("charge_sessions", sid) or row
 
+    def add_energy(self, session_id: str, vehicle_id: str | None, when: datetime, kwh: float, cost: float) -> None:
+        """Book energy on the quarter of the hour it was used in (UTC quarter start), so days and prices stay right."""
+        if kwh <= 0 and cost <= 0:
+            return
+        w = when.astimezone(UTC)
+        bucket = w.replace(minute=(w.minute // 15) * 15, second=0, microsecond=0).isoformat()
+        with self.connect() as conn:
+            conn.execute(
+                """INSERT INTO charge_energy (session_id, vehicle_id, bucket, kwh, cost) VALUES (?, ?, ?, ?, ?)
+                   ON CONFLICT(session_id, bucket) DO UPDATE SET kwh = kwh + excluded.kwh, cost = cost + excluded.cost""",
+                (session_id, vehicle_id, bucket, float(kwh), float(cost)),
+            )
+
     def list_sessions(self, limit: int = 500) -> list[dict[str, Any]]:
         with self.connect() as conn:
             rows = conn.execute(
@@ -641,6 +670,7 @@ class Database:
 
             keep: list[dict[str, Any]] = []
             delete_ids: list[str] = []
+            merge_into: dict[str, str] = {}
             dropped = 0
             merged_count = 0
 
@@ -692,6 +722,7 @@ class Database:
                     if s.get("avg_co2_g") is not None and prev.get("avg_co2_g") is None:
                         prev["avg_co2_g"] = s["avg_co2_g"]
                     prev["_dirty"] = True
+                    merge_into[s["id"]] = prev["id"]
                     delete_ids.append(s["id"])
                     merged_count += 1
                 else:
@@ -705,7 +736,16 @@ class Database:
                         "deleted_rows": [s for s in sessions if s["id"] in set(delete_ids)],
                     },
                 )
+            for did, keep_id in merge_into.items():
+                # the merged session keeps the energy bookings of the sessions it swallowed
+                conn.execute(
+                    """INSERT INTO charge_energy (session_id, vehicle_id, bucket, kwh, cost)
+                       SELECT ?, vehicle_id, bucket, kwh, cost FROM charge_energy WHERE session_id = ?
+                       ON CONFLICT(session_id, bucket) DO UPDATE SET kwh = kwh + excluded.kwh, cost = cost + excluded.cost""",
+                    (keep_id, did),
+                )
             for did in delete_ids:
+                conn.execute("DELETE FROM charge_energy WHERE session_id = ?", (did,))
                 conn.execute("DELETE FROM charge_sessions WHERE id = ?", (did,))
             for row in keep:
                 if row.pop("_dirty", False):
@@ -1118,13 +1158,18 @@ class Database:
         }
 
     def history_summary(self) -> dict[str, Any]:
-        now_local = datetime.now(UTC).astimezone()
+        now_local = datetime.now(UTC).astimezone(LOCAL_TZ)
         day_prefix = now_local.strftime("%Y-%m-%d")
         month_prefix = now_local.strftime("%Y-%m")
         with self.connect() as conn:
             sc = conn.execute("SELECT COUNT(*) AS n, COALESCE(SUM(kwh),0) AS kwh, COALESCE(SUM(cost),0) AS cost FROM charge_sessions").fetchone()
             tc = conn.execute("SELECT COUNT(*) AS n, COALESCE(SUM(distance_km),0) AS km, MAX(end_odometer_km) AS odo FROM trips").fetchone()
-            dt_row = conn.execute("SELECT COALESCE(SUM(distance_km),0) AS km FROM trips WHERE started_at LIKE ?", (day_prefix + "%",)).fetchone()
+            dt_row = {"km": sum(
+                float(t["distance_km"] or 0.0)
+                for t in conn.execute("SELECT started_at, distance_km FROM trips WHERE started_at >= ?",
+                                      ((now_local - timedelta(days=2)).astimezone(UTC).strftime("%Y-%m-%d"),)).fetchall()
+                if (self._parse_iso_dt(t["started_at"]) or datetime.min.replace(tzinfo=UTC)).astimezone(LOCAL_TZ).strftime("%Y-%m-%d") == day_prefix
+            )}
             miss_row = conn.execute("SELECT COUNT(*) AS n FROM charge_sessions WHERE kwh > 0.1 AND (cost IS NULL OR cost <= 0)").fetchone()
             lt_row = conn.execute(
                 "SELECT distance_km, started_at, ended_at, start_soc, end_soc, outside_temp_c FROM trips ORDER BY started_at DESC LIMIT 1"
@@ -1446,58 +1491,64 @@ class Database:
         }
 
     def session_stats(self) -> dict[str, Any]:
-        """Aggregate charging kWh and cost for today, this month, this year, and all-time."""
-        now_local = datetime.now(UTC).astimezone()
+        """Aggregate charging kWh and cost for today, this month, this year, and all-time (Danish local days).
+
+        Energy is counted on the day it was used (booked per quarter in charge_energy), not on the day the session
+        started: a night charge that began the evening before belongs to the morning it ran in. Sessions without
+        bookings (older data) fall back to their start time, in local time.
+        """
+        now_local = datetime.now(UTC).astimezone(LOCAL_TZ)
         day_prefix = now_local.strftime("%Y-%m-%d")
         month_prefix = now_local.strftime("%Y-%m")
         year_prefix = now_local.strftime("%Y")
-        totals = {
-            "energy_today_kwh": 0.0,
-            "cost_today": 0.0,
-            "energy_month_kwh": 0.0,
-            "cost_month": 0.0,
-            "energy_year_kwh": 0.0,
-            "cost_year": 0.0,
-            "energy_total_kwh": 0.0,
-            "cost_total": 0.0,
-        }
+
+        def blank() -> dict[str, float]:
+            return {"energy_today_kwh": 0.0, "cost_today": 0.0, "energy_month_kwh": 0.0, "cost_month": 0.0,
+                    "energy_year_kwh": 0.0, "cost_year": 0.0, "energy_total_kwh": 0.0, "cost_total": 0.0}
+
+        totals = blank()
         per_vehicle: dict[str, dict[str, float]] = {}
+
+        def add(vid: str, local_day: str, kwh: float, cost: float) -> None:
+            targets = [totals] + ([per_vehicle.setdefault(vid, blank())] if vid else [])
+            for t in targets:
+                t["energy_total_kwh"] += kwh
+                t["cost_total"] += cost
+                if local_day.startswith(year_prefix):
+                    t["energy_year_kwh"] += kwh
+                    t["cost_year"] += cost
+                if local_day.startswith(month_prefix):
+                    t["energy_month_kwh"] += kwh
+                    t["cost_month"] += cost
+                if local_day.startswith(day_prefix):
+                    t["energy_today_kwh"] += kwh
+                    t["cost_today"] += cost
+
+        def to_local(ts_raw: Any) -> str:
+            dt = self._parse_iso_dt(str(ts_raw or ""))
+            return dt.astimezone(LOCAL_TZ).strftime("%Y-%m-%d") if dt else str(ts_raw or "")
+
         with self.connect() as conn:
-            rows = conn.execute("SELECT vehicle_id, started_at, kwh, cost FROM charge_sessions").fetchall()
+            rows = conn.execute("SELECT id, vehicle_id, started_at, kwh, cost FROM charge_sessions").fetchall()
+            booked = conn.execute(
+                "SELECT session_id, bucket, SUM(kwh) AS kwh, SUM(cost) AS cost FROM charge_energy GROUP BY session_id, bucket"
+            ).fetchall()
+        by_sess: dict[str, list[Any]] = {}
+        for b in booked:
+            by_sess.setdefault(b["session_id"], []).append(b)
         for r in rows:
-            ts = str(r["started_at"] or "")
             kwh = float(r["kwh"] or 0.0)
             cost = float(r["cost"] or 0.0)
             vid = str(r["vehicle_id"] or "")
-            totals["energy_total_kwh"] += kwh
-            totals["cost_total"] += cost
-            if ts.startswith(year_prefix):
-                totals["energy_year_kwh"] += kwh
-                totals["cost_year"] += cost
-            if ts.startswith(month_prefix):
-                totals["energy_month_kwh"] += kwh
-                totals["cost_month"] += cost
-            if ts.startswith(day_prefix):
-                totals["energy_today_kwh"] += kwh
-                totals["cost_today"] += cost
-            if vid:
-                pv = per_vehicle.setdefault(vid, {
-                    "energy_today_kwh": 0.0, "cost_today": 0.0,
-                    "energy_month_kwh": 0.0, "cost_month": 0.0,
-                    "energy_year_kwh": 0.0, "cost_year": 0.0,
-                    "energy_total_kwh": 0.0, "cost_total": 0.0,
-                })
-                pv["energy_total_kwh"] += kwh
-                pv["cost_total"] += cost
-                if ts.startswith(year_prefix):
-                    pv["energy_year_kwh"] += kwh
-                    pv["cost_year"] += cost
-                if ts.startswith(month_prefix):
-                    pv["energy_month_kwh"] += kwh
-                    pv["cost_month"] += cost
-                if ts.startswith(day_prefix):
-                    pv["energy_today_kwh"] += kwh
-                    pv["cost_today"] += cost
+            b_kwh = b_cost = 0.0
+            for b in by_sess.get(r["id"], []):
+                add(vid, to_local(b["bucket"]), float(b["kwh"]), float(b["cost"]))
+                b_kwh += float(b["kwh"])
+                b_cost += float(b["cost"])
+            # what the bookings do not cover (older data, or a session that began before bookings existed)
+            rest_kwh, rest_cost = kwh - b_kwh, cost - b_cost
+            if abs(rest_kwh) > 0.0005 or abs(rest_cost) > 0.005:
+                add(vid, to_local(r["started_at"]), rest_kwh, rest_cost)
         for k in totals:
             totals[k] = round(totals[k], 2)
         for pv in per_vehicle.values():

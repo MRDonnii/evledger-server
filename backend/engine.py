@@ -2999,7 +2999,11 @@ class ChargingEngine:
                     active["_solar_kwh"] = float(active.get("_solar_kwh", 0.0)) + delta_kwh * solar_frac
                     active["kwh"] = round(float(active.get("kwh", 0.0)) + delta_kwh, 3)
                     grid_kwh = delta_kwh * (1.0 - solar_frac)
-                    delta_cost = grid_kwh * (price_now or 0.0)
+                    if price_now is not None:
+                        active["_last_price"] = float(price_now)
+                    # No price covers now (stale/missing feed): use the last known price rather than 0 kr.
+                    unit = price_now if price_now is not None else active.get("_last_price")
+                    delta_cost = grid_kwh * float(unit or 0.0)
                     active["cost"] = round(float(active.get("cost", 0.0)) + delta_cost, 2)
                     active["solar_share_pct"] = round((active["_solar_kwh"] / max(active["kwh"], 1e-6)) * 100.0, 1)
                     active["avg_co2_g"] = co2_now

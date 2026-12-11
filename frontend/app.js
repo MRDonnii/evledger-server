@@ -419,6 +419,10 @@ function renderDashboard() {
                     ${[1, 2, 3].map((pr) => `<button type="button" class="dep-chip ${Number(v.priority || 1) === pr ? "active" : ""}" style="padding:2px 7px;font-size:10.5px" onclick="updateVehicleField('${v.id}', {priority:${pr}})">P${pr}</button>`).join("")}
                   </div>
                 </div>
+                <div style="display:flex;gap:6px;align-items:center;flex-wrap:wrap;margin-top:6px;font-size:11px;color:var(--tx-94a3b8)">
+                  <span>Beskeder:</span>
+                  ${[["notify_morning_receipt", "🌅 Morgenkvittering"], ["notify_evening_warning", "🌙 Advarsel om aftenen"]].map(([k, lbl]) => { const on = !(v[k] === 0 || v[k] === false); return `<button type="button" class="dep-chip ${on ? "active" : ""}" style="padding:2px 7px;font-size:10.5px" title="${on ? "Slået til – tryk for at slå fra" : "Slået fra – tryk for at slå til"}" onclick="updateVehicleField('${v.id}', {${k}:${on ? "false" : "true"}})">${lbl} ${on ? "til" : "fra"}</button>`; }).join("")}
+                </div>
               `;
             })()}
           </div>

@@ -50,6 +50,7 @@ from .drivers.solar_meters import (
 )
 from .drivers.vehicles import TeslaFleetDriver, TeslaOwnerReadOnlyDriver
 from .engine import ChargingEngine
+from .remote_access import RemoteAccess, request_via_tailscale
 from .core import checks as setup_checks
 from .core.eventlog import event as log_event, format_text as format_events, read_events, setup_logging
 
@@ -66,6 +67,7 @@ current_user, require_admin = make_auth_deps(auth)
 ocpp_port = int(os.environ.get("EVLEDGER_OCPP_PORT", db.get_settings().get("ocpp_port", "8887")))
 ocpp_server = OcppCentralSystem(port=ocpp_port)
 engine = ChargingEngine(db, ocpp_server)
+remote_access = RemoteAccess(db)
 
 
 @asynccontextmanager
@@ -73,9 +75,11 @@ async def lifespan(app: FastAPI):
     log_event("startup", "EV Ledger starter", version="0.25.41")
     await ocpp_server.start()
     await engine.start()
+    await remote_access.autostart()  # opt-in Tailscale; never blocks or touches charging
     try:
         yield
     finally:
+        await remote_access.shutdown()
         await engine.stop()
         await ocpp_server.stop()
 
@@ -84,6 +88,13 @@ app = FastAPI(title="EV Ledger Server", version="0.25.41", lifespan=lifespan)
 
 _agent_log = RingLogHandler()
 logging.getLogger().addHandler(_agent_log)
+
+
+@app.middleware("http")
+async def mark_tailscale_requests(request: Request, call_next):
+    """Requests through our local `tailscale serve` proxy are marked (login rules are unchanged)."""
+    request.state.via_tailscale = request_via_tailscale(request)
+    return await call_next(request)
 
 
 @app.middleware("http")
@@ -571,6 +582,32 @@ async def api_check_undo(payload: dict[str, Any], user: dict = Depends(current_u
 async def api_selftest(_: dict = Depends(current_user)) -> dict[str, Any]:
     """"Test opsætning": reads only, sends no charge commands."""
     return await setup_checks.self_test(engine)
+
+
+# --- Remote access via Tailscale (admin only) ---
+class RemoteAccessEnableRequest(BaseModel):
+    hostname: str = ""
+
+
+@app.get("/api/remote-access/status")
+def remote_access_status(_: dict = Depends(require_admin)) -> dict[str, Any]:
+    return remote_access.status()
+
+
+@app.post("/api/remote-access/enable")
+async def remote_access_enable(payload: RemoteAccessEnableRequest | None = None,
+                               _: dict = Depends(require_admin)) -> dict[str, Any]:
+    return await remote_access.enable((payload.hostname if payload else "") or None)
+
+
+@app.post("/api/remote-access/disable")
+async def remote_access_disable(_: dict = Depends(require_admin)) -> dict[str, Any]:
+    return await remote_access.disable()
+
+
+@app.post("/api/remote-access/logout")
+async def remote_access_logout(_: dict = Depends(require_admin)) -> dict[str, Any]:
+    return await remote_access.logout()
 
 
 # --- Settings ---
@@ -1383,6 +1420,10 @@ if FRONTEND_DIR.exists():
     @app.get("/log", include_in_schema=False)
     def serve_event_log_page():
         return FileResponse(FRONTEND_DIR / "log.html")
+
+    @app.get("/tailscale", include_in_schema=False)
+    def serve_tailscale_page():
+        return FileResponse(FRONTEND_DIR / "tailscale.html")
 
     @app.get("/zaptec", include_in_schema=False)
     def serve_zaptec_page():

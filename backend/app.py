@@ -2,10 +2,13 @@
 from __future__ import annotations
 
 import csv
+import hashlib
 import io
 import json
 import os
 import secrets
+import threading
+import time
 from contextlib import asynccontextmanager
 from datetime import UTC, datetime
 from pathlib import Path
@@ -21,7 +24,16 @@ from .afir_map import afir_map
 import logging
 
 from .agent_api import RingLogHandler, register_agent_routes
-from .auth import SESSION_COOKIE, AuthManager, agent_request_allowed, make_auth_deps
+from .auth import (
+    MFA_MESSAGES,
+    SESSION_COOKIE,
+    AuthManager,
+    agent_request_allowed,
+    make_auth_deps,
+    request_client_host,
+    request_is_external,
+)
+from . import twofactor
 from .catalog.car_images import resolve_default_car_image
 from .catalog import (
     catalog_summary,
@@ -146,10 +158,14 @@ async def test_ha_connection(_: dict = Depends(require_admin)) -> dict[str, Any]
 # --- Auth ---
 @app.get("/api/auth/me")
 def auth_me(request: Request) -> dict[str, Any]:
-    return {
-        "setup_required": not auth.has_users(),
-        "user": auth.resolve_request_user(request),
-    }
+    user = auth.resolve_request_user(request)
+    out: dict[str, Any] = {"setup_required": not auth.has_users(), "user": user}
+    if user and user.get("auth") == "session" and request_is_external(request):
+        block = auth.external_block(user["id"], bool(user.get("mfa")))
+        if block:  # sessionen må ikke bruges udefra endnu: frontenden beder om koden (step-up)
+            out["user"] = None
+            out["mfa"] = {"code": block, "message": MFA_MESSAGES[block], "username": user["username"]}
+    return out
 
 
 @app.post("/api/auth/setup")
@@ -163,18 +179,245 @@ def auth_setup(body: SetupRequest, response: Response) -> dict[str, Any]:
     res = auth.authenticate(body.username, body.password)
     assert res is not None
     user, token = res
-    response.set_cookie(SESSION_COOKIE, token, httponly=True, samesite="lax", max_age=14 * 86400)
+    _set_session_cookie(response, token)
     return {"user": user}
 
 
 @app.post("/api/auth/login")
-def auth_login(body: LoginRequest, response: Response) -> dict[str, Any]:
-    res = auth.authenticate(body.username, body.password)
-    if not res:
+def auth_login(body: LoginRequest, request: Request, response: Response) -> dict[str, Any]:
+    """Adgangskoden først. Udefra (se twofactor.is_external_request) kræves derefter en tofaktor-kode,
+    hvis brugeren har tofaktor: svaret er så {"mfa_required": true, "ticket": ...} uden session, og
+    koden sendes til /api/auth/login/code. Hjemmefra spørges der aldrig om en kode."""
+    user = auth.check_password(body.username, body.password)
+    if not user:
         raise HTTPException(status_code=401, detail="Forkert brugernavn eller adgangskode")
-    user, token = res
-    response.set_cookie(SESSION_COOKIE, token, httponly=True, samesite="lax", max_age=14 * 86400)
+    if request_is_external(request):
+        if auth.has_2fa(user["id"]):
+            return {"mfa_required": True, "ticket": _new_login_ticket(user["id"])}
+        if auth.require_2fa_external():
+            log_event("auth", "Login udefra afvist: tofaktor kræves, men brugeren har det ikke",
+                      level=logging.WARNING, user=user["username"], ip=_client_ip(request))
+            raise HTTPException(status_code=403, detail={"code": "mfa_setup_required",
+                                                         "message": MFA_MESSAGES["mfa_setup_required"]})
+    user, token = auth.create_session(user, mfa=False)
+    _set_session_cookie(response, token)
     return {"user": user}
+
+
+# --- Tofaktor (TOTP) ---
+# Ventende logins (adgangskoden er godkendt, koden mangler): ticket-hash -> (bruger-id, udløb).
+LOGIN_TICKET_TTL_S = 300
+_login_tickets: dict[str, tuple[str, float]] = {}
+_login_tickets_lock = threading.Lock()
+# Højst 5 forkerte koder pr. 10 min pr. bruger og pr. IP, med stigende pause mellem forsøgene.
+mfa_limiter = twofactor.AttemptLimiter(max_failures=5, window_s=600)
+
+
+class CodeRequest(BaseModel):
+    code: str
+
+
+class LoginCodeRequest(BaseModel):
+    ticket: str
+    code: str
+
+
+class Disable2faRequest(BaseModel):
+    password: str
+    code: str
+
+
+class MfaPolicyRequest(BaseModel):
+    require_2fa_external: bool
+
+
+def _set_session_cookie(response: Response, token: str) -> None:
+    response.set_cookie(SESSION_COOKIE, token, httponly=True, samesite="lax", max_age=14 * 86400)
+
+
+def _client_ip(request: Request) -> str:
+    """Bedste bud på klientens IP - kun til log og forsøgsbegrænsning, aldrig til adgang."""
+    for name in ("cf-connecting-ip", "x-forwarded-for", "x-real-ip"):
+        val = request.headers.get(name, "").split(",")[0].strip()
+        if val:
+            return val[:64]
+    return request_client_host(request) or "ukendt"
+
+
+def _new_login_ticket(user_id: str) -> str:
+    raw = secrets.token_urlsafe(24)
+    now = time.time()
+    with _login_tickets_lock:
+        for k in [k for k, (_, exp) in _login_tickets.items() if exp < now]:
+            _login_tickets.pop(k, None)
+        _login_tickets[hashlib.sha256(raw.encode()).hexdigest()] = (user_id, now + LOGIN_TICKET_TTL_S)
+    return raw
+
+
+def _ticket_user(raw: str, consume: bool = False) -> str | None:
+    key = hashlib.sha256((raw or "").encode()).hexdigest()
+    with _login_tickets_lock:
+        item = _login_tickets.get(key)
+        if not item or item[1] < time.time():
+            _login_tickets.pop(key, None)
+            return None
+        if consume:
+            _login_tickets.pop(key, None)
+        return item[0]
+
+
+def _check_code(request: Request, user_id: str, code: str) -> str:
+    """Tjek en tofaktor-kode med forsøgsbegrænsning. Giver 'totp'/'recovery' eller rejser 401/429."""
+    keys = (f"user:{user_id}", f"ip:{_client_ip(request)}")
+    wait = mfa_limiter.wait_seconds(keys)
+    if wait > 0:
+        mins = max(1, round(wait / 60)) if wait >= 60 else 0
+        msg = (f"For mange forkerte koder. Prøv igen om {mins} min." if mins
+               else f"Vent {int(wait) + 1} sekunder, og prøv igen.")
+        raise HTTPException(status_code=429, detail={"code": "mfa_rate_limited", "message": msg,
+                                                     "retry_after": int(wait) + 1})
+    kind = auth.verify_2fa_code(user_id, code)
+    if not kind:
+        mfa_limiter.record_failure(keys)
+        u = auth.get_user(user_id) or {}
+        log_event("auth", "Forkert tofaktor-kode", level=logging.WARNING,
+                  user=u.get("username", "?"), ip=_client_ip(request))
+        raise HTTPException(status_code=401, detail={"code": "mfa_invalid",
+                                                     "message": "Koden passer ikke. Prøv igen med en ny kode."})
+    mfa_limiter.reset((f"user:{user_id}",))
+    if kind == "recovery":
+        log_event("auth", "Reservekode brugt", user=(auth.get_user(user_id) or {}).get("username", "?"),
+                  ip=_client_ip(request))
+    return kind
+
+
+def session_user(request: Request) -> dict[str, Any]:
+    """Login-session uden tofaktor-tjekket udefra - kun til de endpoints, der selv laver tjekket
+    (step-up). API-nøgler kan ikke bruges her."""
+    user = auth.resolve_session_token(request.cookies.get(SESSION_COOKIE))
+    if not user:
+        raise HTTPException(status_code=401, detail="Login påkrævet")
+    return user
+
+
+def _personal_user(user: dict[str, Any]) -> dict[str, Any]:
+    if user.get("auth") != "session":
+        raise HTTPException(status_code=400, detail="Tofaktor gælder kun brugere, der logger ind - ikke API-nøgler")
+    return user
+
+
+@app.post("/api/auth/login/code")
+def auth_login_code(body: LoginCodeRequest, request: Request, response: Response) -> dict[str, Any]:
+    """Andet trin af login udefra: koden fra godkender-appen (eller en reservekode)."""
+    user_id = _ticket_user(body.ticket)
+    if not user_id:
+        raise HTTPException(status_code=401, detail={"code": "mfa_ticket_expired",
+                                                     "message": "Det tog for lang tid. Log ind igen."})
+    _check_code(request, user_id, body.code)
+    _ticket_user(body.ticket, consume=True)
+    user = auth.get_user(user_id)
+    if not user:
+        raise HTTPException(status_code=401, detail="Login påkrævet")
+    user, token = auth.create_session(user, mfa=True)
+    _set_session_cookie(response, token)
+    return {"user": user}
+
+
+@app.post("/api/auth/step-up")
+def auth_step_up(body: CodeRequest, request: Request, user: dict = Depends(session_user)) -> dict[str, Any]:
+    """En session lavet hjemmefra (uden kode) bruges udefra: bekræft med en kode, så må den bruges udefra."""
+    if not auth.has_2fa(user["id"]):
+        raise HTTPException(status_code=400, detail={"code": "mfa_setup_required",
+                                                     "message": MFA_MESSAGES["mfa_setup_required"]})
+    _check_code(request, user["id"], body.code)
+    auth.mark_session_mfa(request.cookies.get(SESSION_COOKIE))
+    user["mfa"] = True
+    return {"user": user}
+
+
+@app.get("/api/auth/2fa")
+def mfa_status(request: Request, user: dict = Depends(current_user)) -> dict[str, Any]:
+    _personal_user(user)
+    out = auth.mfa_status(user["id"])
+    out["external"] = request_is_external(request)
+    out["require_2fa_external"] = auth.require_2fa_external()
+    if user.get("role") == "admin":
+        out["users"] = auth.users_2fa_overview()
+        # Anbefal at kræve tofaktor udefra, så snart administratoren selv har det.
+        out["recommend_require"] = out["enabled"] and not out["require_2fa_external"]
+    return out
+
+
+@app.post("/api/auth/2fa/setup")
+def mfa_setup(user: dict = Depends(current_user)) -> dict[str, Any]:
+    _personal_user(user)
+    if auth.has_2fa(user["id"]):
+        raise HTTPException(status_code=400, detail="Tofaktor er allerede slået til. Slå det fra først.")
+    secret = auth.start_2fa_setup(user["id"])
+    return {"secret": secret, "otpauth_uri": twofactor.otpauth_uri(secret, user["username"])}
+
+
+@app.post("/api/auth/2fa/enable")
+def mfa_enable(body: CodeRequest, request: Request, user: dict = Depends(current_user)) -> dict[str, Any]:
+    _personal_user(user)
+    keys = (f"user:{user['id']}", f"ip:{_client_ip(request)}")
+    wait = mfa_limiter.wait_seconds(keys)
+    if wait > 0:
+        raise HTTPException(status_code=429, detail={"code": "mfa_rate_limited", "retry_after": int(wait) + 1,
+                                                     "message": "For mange forkerte koder. Vent lidt, og prøv igen."})
+    codes = auth.confirm_2fa_setup(user["id"], body.code)
+    if codes is None:
+        mfa_limiter.record_failure(keys)
+        raise HTTPException(status_code=400, detail={"code": "mfa_invalid",
+                                                     "message": "Koden passer ikke. Tjek at uret på telefonen er rigtigt, og prøv med en ny kode."})
+    auth.mark_session_mfa(request.cookies.get(SESSION_COOKIE))  # brugeren har lige vist koden
+    log_event("auth", "Tofaktor slået til", user=user["username"])
+    return {"enabled": True, "recovery_codes": codes}
+
+
+@app.post("/api/auth/2fa/recovery-codes")
+def mfa_new_recovery_codes(body: CodeRequest, request: Request, user: dict = Depends(current_user)) -> dict[str, Any]:
+    _personal_user(user)
+    _check_code(request, user["id"], body.code)
+    return {"recovery_codes": auth.regenerate_recovery_codes(user["id"])}
+
+
+@app.post("/api/auth/2fa/disable")
+def mfa_disable(body: Disable2faRequest, request: Request, user: dict = Depends(current_user)) -> dict[str, Any]:
+    _personal_user(user)
+    if not auth.has_2fa(user["id"]):
+        return {"enabled": False}
+    if not auth.check_password(user["username"], body.password):
+        mfa_limiter.record_failure((f"user:{user['id']}", f"ip:{_client_ip(request)}"))
+        raise HTTPException(status_code=401, detail={"code": "bad_password", "message": "Forkert adgangskode"})
+    _check_code(request, user["id"], body.code)
+    auth.disable_2fa(user["id"])
+    log_event("auth", "Tofaktor slået fra", user=user["username"])
+    return {"enabled": False}
+
+
+@app.delete("/api/users/{user_id}/2fa")
+def mfa_admin_reset(user_id: str, request: Request, admin: dict = Depends(require_admin)) -> dict[str, Any]:
+    """Administrator nulstiller en brugers tofaktor (mistet telefon og reservekoder). Kun hjemmefra."""
+    if request_is_external(request):
+        raise HTTPException(status_code=403, detail="Tofaktor kan kun nulstilles hjemmefra (på det lokale net).")
+    target = auth.get_user(user_id)
+    if not target:
+        raise HTTPException(status_code=404, detail="Brugeren findes ikke")
+    auth.disable_2fa(user_id)
+    log_event("auth", "Tofaktor nulstillet af administrator", user=target["username"], admin=admin["username"])
+    return {"enabled": False}
+
+
+@app.put("/api/auth/2fa/policy")
+def mfa_policy(body: MfaPolicyRequest, user: dict = Depends(require_admin)) -> dict[str, Any]:
+    """Indstillingen require_2fa_external. Kan først slås til, når administratoren selv har tofaktor."""
+    if body.require_2fa_external and not auth.has_2fa(user["id"]):
+        raise HTTPException(status_code=400, detail="Slå først tofaktor til for dig selv.")
+    db.set_settings({"require_2fa_external": "1" if body.require_2fa_external else "0"})
+    log_event("auth", "Tofaktor udefra " + ("krævet" if body.require_2fa_external else "ikke krævet"),
+              admin=user["username"])
+    return {"require_2fa_external": auth.require_2fa_external()}
 
 
 @app.post("/api/auth/logout")
@@ -1345,8 +1588,12 @@ def map_trips(limit: int = 100, _: dict = Depends(current_user)) -> dict[str, An
 # --- WebSocket for real-time UI ---
 @app.websocket("/ws")
 async def ws_endpoint(ws: WebSocket) -> None:
-    token = ws.cookies.get(SESSION_COOKIE)
-    if not token:
+    # Samme regel som REST: en gyldig session, og udefra skal den være lavet/bekræftet med tofaktor.
+    user = auth.resolve_session_token(ws.cookies.get(SESSION_COOKIE))
+    if not user or (
+        twofactor.is_external_request(ws.headers, ws.client.host if ws.client else None)
+        and auth.external_block(user["id"], bool(user.get("mfa")))
+    ):
         await ws.close(code=4401)
         return
     await ws.accept()

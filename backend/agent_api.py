@@ -17,7 +17,7 @@ from fastapi import Depends, HTTPException
 VEHICLE_KEYS = (
     "id", "name", "model_key", "chemistry", "soc", "range_km", "plugged", "charging", "charge_mode",
     "charge_status", "target_soc", "effective_target_soc", "session_target_soc", "min_soc", "ready_by",
-    "plan_strategy", "week_plan_enabled", "one_time_active", "one_time_deadline", "one_time_target_soc",
+    "plan_strategy", "week_plan_enabled", "default_charge_mode", "one_time_active", "one_time_deadline", "one_time_target_soc",
     "planned_kwh", "planned_cost", "blocks", "last_api_sync", "api_driver", "supports_commands",
     "active_schedule_label", "lfp_calibration_due",
 )

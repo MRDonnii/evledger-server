@@ -72,6 +72,9 @@ def _hhmm(value: Any) -> str:
     except (TypeError, ValueError, IndexError):
         pass
     return str(value or "07:00")
+# A car's normal charge mode (vehicles.default_charge_mode) and the one-time modes that go back to it on unplug.
+DEFAULT_CHARGE_MODES = ("smart", "now", "cheapest", "fixed", "solar", "solar_cheapest", "off")
+ONE_TIME_CHARGE_MODES = ("now", "manual", "pause")
 
 
 def utcnow_iso() -> str:
@@ -281,6 +284,10 @@ class Database:
                 cols = {r["name"] for r in conn.execute(f"PRAGMA table_info({tbl})").fetchall()}
                 if col not in cols:
                     conn.execute(f"ALTER TABLE {tbl} ADD COLUMN {col} {ddl}")
+            # A car's normal charge mode (the star in the app; "Lad nu"/"Manuel"/"Pause" are one-time and go back to
+            # it on unplug). Existing cars keep a regular mode they run in; a car in a one-time mode gets smart.
+            conn.execute("UPDATE vehicles SET default_charge_mode = CASE WHEN charge_mode IN ('now', 'manual', 'pause') "
+                         "THEN 'smart' ELSE charge_mode END WHERE default_charge_mode = ''")
             # Default global settings
             defaults = {
                 "price_area": "DK1",
@@ -397,6 +404,18 @@ class Database:
         # daily 07:00 instead of the week plan's 05:30 (Claude AI, 2026-12-11).
         wp_enabled_val = int(bool(data.get("week_plan_enabled", existing.get("week_plan_enabled", False) if existing else False)))
 
+        # default_charge_mode: the car's normal mode. Given explicitly (the star), or it follows a regular mode the user
+        # picks; the one-time modes (now/manual/pause) never become the default by themselves.
+        charge_mode_new = data.get("charge_mode", existing["charge_mode"] if existing else "smart")
+        default_mode = str(data.get("default_charge_mode") or "")
+        if default_mode not in DEFAULT_CHARGE_MODES:
+            if "charge_mode" in data and charge_mode_new in DEFAULT_CHARGE_MODES and charge_mode_new not in ONE_TIME_CHARGE_MODES:
+                default_mode = charge_mode_new
+            elif existing and existing.get("default_charge_mode") in DEFAULT_CHARGE_MODES:
+                default_mode = existing["default_charge_mode"]
+            else:
+                default_mode = charge_mode_new if (charge_mode_new in DEFAULT_CHARGE_MODES and charge_mode_new not in ONE_TIME_CHARGE_MODES) else "smart"
+
         row = {
             "id": vid,
             "name": data.get("name") or (existing["name"] if existing else "Elbil"),
@@ -459,7 +478,7 @@ class Database:
                 None if ("session_target_soc" in data and data["session_target_soc"] in ("", None))
                 else (float(data["session_target_soc"]) if "session_target_soc" in data else (existing.get("session_target_soc") if existing else None))
             ),
-            "default_charge_mode": str(data.get("default_charge_mode", (existing or {}).get("default_charge_mode") or "") or ""),
+            "default_charge_mode": default_mode,
             "created_at": existing["created_at"] if existing else utcnow_iso(),
         }
         cols = ", ".join(row.keys())

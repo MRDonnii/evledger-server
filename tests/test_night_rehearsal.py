@@ -176,7 +176,9 @@ class NightRehearsal(unittest.TestCase):
         self.assertEqual(n.stops(), [])
         self.assertEqual(n.current_changes(), [])
         self.assertGreaterEqual(n.car.displayed_soc, 79.4)
-        self.assertEqual(n.notifications, [])
+        # the car's own limit (80 %) is below the target for this time (100 %) and EV Ledger cannot change it here: told
+        # once, instead of the car silently stopping at 80 %
+        self.assertEqual([t for _, t, _ in n.notifications], ["Bil B: ladegrænsen er for lav"])
 
     def test_502_around_the_window_start_gives_one_start_after_fresh_data(self) -> None:
         n = nmc_smart(events={"02:40": _set("cloud_down", True), "02:50": _set("cloud_down", False)}).run()
@@ -187,6 +189,94 @@ class NightRehearsal(unittest.TestCase):
         n = nmc_smart(events={"02:40": lambda n: (n.cloud.stick("3", 10800.0), setattr(n.car, "accepts", False))}).run()
         self.assertLessEqual(len(n.starts()), 1, n.commands())
         self.assertEqual(n.current_changes(), [])
+
+
+
+class NightRehearsalControl(unittest.TestCase):
+    """The control fixes of 11 Dec 2026 through whole nights: at most one start and one stop per window (and plug-in),
+    and the car at its target by departure."""
+
+    def setUp(self) -> None:
+        logging.disable(logging.WARNING)
+        self.addCleanup(logging.disable, logging.NOTSET)
+
+    def per_window(self, n: Night, starts: int = 1, max_stops: int = 1) -> None:
+        self.assertEqual(len(n.starts()), starts, n.commands())
+        self.assertLessEqual(len(n.stops()), max_stops, n.commands())
+        self.assertTrue(n.reached(), f"{n.car.displayed_soc:.1f} % at departure")
+
+    def mode(self, n: Night) -> str:
+        return n.db.get_row("vehicles", "car")["charge_mode"]
+
+    def test_zaptec_cloud_stuck_with_old_reports_sends_nothing(self) -> None:
+        # the cloud keeps showing "charging 10.8 kW" with old timestamps (8-9 Dec 2026): no commands on it, told once
+        n = nmc_smart(events={"03:20": lambda n: n.cloud.stick("3", 10800.0)}).run()
+        self.per_window(n)
+        self.assertFalse([c for c in n.commands() if c[0] >= "03:20" and c[0] < "12:00"], n.commands())
+        self.assertLessEqual([t for _, t, _ in n.notifications].count("Laderen sender gamle data"), 1)
+        self.assertEqual([t for _, t, _ in n.notifications if t != "Laderen sender gamle data"], [])
+
+    def test_fast_replug_is_a_new_plug_in_with_its_own_one_start(self) -> None:
+        n = lfp_now(events={"19:00": lambda n: n.cloud.replug()}).run()
+        self.per_window(n, starts=2)
+        self.assertGreaterEqual(n.starts()[1][0], "19:00")
+        self.assertEqual(n.stops(), [])
+        self.assertEqual(n.notifications, [])
+
+    def test_charge_now_goes_back_to_the_default_at_the_target(self) -> None:
+        n = lfp_now(default_mode="smart").run()
+        self.per_window(n)
+        self.assertEqual(self.mode(n), "smart")
+        self.assertEqual(n.notifications, [])
+
+    def test_charge_now_left_on_then_unplugged_goes_back_to_the_default(self) -> None:
+        def unplug(n):
+            n.cloud.unplug()
+
+        def plug_again(n):
+            n.cloud.plug()
+
+        n = lfp_now(default_mode="smart", events={"18:30": unplug, "19:00": plug_again}).run()
+        self.assertEqual(self.mode(n), "smart")
+        # one start in "Lad nu", then (after the unplug) the smart plan's one window: one start, at most one stop
+        self.per_window(n, starts=2, max_stops=1)
+        self.assertLess(n.starts()[0][0], "18:30")
+        self.assertFalse([c for c in n.commands() if "18:30" <= c[0] < "19:00"])  # nothing while unplugged
+
+    def test_one_time_100_percent_then_back_to_the_normal_target(self) -> None:
+        n = nmc_smart(car_control=True,
+                      events={"22:15": lambda n: n.db.save_vehicle({"session_target_soc": 100.0}, "car")}).run()
+        self.assertEqual(len(n.starts()), 1, n.commands())
+        self.assertLessEqual(len(n.stops()), 1, n.commands())
+        self.assertGreaterEqual(n.car.displayed_soc, 99.4)
+        self.assertIsNone(n.db.get_row("vehicles", "car")["session_target_soc"])
+        limits = [p["percent"] for _, c, p in n.vehicle_cmds if c == "set_charge_limit"]
+        self.assertEqual(limits, [100, 80])  # up for this time, down again when it was reached: one command each
+        self.assertEqual(n.notifications, [])
+
+    def test_car_limit_below_the_target(self) -> None:
+        with self.subTest("EV Ledger can set it"):
+            n = lfp_now(car={"limit": 80.0}, car_control=True).run()
+            self.per_window(n)
+            self.assertEqual([p["percent"] for _, c, p in n.vehicle_cmds if c == "set_charge_limit"], [100])
+            self.assertEqual(n.notifications, [])
+        with self.subTest("it cannot be set: told once, no loop"):
+            n = lfp_now(car={"limit": 80.0}).run()
+            self.assertEqual(len(n.starts()), 1, n.commands())
+            self.assertGreaterEqual(n.car.displayed_soc, 79.4)
+            self.assertEqual([t for _, t, _ in n.notifications], ["Bil A: ladegrænsen er for lav"])
+
+    def test_server_restart_mid_saving_period_restores_full_current_once(self) -> None:
+        def restart_on_reduced(n):
+            n.cloud.setpoint = 10.0  # the charger was left on a reduced current from a saving period
+            n.db.set_archive("held_current:chg", {"amps": 10.0, "full": 16.0})
+            n.restart()
+
+        n = nmc_smart(events={"01:00": restart_on_reduced}).run()
+        self.per_window(n)
+        self.assertEqual(len(n.current_changes()), 1, n.commands())
+        self.assertIn('"maxChargeCurrent": 16', n.current_changes()[0][1])
+        self.assertEqual(n.notifications, [])
 
 
 if __name__ == "__main__":

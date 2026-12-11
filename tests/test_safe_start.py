@@ -445,7 +445,8 @@ class EngineSafety(unittest.TestCase):
         self.assertLessEqual(len(calls), 1)
         for c in calls:
             self.assertEqual(c.args[2]["percent"], 100)
-        # a car limit above the plan's target is never lowered
+        # this car cannot be commanded (manual driver): nothing is sent; the limit following the target up AND down
+        # with a car that can be commanded is in tests/test_control_safety.py (CarLimit)
         self.eng.send_vehicle_command.reset_mock()
         self.db.save_vehicle({"target_soc": 80.0}, "veh1")
         self.db.set_archive("veh_tel_veh1", {"charge_limit_soc": 100.0})

@@ -4,6 +4,7 @@ from __future__ import annotations
 import logging
 import time
 from dataclasses import dataclass
+from datetime import UTC, datetime
 from typing import Any
 
 import httpx
@@ -27,6 +28,29 @@ class ChargerTelemetry:
     raw_mode: str = ""  # the charger's own state code/name (e.g. Zaptec 710 mode), for the event log
     setpoint_a: float | None = None  # current the charger is set to offer (Zaptec StateId 510); None = unknown
     warnings: int = 0  # the charger's own warning bits (Zaptec StateId 804, SmartWarnings); 0 = none
+    # When the charger itself last reported its power/energy (epoch s, Zaptec observation Timestamp); None = unknown.
+    # The cloud keeps returning old values for a charger that stopped reporting (8-9 Dec 2026): see engine freshness.
+    data_at: float | None = None
+    session_id: str | None = None  # the charger's charging session (Zaptec StateId 721): a new one = a new plug-in
+
+
+def _zaptec_ts(raw: Any) -> float | None:
+    """A Zaptec observation Timestamp ("2026-12-09T03:12:45.123", UTC, sometimes with a zone) as epoch seconds."""
+    if not raw:
+        return None
+    try:
+        dt = datetime.fromisoformat(str(raw).replace("Z", "+00:00"))
+    except ValueError:
+        return None
+    if dt.tzinfo is None:
+        dt = dt.replace(tzinfo=UTC)
+    return dt.timestamp()
+
+
+# Runtime state of a driver that must survive reload_drivers() (a PATCH of any charger/car/setting) and is restored
+# after a restart from the engine's kv: without _last_cmd a start after our final stop (506) on a charger the cloud
+# still shows in mode 3 became a silent no-op.
+CARRY_OVER = ("_last_cmd", "_mode", "_setpoint", "_online", "_fail_count", "_next_poll_at", "_token", "_token_exp")
 
 
 class ChargerDriver:
@@ -391,7 +415,9 @@ class ZaptecChargerDriver(ChargerDriver):
                     self._cached_tel = None
                     return ChargerTelemetry(state=ChargerState.UNKNOWN, online=False, raw_mode="ratelimit")
                 r.raise_for_status()
-                obs = {int(item["StateId"]): item.get("ValueAsString") for item in r.json() if "StateId" in item}
+                rows = [item for item in r.json() if "StateId" in item]
+                obs = {int(item["StateId"]): item.get("ValueAsString") for item in rows}
+                stamps = {int(item["StateId"]): _zaptec_ts(item.get("Timestamp")) for item in rows}
             mode = str(obs.get(710) or "")
             self._fail_count = 0
             self._next_poll_at = 0.0
@@ -443,6 +469,9 @@ class ZaptecChargerDriver(ChargerDriver):
                 raw_mode=mode,
                 setpoint_a=self._setpoint,
                 warnings=_int(obs.get(804)),
+                # the newest of the charger's own power/energy/mode reports (not IsOnline, which the cloud sets)
+                data_at=max((t for k, t in stamps.items() if k in (513, 553, 507, 508, 509, 710) and t), default=None),
+                session_id=(str(obs.get(721) or "").strip() or None),
             )
             return self._cached_tel
         except Exception as err:

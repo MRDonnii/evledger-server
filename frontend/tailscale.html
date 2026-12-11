@@ -138,7 +138,7 @@ function render() {
   $("host-ex").textContent = $("hostname").value.trim().toLowerCase() || "evledger";
 
   show("card-addr", !!st.url);
-  if (st.url) { $("addr").textContent = st.url.replace(/(\/\/|\.)/g, "$1\u200B");  // break only after "//" or a dot $("addr").href = st.url; $("btn-open").href = st.url; }
+  if (st.url) { $("addr").textContent = st.url.replace(/(\/\/|\.)/g, "$1\u200B"); /* break only after "//" or a dot */ $("addr").href = st.url; $("btn-open").href = st.url; }
   show("card-https", !!st.https_hint);
   $("https-hint").textContent = st.https_hint || "";
   $("dns-name").textContent = st.dns_name ? `Navnet på nettet er ${st.dns_name}.` : "";

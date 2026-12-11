@@ -17,5 +17,30 @@
     "abort": {
       "already_configured": "Denne EV Ledger Server er allerede tilføjet."
     }
+  },
+  "entity": {
+    "sensor": {
+      "charge_status": {
+        "name": "Charge status",
+        "state": {
+          "not_plugged": "Not plugged in",
+          "waiting_cheap": "Waiting for cheap power",
+          "waiting_cheap_or_solar": "Waiting for solar or cheap power",
+          "waiting_solar": "Waiting for solar power",
+          "scheduled_charging": "Charging",
+          "charging_now": "Charging",
+          "cheap_price_override": "Charging (very cheap power)",
+          "solar_charging": "Charging on solar",
+          "emergency_min_soc": "Charging (battery low)",
+          "user_started": "Charging (started by you)",
+          "deadline_guard": "Charging (to reach the target)",
+          "target_reached": "Done",
+          "paused": "Paused",
+          "manual": "Manual",
+          "fuse_overload_protection": "Waiting for room on the main fuse",
+          "idle": "No plan"
+        }
+      }
+    }
   }
 }

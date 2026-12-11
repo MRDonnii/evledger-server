@@ -926,6 +926,7 @@ function renderHeroCockpit() {
 
   const statusMap = {
     waiting_cheap: "Venter på billig strøm",
+    not_plugged: "Ikke sat til",
     waiting_solar: "Venter på solstrøm",
     waiting_cheap_or_solar: "Venter på sol/billig strøm",
     paused: "Sat på pause",
@@ -1883,8 +1884,8 @@ function renderBatteryBar(ch, v, soc, isCharging, isPlugged) {
           <small>${lossW}</small>
         </div>
         <div class="ct-cell">
-          <span>${isCharging ? "Kilde (Sol / Net)" : "Næste plan-start"}</span>
-          <strong>${isCharging ? `☀️ ${solarKw} / 🔌 ${gridKw} kW` : fmtTime(v.next_start)}</strong>
+          <span>${isCharging ? "Kilde (Sol / Net)" : (isPlugged ? "Næste ladning" : "Hvis sat til")}</span>
+          <strong>${isCharging ? `☀️ ${solarKw} / 🔌 ${gridKw} kW` : (!isPlugged && v.next_start ? `${fmtTime(v.next_start)}–${fmtTime(v.next_end)}` : fmtTime(v.next_start))}</strong>
           <small>${v.planned_cost != null ? `Plan pris: ${v.planned_cost.toFixed(2).replace(".", ",")} kr` : "Ingen aktiv plan"}</small>
         </div>
       </div>
@@ -2207,7 +2208,7 @@ function renderPriceChart() {
   const curSocDisp = firstVehicle?.soc != null ? Math.round(Number(firstVehicle.soc)) : null;
   const planBannerHtml = isPlugged
     ? `<div style="margin:0 0 8px;padding:7px 11px;border-radius:10px;background:rgba(34,197,94,.12);border:1px solid rgba(74,222,128,.35);font-size:12px;color:var(--tx-bbf7d0);display:flex;align-items:center;gap:8px"><span>🔌 <strong>Tilsluttet</strong> — aktiv ladeplan${blocks.length ? ` (${blocks.length} blokke · klar kl. ${firstVehicle?.ready_by || "07:00"})` : ""}</span></div>`
-    : `<div style="margin:0 0 8px;padding:7px 11px;border-radius:10px;background:rgba(245,158,11,.12);border:1px solid rgba(251,191,36,.38);font-size:12px;color:var(--tx-fde68a);display:flex;align-items:center;gap:8px"><span>🔌 <strong>Ikke tilsluttet lige nu</strong> — ${blocks.length ? `viser forventet ladeplan hvis du sætter bilen i i dag (klar kl. ${firstVehicle?.ready_by || "07:00"})` : (curSocDisp != null && curSocDisp >= targetSoc ? `batteriet (${curSocDisp} %) er allerede over målet (${Math.round(targetSoc)} %) — ingen ladning nødvendig i nat` : `viser elpriser og forventet ladevindue hvis du sætter bilen i i dag`)}</span></div>`;
+    : `<div style="margin:0 0 8px;padding:7px 11px;border-radius:10px;background:rgba(245,158,11,.12);border:1px solid rgba(251,191,36,.38);font-size:12px;color:var(--tx-fde68a);display:flex;align-items:center;gap:8px"><span>🔌 <strong>Ikke sat til</strong> — ${blocks.length ? `sæt den til – så lader den kl. ${fmtTime(firstVehicle?.next_start)}–${fmtTime(firstVehicle?.next_end)} (billigst) og er klar kl. ${firstVehicle?.ready_by || "07:00"}. Planen herunder er kun det, der sker, hvis den bliver sat til.` : (curSocDisp != null && curSocDisp >= targetSoc ? `batteriet (${curSocDisp} %) er allerede over målet (${Math.round(targetSoc)} %) — ingen ladning nødvendig i nat` : `viser elpriser og forventet ladevindue hvis du sætter bilen i i dag`)}</span></div>`;
 
   el.innerHTML = `
     ${planBannerHtml}
@@ -2485,7 +2486,7 @@ function renderPriceChart() {
 
   if (headEl && firstVehicle) {
     headEl.textContent = !isPlugged
-      ? `${firstVehicle.name}: Ikke tilsluttet — viser elpriser og forventet batteri`
+      ? `${firstVehicle.name}: Ikke sat til — viser elpriser og hvad der sker, hvis den bliver sat til`
       : (blocks.length
         ? `${firstVehicle.name}: ${blocks.length === 1 ? "1 planlagt ladeperiode" : `${blocks.length} planlagte ladeperioder`} · ${fmtNum(firstVehicle.planned_kwh || 0, 1)} kWh · forventet pris ${firstVehicle.planned_cost != null ? fmtKr(firstVehicle.planned_cost) : "–"} · klar kl. ${firstVehicle.ready_by}`
         : `${firstVehicle.name}: Ingen net-ladeblokke planlagt lige nu (mål ${Math.round(targetSoc)} % · tilstand: ${firstVehicle.charge_mode})`);

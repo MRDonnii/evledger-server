@@ -81,6 +81,12 @@ DEFAULT_MODES = DEFAULT_CHARGE_MODES
 ONE_TIME_MODES = ONE_TIME_CHARGE_MODES
 GUESSED_REPLUG_QUIET_S = 600.0    # a new session within this time of our own start/stop is not taken for a replug
 GUESSED_REPLUG_EVERY_S = 1800.0   # ... and at most one guessed replug per this time
+# Statuses that say the car charges or waits to charge. With the cable out they are only what WOULD happen if it is
+# plugged in, so the car's charge_status is reported as "not_plugged" instead (reporting only; control is unchanged).
+CHARGING_STATUSES = frozenset({
+    "waiting_cheap", "waiting_cheap_or_solar", "waiting_solar", "scheduled_charging", "charging_now",
+    "cheap_price_override", "solar_charging", "emergency_min_soc", "user_started", "deadline_guard",
+})
 CAR_LIMIT_MAX_PER_PLUG = 3        # charge limit commands to the car per plug-in (up for a one-time target, down again)
 CHARGER_DATA_MAX_AGE_S = 900.0    # a charger showing charging whose own power/energy reports are older is stale
 CAR_CHARGING_FRESH_S = 900.0      # the car's own "charging" counts when its data is at most this old (9 Dec 2026: the
@@ -2417,6 +2423,7 @@ class ChargingEngine:
             car_lim_now = None
             eff_target = 100.0
             status_text = "idle"
+            reported_status: str | None = None
             if vehicle:
                 v_live = live_vehicles[vehicle["id"]]
                 mode = vehicle["charge_mode"]
@@ -2565,7 +2572,12 @@ class ChargingEngine:
                     any_grid_charging = True
                     status_text = "scheduled_charging"
                     desired_amps = min(max_ch_a, fuse_limit_a)
-                v_live["charge_status"] = status_text
+                # Reported status only: the control decisions above and below keep using status_text.
+                reported_status = status_text
+                if (status_text in CHARGING_STATUSES and tel.state == ChargerState.DISCONNECTED
+                        and not vehicle.get("plugged") and not car_charging):
+                    reported_status = "not_plugged"
+                v_live["charge_status"] = reported_status
 
             # The car's own charge limit follows the plan's target, up and down (one command per value and plug-in).
             if vehicle and not dry_run and tel.state in (ChargerState.READY, ChargerState.CHARGING, ChargerState.PAUSED):
@@ -2847,7 +2859,7 @@ class ChargingEngine:
                 "online": tel.online,
                 "rfid_tag": tel.rfid_tag,
                 "desired": desired,
-                "status": status_text,
+                "status": reported_status or status_text,
                 "status_explain": explain,
                 "shadow_action": shadow_action,
                 "dry_run": dry_run,
@@ -2950,6 +2962,11 @@ class ChargingEngine:
         if not vehicle or not v_live:
             return "Ingen bil tilknyttet ladeboksen endnu."
         if tel.state == ChargerState.DISCONNECTED:
+            nxt_s0, nxt_e0 = v_live.get("next_start"), v_live.get("next_end")
+            if (not vehicle.get("plugged") and isinstance(nxt_s0, str) and len(nxt_s0) >= 16
+                    and isinstance(nxt_e0, str) and len(nxt_e0) >= 16):
+                return (f"Ikke sat til. Sæt den til – så lader den kl. {nxt_s0[11:16].replace(':', '.')}"
+                        f"–{nxt_e0[11:16].replace(':', '.')} (billigst).")
             return "Ladekabel er ikke tilsluttet bilen."
         target = round(float(v_live.get("effective_target_soc") or 80))
         ready = vehicle.get("ready_by", "07:00")
@@ -3290,6 +3307,9 @@ class ChargingEngine:
             "planned_cost": round(sum(float(b.get("cost") or 0) for b in blocks), 2) if blocks else None,
             "next_start": nxt["start"].astimezone(LOCAL_TZ).isoformat() if nxt else None,
             "next_end": nxt["end"].astimezone(LOCAL_TZ).isoformat() if nxt else None,
+            # Not plugged in: the plan is only what would happen if the car is plugged in now.
+            "plugged": bool(v.get("plugged")),
+            "plan_if_plugged": bool(blocks) and not v.get("plugged"),
             "blocks": blocks,
             "plan_source": plan_source,
             "plan_power_kw": power_kw,

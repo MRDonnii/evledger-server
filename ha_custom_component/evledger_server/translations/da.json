@@ -17,5 +17,30 @@
     "abort": {
       "already_configured": "Denne EV Ledger Server er allerede tilføjet."
     }
+  },
+  "entity": {
+    "sensor": {
+      "charge_status": {
+        "name": "Ladestatus",
+        "state": {
+          "not_plugged": "Ikke sat til",
+          "waiting_cheap": "Venter på billig strøm",
+          "waiting_cheap_or_solar": "Venter på sol eller billig strøm",
+          "waiting_solar": "Venter på solstrøm",
+          "scheduled_charging": "Lader nu",
+          "charging_now": "Lader nu",
+          "cheap_price_override": "Lader nu (meget billig strøm)",
+          "solar_charging": "Lader på solstrøm",
+          "emergency_min_soc": "Lader nu (batteriet er lavt)",
+          "user_started": "Lader nu (startet af dig)",
+          "deadline_guard": "Lader nu (skal nå målet)",
+          "target_reached": "Færdig",
+          "paused": "Pause",
+          "manual": "Styres i hånden",
+          "fuse_overload_protection": "Venter på plads på hovedsikringen",
+          "idle": "Ingen plan"
+        }
+      }
+    }
   }
 }

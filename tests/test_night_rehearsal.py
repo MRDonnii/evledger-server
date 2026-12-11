@@ -217,7 +217,8 @@ class NightRehearsalControl(unittest.TestCase):
         self.assertEqual([t for _, t, _ in n.notifications if t != "Laderen sender gamle data"], [])
 
     def test_fast_replug_is_a_new_plug_in_with_its_own_one_start(self) -> None:
-        n = lfp_now(events={"19:00": lambda n: n.cloud.replug()}).run()
+        # (the car's normal mode is "Lad nu" here: a replug ends one-time choices, and this test is about the start)
+        n = lfp_now(default_mode="now", events={"19:00": lambda n: n.cloud.replug()}).run()
         self.per_window(n, starts=2)
         self.assertGreaterEqual(n.starts()[1][0], "19:00")
         self.assertEqual(n.stops(), [])

@@ -290,7 +290,7 @@ class EndpointTest(unittest.TestCase):
 
     def test_default_charge_mode_passes_through(self):
         v = self.client.post("/api/vehicles", json={"name": "Teststjerne"}, headers=self.h).json()
-        self.assertEqual(v.get("default_charge_mode"), "")
+        self.assertEqual(v.get("default_charge_mode"), "smart")  # a new car's normal mode is the one it starts in
         r = self.client.patch(f"/api/vehicles/{v['id']}", json={"default_charge_mode": "price_cap"}, headers=self.h)
         self.assertEqual(r.json()["default_charge_mode"], "price_cap")
         r = self.client.patch(f"/api/vehicles/{v['id']}", json={"charge_mode": "now"}, headers=self.h)

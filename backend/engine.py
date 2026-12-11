@@ -3218,14 +3218,18 @@ class ChargingEngine:
             key = f"evening:{now_local:%Y-%m-%d}"
             if not self._already_told(vid, key):
                 ok, short = self._plan_reaches(v, plan)
-                if not ok:
+                # (a charger fault already told for this car's plug-in is the same problem: not told twice)
+                told_fault = any(self.charger_faults.get(c["id"]) for c in self.db.list_rows("chargers")
+                                 if c.get("active_vehicle_id") == vid)
+                # (a shortfall under 3 % is within the estimate's own error – the car's reported SoC is 1-3 % under what
+                # it shows, and the planner counts efficiency roughly: 11 Dec 2026 a car that reached 100 % was "1 % short")
+                if not ok and not told_fault and (short is None or short >= 3.0):
                     target = int(round(float(plan.get("effective_target_soc") or v.get("target_soc") or 0)))
-                    ready = plan.get("ready_text")
-                    if not ready:
-                        try:
-                            ready = f"kl. {datetime.fromisoformat(plan['deadline']).astimezone(LOCAL_TZ):%H:%M}"
-                        except Exception:
-                            ready = "afgang"
+                    # (the plan's ready_text is a whole status line, "Når ikke målet – ...": the time is used here)
+                    try:
+                        ready = f"kl. {datetime.fromisoformat(plan['deadline']).astimezone(LOCAL_TZ):%H:%M}"
+                    except Exception:
+                        ready = "afgang"
                     extra = f" Der mangler ca. {int(round(short))} %." if short else ""
                     await self._notify_once(vid, key, f"{car} når ikke målet",
                                             f"{car} når ikke {target} % til {ready}.{extra} Tjek at kablet sidder i, "

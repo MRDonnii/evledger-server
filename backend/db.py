@@ -73,7 +73,7 @@ def _hhmm(value: Any) -> str:
         pass
     return str(value or "07:00")
 # A car's normal charge mode (vehicles.default_charge_mode) and the one-time modes that go back to it on unplug.
-DEFAULT_CHARGE_MODES = ("smart", "now", "cheapest", "fixed", "solar", "solar_cheapest", "off")
+DEFAULT_CHARGE_MODES = ("smart", "now", "price_cap", "cheapest", "fixed", "solar", "solar_cheapest", "off")
 ONE_TIME_CHARGE_MODES = ("now", "manual", "pause")
 
 

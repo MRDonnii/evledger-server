@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import asyncio
+import contextvars
 import json
 import logging
 import time as time_mod
@@ -54,6 +55,8 @@ from .drivers.solar_meters import (
 from .drivers.vehicles import VehicleDriver, build_vehicle_driver
 
 _LOGGER = logging.getLogger(__name__)
+# The send in progress (channels already delivered + push options); see _send_notification.
+_NOTIFY_CTX: contextvars.ContextVar[dict[str, Any] | None] = contextvars.ContextVar("evl_notify_ctx", default=None)
 
 # Charging safety (after the 7 and 9 Dec 2026 charging faults on EnerGitte)
 FRESH_DATA_HOLD_S = 60.0          # after offline/unknown: act only on data that has been good this long
@@ -150,6 +153,7 @@ class ChargingEngine:
         self.governor = CommandGovernor()
         self._governor_notified: set[str] = set()
         self._notify_tasks: set[asyncio.Task] = set()
+        self.push: Any = None  # PushService (backend/push.py), set by app.py: EV Ledger's own notifications
         self._notif_seen: set[tuple[str, str]] = set()  # (car, event) already handled in this run (also when a send failed)
         self._cheap_active: dict[str, bool] = {}
         self._manual_hold: dict[str, dict[str, Any]] = {}
@@ -1833,10 +1837,18 @@ class ChargingEngine:
         }
 
     async def _send_notification(self, title: str, message: str, *, icon: str | None = None, color: str | None = None,
-                                 retry: bool = True, on_delivered: Any = None) -> bool:
-        """Phone notification with icon and colour. Returns True only when Home Assistant confirmed delivery to every
-        target (then `on_delivered` is called). A failed send is tried once more after NOTIFY_RETRY_S - never more."""
-        ok = await self._deliver_notification(title, message, icon or NOTIFY_ICON, color or NOTIFY_COLOR)
+                                 retry: bool = True, on_delivered: Any = None, push: dict[str, Any] | None = None,
+                                 _ctx: dict[str, Any] | None = None) -> bool:
+        """Phone notification with icon and colour, to Home Assistant and/or EV Ledger's own push (each user's
+        `notify_channel`). Returns True only when every channel in use delivered (HA: every target confirmed; push: at
+        least one device accepted) - then `on_delivered` is called. A failed send is tried once more after
+        NOTIFY_RETRY_S - never more - and only on the channel that failed. `push` may add url/tag/actions."""
+        ctx = _ctx if _ctx is not None else {"done": set(), "push": push or {}}
+        token = _NOTIFY_CTX.set(ctx)
+        try:
+            ok = await self._deliver_notification(title, message, icon or NOTIFY_ICON, color or NOTIFY_COLOR)
+        finally:
+            _NOTIFY_CTX.reset(token)
         if ok:
             if on_delivered:
                 try:
@@ -1844,21 +1856,65 @@ class ChargingEngine:
                 except Exception:  # bookkeeping must not undo a delivered message
                     _LOGGER.exception("notification bookkeeping failed")
         elif retry and self._notify_configured():
-            task = asyncio.create_task(self._retry_notification(title, message, icon, color, on_delivered))
+            task = asyncio.create_task(self._retry_notification(title, message, icon, color, on_delivered, ctx))
             self._notify_tasks.add(task)
             task.add_done_callback(self._notify_tasks.discard)
         return ok
 
-    def _notify_configured(self) -> bool:
+    def _ha_notify_configured(self) -> bool:
         st = self.db.get_settings()
         return bool(str(st.get("notify_targets") or "").strip() and str(st.get("ha_url") or "").strip()
                     and str(st.get("ha_token") or "").strip())
 
-    async def _retry_notification(self, title: str, message: str, icon: str | None, color: str | None, on_delivered: Any) -> None:
+    def _notify_configured(self) -> bool:
+        ha = self._ha_notify_configured()
+        if self.push is None:
+            return ha
+        try:
+            route = self.push.route()
+            return (ha and route["ha"]) or self.push.device_count(route["push_users"]) > 0
+        except Exception:
+            return ha
+
+    async def _retry_notification(self, title: str, message: str, icon: str | None, color: str | None, on_delivered: Any,
+                                  ctx: dict[str, Any] | None = None) -> None:
         await asyncio.sleep(NOTIFY_RETRY_S)
-        await self._send_notification(title, message, icon=icon, color=color, retry=False, on_delivered=on_delivered)
+        await self._send_notification(title, message, icon=icon, color=color, retry=False, on_delivered=on_delivered, _ctx=ctx)
 
     async def _deliver_notification(self, title: str, message: str, icon: str, color: str) -> bool:
+        """Deliver on the channels the users chose. A channel that already delivered (first attempt) is skipped."""
+        ctx = _NOTIFY_CTX.get(None) or {"done": set(), "push": {}}
+        route = {"ha": True, "push_users": []}
+        if self.push is not None:
+            try:
+                route = self.push.route()
+            except Exception:
+                _LOGGER.exception("push routing failed - using Home Assistant")
+        all_ok = True
+        # HA is a channel in use when someone chose it and it is set up (or when there is nothing else, so the
+        # "no receivers" warning is still logged as before).
+        use_ha = route["ha"] and (not route["push_users"] or self._ha_notify_configured())
+        if use_ha and "ha" not in ctx["done"]:
+            if await self._deliver_ha_notification(title, message, icon, color):
+                ctx["done"].add("ha")
+            else:
+                all_ok = False
+        if route["push_users"] and "push" not in ctx["done"]:
+            try:
+                payload = self.push.build_payload(title, message, color=color, **(ctx.get("push") or {}))
+                res = await self.push.send_to_users(route["push_users"], payload)
+                delivered = res["accepted"] > 0
+            except Exception as exc:
+                event("notify", f"EV Ledger-besked kunne ikke sendes: {title}", level=logging.WARNING,
+                      title=title, error=exc.__class__.__name__)
+                delivered = False
+            if delivered:
+                ctx["done"].add("push")
+            else:
+                all_ok = False
+        return all_ok
+
+    async def _deliver_ha_notification(self, title: str, message: str, icon: str, color: str) -> bool:
         settings = self.db.get_settings()
         targets = [t.strip().removeprefix("notify.") for t in str(settings.get("notify_targets") or "").split(",") if t.strip()]
         ha_url = str(settings.get("ha_url") or "").strip().rstrip("/")
@@ -1869,6 +1925,9 @@ class ChargingEngine:
             return False
         payload = {"title": title, "message": message,
                    "data": {"notification_icon": icon, "notification_icon_color": "white", "color": color}}
+        base = str(settings.get("public_base_url") or "").strip().rstrip("/")
+        if base.startswith(("https://", "http://")):
+            payload["data"]["image"] = f"{base}/static/icon-192.png"
         all_ok = True
         for target in targets:
             try:

@@ -193,6 +193,7 @@ async function startApp() {
   document.getElementById("user-badge").textContent = `${currentUser.display_name || currentUser.username} (${roleLabel(currentUser.role)})`;
   const isAdmin = currentUser.role === "admin";
   document.querySelectorAll(".admin-only").forEach((el) => el.classList.toggle("hidden", !isAdmin));
+  setupPush();
 
   catalog = await api("/api/catalog");
   const modelSel = document.getElementById("v-model");
@@ -217,7 +218,7 @@ function openMobileSubmenu(tab) {
   if (!sheet || !backdrop) return;
   const cfg = {
     sessions: { title: "Regnskab", ico: "📊", sel: "#history-subnav .subtab", activeCls: "active" },
-    settings: { title: "Indstillinger", ico: "⚙️", sel: "#settings-subnav .subtab", activeCls: "active" },
+    settings: { title: "Indstillinger", ico: "⚙️", sel: "#settings-subnav .subtab:not(.hidden)", activeCls: "active" },
     catalog: { title: "Katalog", ico: "📚", sel: "#cat-subtabs button", activeCls: "primary" },
   }[tab];
   if (!cfg) { closeMobileSubmenu(); return; }
@@ -265,7 +266,10 @@ function setupNav() {
       document.getElementById(`tab-${tab}`).classList.remove("hidden");
       if (tab === "map") loadMapTab();
       if (tab === "sessions") loadSessions();
-      if (tab === "settings") loadSettings();
+      if (tab === "settings") {
+        loadSettings();
+        if (currentUser.role !== "admin") document.querySelector('#settings-subnav .subtab[data-sub="beskeder"]')?.click();
+      }
 
       if (isMob && hasSub) {
         openMobileSubmenu(tab);
@@ -4297,6 +4301,7 @@ document.querySelectorAll("#settings-subnav .subtab").forEach((btn) => {
     document.querySelectorAll("#tab-settings .settings-pane").forEach((p) => p.classList.toggle("hidden", p.dataset.pane !== sub));
     if (sub === "schedule") loadWeekPlanEditor();
     if (sub === "updates") checkSystemUpdate();
+    if (sub === "beskeder") loadPushSettings();
   };
 });
 
@@ -4612,3 +4617,183 @@ function redrawThemedCharts() {
 }
 document.addEventListener("evl-theme-change", redrawThemedCharts);
 window.matchMedia?.("(prefers-color-scheme: light)").addEventListener?.("change", redrawThemedCharts);
+
+
+// ------------------------------------------------------------------------------------------------
+// Beskeder: EV Ledger's own notifications (Web Push to this device). The service worker lives at
+// <BASE_PATH>/sw.js with scope <BASE_PATH>/ and only shows notifications - it caches nothing.
+const PUSH_SUPPORTED = "serviceWorker" in navigator && "PushManager" in window && "Notification" in window;
+const IS_IOS = /iphone|ipad|ipod/i.test(navigator.userAgent) || (navigator.platform === "MacIntel" && navigator.maxTouchPoints > 1);
+const IS_STANDALONE = window.matchMedia?.("(display-mode: standalone)").matches || navigator.standalone === true;
+let pushReg = null;
+
+function pushB64ToBytes(b64) {
+  const pad = "=".repeat((4 - (b64.length % 4)) % 4);
+  const raw = atob((b64 + pad).replace(/-/g, "+").replace(/_/g, "/"));
+  return Uint8Array.from(raw, (c) => c.charCodeAt(0));
+}
+
+function pushDeviceLabel() {
+  const ua = navigator.userAgent;
+  const dev = /iphone/i.test(ua) ? "iPhone" : /ipad/i.test(ua) || (IS_IOS && !/iphone/i.test(ua)) ? "iPad"
+    : /android/i.test(ua) ? "Android" : /windows/i.test(ua) ? "Windows" : /mac os/i.test(ua) ? "Mac" : /linux/i.test(ua) ? "Linux" : "Enhed";
+  const br = /edg\//i.test(ua) ? "Edge" : /chrome|crios/i.test(ua) ? "Chrome" : /firefox|fxios/i.test(ua) ? "Firefox" : /safari/i.test(ua) ? "Safari" : "";
+  return `${dev}${br ? " · " + br : ""}${IS_STANDALONE ? " (app)" : ""}`;
+}
+
+async function setupPush() {
+  if (!("serviceWorker" in navigator)) return;
+  try {
+    pushReg = await navigator.serviceWorker.register(`${BASE_PATH}/sw.js`, { scope: `${BASE_PATH}/` });
+  } catch (e) {
+    console.warn("Service worker kunne ikke registreres", e);
+  }
+  navigator.serviceWorker.addEventListener("message", (ev) => {
+    if (ev.data?.type === "evl-open" && ev.data.url) location.href = ev.data.url;
+  });
+  handlePushActionFromUrl();
+}
+
+// A notification button that could not run in the background opens the app with ?push_action=…;
+// we do it here only after the user confirms.
+async function handlePushActionFromUrl() {
+  const params = new URLSearchParams(location.search);
+  const action = params.get("push_action");
+  if (!action) return;
+  const target = params.get("push_target") || "";
+  params.delete("push_action");
+  params.delete("push_target");
+  const rest = params.toString();
+  history.replaceState(null, "", `${location.pathname}${rest ? "?" + rest : ""}${location.hash}`);
+  if (action === "open") return;
+  if (!confirm("Vil du gøre det, du trykkede på i beskeden?")) return;
+  try {
+    await api("/api/push/action", { method: "POST", body: JSON.stringify({ action, target }) });
+    alert("Klaret.");
+  } catch (e) {
+    alert(`Det kunne ikke lade sig gøre: ${e.message}`);
+  }
+}
+
+function pushStatus(text) {
+  const el = document.getElementById("push-status");
+  if (el) el.textContent = text || "";
+}
+
+async function currentPushSubscription() {
+  if (!PUSH_SUPPORTED) return null;
+  const reg = pushReg || (await navigator.serviceWorker.getRegistration(`${BASE_PATH}/`));
+  return reg ? reg.pushManager.getSubscription() : null;
+}
+
+async function loadPushSettings(message = null) {
+  const iosHint = document.getElementById("push-ios-hint");
+  const unsup = document.getElementById("push-unsupported");
+  const needsHome = IS_IOS && !IS_STANDALONE;
+  iosHint?.classList.toggle("hidden", !needsHome);
+  unsup?.classList.toggle("hidden", needsHome || PUSH_SUPPORTED);
+  const enableBtn = document.getElementById("btn-push-enable");
+  if (enableBtn) enableBtn.disabled = !PUSH_SUPPORTED || needsHome;
+  try {
+    const [cfg, devices, sub] = await Promise.all([api("/api/push/settings"), api("/api/push/devices"), currentPushSubscription().catch(() => null)]);
+    document.querySelectorAll('input[name="push-channel"]').forEach((r) => { r.checked = r.value === cfg.notify_channel; });
+    const urlInput = document.getElementById("push-public-url");
+    if (urlInput && document.activeElement !== urlInput) urlInput.value = cfg.public_base_url || "";
+    const myKey = sub ? await pushEndpointKey(sub.endpoint) : "";
+    const known = !!myKey && devices.some((d) => d.key === myKey);
+    renderPushDevices(devices, myKey);
+    if (message !== null) pushStatus(message);
+    else if (known) pushStatus("Beskeder er slået til på denne enhed.");
+    else if (PUSH_SUPPORTED && Notification.permission === "denied") pushStatus("Beskeder er blokeret for denne side. Tillad dem i browserens eller telefonens indstillinger.");
+    else pushStatus("");
+    if (enableBtn) enableBtn.textContent = known ? "Beskeder er slået til ✓" : "Slå beskeder til på denne enhed";
+  } catch (e) {
+    pushStatus(`Kunne ikke hente indstillinger: ${e.message}`);
+  }
+}
+
+async function pushEndpointKey(endpoint) {
+  try {
+    const buf = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(endpoint));
+    return [...new Uint8Array(buf)].map((b) => b.toString(16).padStart(2, "0")).join("").slice(0, 16);
+  } catch (e) { return ""; }
+}
+
+function renderPushDevices(devices, myKey = "") {
+  const box = document.getElementById("push-devices");
+  if (!box) return;
+  const when = (iso) => (iso ? new Date(iso).toLocaleString("da-DK", { day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" }) : "");
+  box.innerHTML = devices.map((d) => `
+    <div class="list-item push-device">
+      <div><strong>${escapeHtml(d.label)}</strong>${d.key === myKey ? ' <span class="pill">denne enhed</span>' : ""}
+        <div class="muted small">Tilføjet ${escapeHtml(when(d.created_at))}${d.last_ok ? ` · sidste besked ${escapeHtml(when(d.last_ok))}` : ""}${d.fail_count ? ` · ${d.fail_count} mislykkede` : ""}</div>
+      </div>
+      <button type="button" class="btn danger small" data-push-del="${escapeHtml(d.id)}">Fjern</button>
+    </div>`).join("") || `<div class="muted small">Ingen enheder endnu.</div>`;
+  box.querySelectorAll("[data-push-del]").forEach((b) => {
+    b.onclick = async () => {
+      b.disabled = true;
+      try {
+        await api(`/api/push/devices/${encodeURIComponent(b.dataset.pushDel)}`, { method: "DELETE" });
+        loadPushSettings("Enheden er fjernet.");
+      } catch (e) { loadPushSettings(e.message); }
+    };
+  });
+}
+
+async function enablePush() {
+  if (!PUSH_SUPPORTED) return;
+  const btn = document.getElementById("btn-push-enable");
+  btn.disabled = true;
+  let msg = null;
+  try {
+    const perm = await Notification.requestPermission();
+    if (perm !== "granted") {
+      msg = "Du skal tillade beskeder for at få dem. Det kan ændres i browserens eller telefonens indstillinger.";
+      return;
+    }
+    const reg = pushReg || (await navigator.serviceWorker.register(`${BASE_PATH}/sw.js`, { scope: `${BASE_PATH}/` }));
+    await navigator.serviceWorker.ready;
+    const { public_key } = await api("/api/push/vapid-public-key");
+    let sub = await reg.pushManager.getSubscription();
+    if (!sub) sub = await reg.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: pushB64ToBytes(public_key) });
+    await api("/api/push/subscribe", { method: "POST", body: JSON.stringify({ subscription: sub.toJSON(), label: pushDeviceLabel() }) });
+    msg = "Beskeder er slået til på denne enhed. Tryk på \"Send test\" for at prøve.";
+  } catch (e) {
+    msg = `Det lykkedes ikke: ${e.message}`;
+  } finally {
+    btn.disabled = false;
+    loadPushSettings(msg);
+  }
+}
+
+document.getElementById("btn-push-enable")?.addEventListener("click", enablePush);
+document.getElementById("btn-push-test")?.addEventListener("click", async (ev) => {
+  const btn = ev.currentTarget;
+  btn.disabled = true;
+  let msg = null;
+  try {
+    const r = await api("/api/push/test", { method: "POST" });
+    msg = r.ok ? `Testbesked sendt til ${r.accepted} ${r.accepted === 1 ? "enhed" : "enheder"}.` : "Ingen enhed tog imod testbeskeden.";
+  } catch (e) {
+    msg = e.message;
+  } finally {
+    btn.disabled = false;
+    loadPushSettings(msg);
+  }
+});
+document.querySelectorAll('input[name="push-channel"]').forEach((r) => {
+  r.addEventListener("change", async () => {
+    if (!r.checked) return;
+    try {
+      await api("/api/push/settings", { method: "PUT", body: JSON.stringify({ notify_channel: r.value }) });
+      pushStatus("Gemt.");
+    } catch (e) { pushStatus(e.message); }
+  });
+});
+document.getElementById("btn-push-url-save")?.addEventListener("click", async () => {
+  try {
+    await api("/api/push/settings", { method: "PUT", body: JSON.stringify({ public_base_url: document.getElementById("push-public-url").value.trim() }) });
+    pushStatus("Adressen er gemt.");
+  } catch (e) { pushStatus(e.message); }
+});

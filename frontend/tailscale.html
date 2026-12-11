@@ -1,0 +1,192 @@
+<!DOCTYPE html>
+<html lang="da">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>EV Ledger – Tailscale</title>
+<link rel="icon" type="image/png" sizes="32x32" href="static/favicon-32.png" />
+<style>
+  :root { color-scheme: dark; --bg:#0b1017; --card:#131b26; --card2:#192332; --fg:#e6edf7; --mut:#8ea1b8; --line:#243247;
+          --accent:#34d399; --accent-ink:#052e16; --blue:#38bdf8; --warn:#fbbf24; --danger:#f87171; }
+  :root[data-theme="light"] { color-scheme: light; --bg:#eef2f7; --card:#ffffff; --card2:#f1f5f9; --fg:#0f172a; --mut:#5b6b80;
+          --line:#d5dde8; --accent:#059669; --accent-ink:#ffffff; --blue:#0284c7; --warn:#b45309; --danger:#dc2626; }
+  @media (prefers-color-scheme: light) { :root:not([data-theme="dark"]) { color-scheme: light; --bg:#eef2f7; --card:#ffffff; --card2:#f1f5f9;
+          --fg:#0f172a; --mut:#5b6b80; --line:#d5dde8; --accent:#059669; --accent-ink:#ffffff; --blue:#0284c7; --warn:#b45309; --danger:#dc2626; } }
+  * { box-sizing:border-box; }
+  body { margin:0; font:15px/1.45 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; background:var(--bg); color:var(--fg);
+         -webkit-font-smoothing:antialiased; }
+  header { position:sticky; top:0; z-index:5; background:color-mix(in srgb, var(--bg) 88%, transparent); backdrop-filter:blur(14px);
+           -webkit-backdrop-filter:blur(14px); padding:10px 16px; padding-top:max(10px, env(safe-area-inset-top)); border-bottom:1px solid var(--line);
+           display:flex; gap:10px; align-items:center; }
+  header h1 { font-size:17px; margin:0; flex:1; }
+  .back { color:var(--accent); text-decoration:none; font-weight:700; }
+  main { max-width:640px; margin:0 auto; padding:14px 16px 60px; display:grid; gap:14px; }
+  .card { background:var(--card); border:1px solid var(--line); border-radius:16px; padding:16px; }
+  .card h2 { font-size:13px; text-transform:uppercase; letter-spacing:.06em; color:var(--mut); margin:0 0 12px; font-weight:700; }
+  p { margin:0 0 10px; } p:last-child { margin-bottom:0; }
+  .sub { color:var(--mut); font-size:13.5px; }
+  .status { display:flex; gap:10px; align-items:center; font-weight:700; font-size:16px; margin-bottom:6px; }
+  .dot { width:11px; height:11px; border-radius:50%; background:var(--mut); flex:none; }
+  .dot.on { background:var(--accent); } .dot.wait { background:var(--warn); } .dot.off { background:var(--mut); } .dot.err { background:var(--danger); }
+  .btn { font:inherit; font-weight:700; padding:12px 16px; border-radius:12px; border:1px solid var(--line); background:var(--card2); color:var(--fg);
+         cursor:pointer; text-decoration:none; display:inline-flex; align-items:center; justify-content:center; gap:8px; }
+  .btn.primary { background:var(--accent); color:var(--accent-ink); border-color:transparent; }
+  .btn.danger { color:var(--danger); }
+  .btn[disabled] { opacity:.6; cursor:wait; }
+  .btn.full { width:100%; }
+  .row { display:flex; gap:10px; flex-wrap:wrap; }
+  .row > .btn { flex:1 1 180px; }
+  label { display:block; font-weight:600; font-size:14px; margin-bottom:6px; }
+  input[type=text] { font:inherit; width:100%; padding:11px 12px; border-radius:12px; border:1px solid var(--line); background:var(--card2); color:inherit; }
+  .addr { font-size:22px; font-weight:800; word-break:break-all; letter-spacing:-.01em; margin:4px 0 12px; }
+  .addr a { color:var(--fg); text-decoration:none; }
+  .login { display:block; word-break:break-all; padding:12px; border-radius:12px; background:var(--card2); border:1px dashed var(--accent);
+           color:var(--accent); font-weight:700; text-decoration:none; margin:8px 0; }
+  .hint { padding:12px; border-radius:12px; background:color-mix(in srgb, var(--warn) 14%, transparent); color:var(--fg);
+          border:1px solid color-mix(in srgb, var(--warn) 40%, transparent); font-size:14px; }
+  .err { color:var(--danger); font-weight:600; font-size:14px; }
+  .hidden { display:none !important; }
+  ol { margin:0; padding-left:20px; } ol li { margin:4px 0; }
+</style>
+</head>
+<body>
+<script>(function(){try{var t=localStorage.getItem("evl_theme");if(t==="light"||t==="dark")document.documentElement.setAttribute("data-theme",t);}catch(e){}})();</script>
+<header>
+  <a class="back" href="./">← EV Ledger</a>
+  <h1>Tailscale</h1>
+</header>
+<main>
+  <div class="card">
+    <h2>Fjernadgang</h2>
+    <div class="status"><span class="dot off" id="dot"></span><span id="state">Henter …</span></div>
+    <p class="sub" id="msg"></p>
+    <p class="err hidden" id="err"></p>
+  </div>
+
+  <div class="card hidden" id="card-addr">
+    <h2>Din adresse</h2>
+    <div class="addr"><a id="addr" href="#" target="_blank" rel="noopener"></a></div>
+    <div class="row">
+      <button class="btn primary" id="btn-copy" type="button">Kopiér adressen</button>
+      <a class="btn" id="btn-open" href="#" target="_blank" rel="noopener">Åbn</a>
+    </div>
+    <p class="sub" style="margin-top:10px">Gem adressen som bogmærke på telefonen.</p>
+  </div>
+
+  <div class="card hidden" id="card-https">
+    <h2>Mangler certifikat</h2>
+    <p class="hint" id="https-hint"></p>
+    <p class="sub" style="margin-top:10px" id="dns-name"></p>
+  </div>
+
+  <div class="card hidden" id="card-login">
+    <h2>Log på Tailscale</h2>
+    <p>Tryk på linket og log på med din Tailscale-konto. Siden opdaterer sig selv bagefter.</p>
+    <a class="login hidden" id="login-link" href="#" target="_blank" rel="noopener"></a>
+    <p class="sub" id="login-wait">Venter på login-linket …</p>
+  </div>
+
+  <div class="card" id="card-setup">
+    <h2>Indstillinger</h2>
+    <label for="hostname">Navn på nettet</label>
+    <input type="text" id="hostname" autocomplete="off" autocapitalize="none" spellcheck="false" placeholder="evledger">
+    <p class="sub" style="margin-top:6px">Bliver en del af adressen, fx https://<b id="host-ex">evledger</b>.dit-net.ts.net</p>
+    <div class="row" style="margin-top:12px">
+      <button class="btn primary" id="btn-on" type="button">Log på Tailscale</button>
+      <button class="btn hidden" id="btn-save" type="button">Gem navn</button>
+      <button class="btn hidden" id="btn-off" type="button">Slå fra</button>
+      <button class="btn danger hidden" id="btn-logout" type="button">Log ud og glem</button>
+    </div>
+  </div>
+
+  <div class="card">
+    <h2>Sådan virker det</h2>
+    <p>Kun dine egne enheder på dit Tailscale-net kan nå EV Ledger. Telefonen skal have Tailscale-appen tændt.</p>
+    <ol class="sub">
+      <li>Hent Tailscale-appen på telefonen og log på med samme konto.</li>
+      <li>Tryk på "Log på Tailscale" her og følg linket.</li>
+      <li>Åbn adressen på telefonen, mens Tailscale-appen er tændt.</li>
+    </ol>
+  </div>
+</main>
+<script>
+const $ = (id) => document.getElementById(id);
+const BASE = location.pathname.replace(/\/tailscale\/?$/, "").replace(/\/+$/, "");  // also behind Home Assistant's ingress
+let st = null, busy = false, timer = null, editing = false;
+
+async function api(url, opts) {
+  const r = await fetch(BASE + url, { credentials: "same-origin", headers: { "Content-Type": "application/json" }, ...(opts || {}) });
+  if (r.status === 401) throw new Error("Log ind i EV Ledger først.");
+  if (r.status === 403) throw new Error("Kun administratoren kan styre fjernadgang.");
+  const body = await r.json().catch(() => ({}));
+  if (!r.ok) throw new Error(body.detail || `Fejl ${r.status}`);
+  return body;
+}
+
+const LABEL = { off: ["Slået fra", "off"], starting: ["Starter …", "wait"], needs_login: ["Venter på login", "wait"],
+  needs_approval: ["Venter på godkendelse", "wait"], running: ["Tændt", "on"], missing: ["Ikke tilgængelig", "err"], error: ["Fejl", "err"] };
+
+function show(id, on) { $(id).classList.toggle("hidden", !on); }
+
+function render() {
+  if (!st) return;
+  const [txt, cls] = LABEL[st.state] || [st.state, "off"];
+  $("state").textContent = st.state === "running" && !st.https_ok ? "Logget på" : txt;
+  $("dot").className = "dot " + (st.state === "running" && !st.https_ok ? "wait" : cls);
+  $("msg").textContent = st.message || "";
+  if (!editing) $("hostname").value = st.hostname || "";
+  $("host-ex").textContent = $("hostname").value.trim().toLowerCase() || "evledger";
+
+  show("card-addr", !!st.url);
+  if (st.url) { $("addr").textContent = st.url; $("addr").href = st.url; $("btn-open").href = st.url; }
+  show("card-https", !!st.https_hint);
+  $("https-hint").textContent = st.https_hint || "";
+  $("dns-name").textContent = st.dns_name ? `Navnet på nettet er ${st.dns_name}.` : "";
+
+  const waiting = st.state === "needs_login";
+  show("card-login", waiting);
+  show("login-link", !!st.login_url); show("login-wait", !st.login_url);
+  if (st.login_url) { $("login-link").href = st.login_url; $("login-link").textContent = "Åbn login-siden →"; }
+
+  const on = st.enabled;
+  show("btn-on", !on && st.available !== false);
+  show("btn-save", on);
+  show("btn-off", on);
+  show("btn-logout", on || st.state === "off");
+  $("btn-on").textContent = "Log på Tailscale";
+}
+
+async function load() {
+  try { st = await api("/api/remote-access/status"); $("err").classList.add("hidden"); render(); }
+  catch (e) { $("err").textContent = e.message; $("err").classList.remove("hidden"); }
+  clearTimeout(timer);
+  const fast = st && st.enabled && st.state !== "running";
+  timer = setTimeout(load, fast ? 3000 : 15000);
+}
+
+async function act(btn, url, body, confirmText) {
+  if (busy) return;
+  if (confirmText && !confirm(confirmText)) return;
+  busy = true; btn.disabled = true;
+  try {
+    st = await api(url, { method: "POST", body: JSON.stringify(body || {}) });
+    editing = false; render();
+  } catch (e) { $("err").textContent = e.message; $("err").classList.remove("hidden"); }
+  finally { busy = false; btn.disabled = false; load(); }
+}
+
+$("hostname").addEventListener("input", () => { editing = true; $("host-ex").textContent = $("hostname").value.trim().toLowerCase() || "evledger"; });
+$("btn-on").onclick = (e) => act(e.currentTarget, "/api/remote-access/enable", { hostname: $("hostname").value.trim() });
+$("btn-save").onclick = (e) => act(e.currentTarget, "/api/remote-access/enable", { hostname: $("hostname").value.trim() });
+$("btn-off").onclick = (e) => act(e.currentTarget, "/api/remote-access/disable", {}, "Slå fjernadgang fra? Adressen holder op med at virke, indtil du slår den til igen.");
+$("btn-logout").onclick = (e) => act(e.currentTarget, "/api/remote-access/logout", {}, "Log ud af Tailscale og glem login? Næste gang skal du logge på igen.");
+$("btn-copy").onclick = async () => {
+  const url = st && st.url; if (!url) return;
+  try { await navigator.clipboard.writeText(url); }
+  catch { const t = document.createElement("textarea"); t.value = url; document.body.appendChild(t); t.select(); document.execCommand("copy"); t.remove(); }
+  $("btn-copy").textContent = "Kopieret ✓"; setTimeout(() => { $("btn-copy").textContent = "Kopiér adressen"; }, 1800);
+};
+load();
+</script>
+</body>
+</html>

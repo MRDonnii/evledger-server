@@ -205,6 +205,9 @@ class EvLedgerVehicleSensor(CoordinatorEntity[EvLedgerServerCoordinator], Sensor
         self._attr_native_unit_of_measurement = unit
         self._attr_device_class = dev_class
         self._attr_state_class = state_class
+        if key == "charge_status":
+            # Plain Danish state names (strings.json); the state value itself stays the raw status.
+            self._attr_translation_key = "charge_status"
         self._attr_device_info = DeviceInfo(
             identifiers={(DOMAIN, vid)},
             name=vname,
@@ -287,9 +290,12 @@ class EvLedgerVehicleSensor(CoordinatorEntity[EvLedgerServerCoordinator], Sensor
                 "preheat_enabled": cm.get("preheat_enabled", True),
                 **adv,
             }
-        if self._field not in ("charge_status", "next_start"):
+        if self._field not in ("charge_status", "next_start", "next_end"):
             return None
         return {
+            # plugged False + plan_if_plugged True: the next charge is only what happens IF the car is plugged in.
+            "plugged": v.get("plugged"),
+            "plan_if_plugged": bool(v.get("plan_if_plugged")),
             "charge_mode": v.get("charge_mode"),
             "target_soc": v.get("target_soc"),
             "effective_target_soc": v.get("effective_target_soc"),

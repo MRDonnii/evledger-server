@@ -61,6 +61,18 @@ def lookup_ev_model(model_key: str) -> dict[str, Any]:
     return {}
 
 
+def _hhmm(value: Any) -> str:
+    """A ready-by time stored as HH:MM: Home Assistant's time entities send "05:40:00"."""
+    parts = str(value or "").strip().split(":")
+    try:
+        hour, minute = int(parts[0]), int(parts[1]) if len(parts) > 1 else 0
+        if 0 <= hour <= 23 and 0 <= minute <= 59:
+            return f"{hour:02d}:{minute:02d}"
+    except (TypeError, ValueError, IndexError):
+        pass
+    return str(value or "07:00")
+
+
 def utcnow_iso() -> str:
     return datetime.now(UTC).isoformat()
 
@@ -270,6 +282,9 @@ class Database:
                 "auto_restart_charger_fault": "0",  # "Genstart laderen automatisk ved laderfejl" (CLAUDE.md, Ladesikkerhed 12)
                 "plan_merge_gap_min": "60",
                 "plan_merge_max_kr": "10",
+                # Plan stability: a new plan replaces the one already made only when it saves more than both (0 = off).
+                "plan_keep_min_kr": "0.50",
+                "plan_keep_min_pct": "2",
                 "phase_switch_delay_s": "180",
                 "battery_grid_lock": "1",
                 "solar_cloud_buffer_s": "180",
@@ -362,12 +377,10 @@ class Database:
             if isinstance(incoming_api_cfg, dict)
             else existing_api_cfg
         )
-        # Keep calendar schedule (week_plan_enabled) strictly separated from Smart/Auto mode:
-        # switching charge_mode to 'smart' without explicitly enabling week_plan turns week_plan off.
-        if "charge_mode" in data and data["charge_mode"] == "smart" and "week_plan_enabled" not in data:
-            wp_enabled_val = 0
-        else:
-            wp_enabled_val = int(bool(data.get("week_plan_enabled", existing.get("week_plan_enabled", False) if existing else False)))
+        # The week plan is only switched on or off when week_plan_enabled is sent. Setting the mode to smart (HA's select,
+        # the default plan coming back after "Lad nu") used to switch it off silently, and the car was planned for the
+        # daily 07:00 instead of the week plan's 05:30 (Claude AI, 2026-12-11).
+        wp_enabled_val = int(bool(data.get("week_plan_enabled", existing.get("week_plan_enabled", False) if existing else False)))
 
         row = {
             "id": vid,
@@ -378,7 +391,7 @@ class Database:
             "charge_mode": data.get("charge_mode", existing["charge_mode"] if existing else "smart"),
             "target_soc": float(data.get("target_soc", existing["target_soc"] if existing else cat.get("recommended_daily_pct", 80.0))),
             "min_soc": float(data.get("min_soc", existing["min_soc"] if existing else 20.0)),
-            "ready_by": data.get("ready_by", existing["ready_by"] if existing else "07:00"),
+            "ready_by": _hhmm(data.get("ready_by", existing["ready_by"] if existing else "07:00")),
             "price_cap": float(data.get("price_cap", existing["price_cap"] if existing else 2.0)),
             "nmc_top_up": int(bool(data.get("nmc_top_up", existing["nmc_top_up"] if existing else (cat.get("chemistry") == "nmc")))),
             "top_up_soc": float(data.get("top_up_soc", existing["top_up_soc"] if existing else 80.0)),

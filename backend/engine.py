@@ -79,6 +79,10 @@ CURRENT_TAKE_S = 300.0            # the charger still shows another current than
 AUTO_RESTART_SETTING = "auto_restart_charger_fault"  # "Genstart laderen automatisk ved laderfejl" (default off)
 NOTIFY_ICON = "mdi:ev-station"    # user's rule: every phone notification has an icon and a colour
 NOTIFY_COLOR = "#16a34a"
+NOTIFY_WARN_ICON = "mdi:alert"
+NOTIFY_WARN_COLOR = "#f59e0b"
+NOTIFY_OK_ICON = "mdi:car-electric"
+NOTIFY_RETRY_S = 600.0            # a failed notification is tried once more after this long, never more
 LOCAL_TZ = ZoneInfo("Europe/Copenhagen")
 LFP_FULL_SOC = 98.5               # an LFP car at or above this has had its full (calibration) charge
 
@@ -135,6 +139,8 @@ class ChargingEngine:
         # Every charger and car command goes through this gate (see backend/core/governor.py and CLAUDE.md).
         self.governor = CommandGovernor()
         self._governor_notified: set[str] = set()
+        self._notify_tasks: set[asyncio.Task] = set()
+        self._notif_seen: set[tuple[str, str]] = set()  # (car, event) already handled in this run (also when a send failed)
         self._cheap_active: dict[str, bool] = {}
         self._manual_hold: dict[str, dict[str, Any]] = {}
         self._limit_sync_tasks: dict[str, asyncio.Task] = {}
@@ -442,7 +448,7 @@ class ChargingEngine:
             "kind": "governor", "title": title, "message": message,
             "since": datetime.now(UTC).isoformat(),
         }
-        await self._send_notification(title, message)
+        await self._send_notification(title, message, icon=NOTIFY_WARN_ICON, color=NOTIFY_WARN_COLOR)
 
     # ---------------------------------------------------------------- charging safety helpers
     @staticmethod
@@ -913,8 +919,8 @@ class ChargingEngine:
             sent = self._fault_notified[cid] = set(saved.get("kinds") or []) if same_plug else set()
         if kind in sent:
             return
-        sent.add(kind)
-        self._safe_archive(f"fault_notified:{cid}", {"plug": self._plug_of(cid), "kinds": sorted(sent)})
+        sent.add(kind)  # no second try while this one (and its single retry) is under way
+        plug_now = self._plug_of(cid)
         car = (vehicle or {}).get("name") or "Bilen"
         charger = ch.get("name") or "Laderen"
         if kind == "no_current":
@@ -937,7 +943,10 @@ class ChargingEngine:
                                     "since": datetime.fromtimestamp(now_ts, UTC).isoformat()}
         event("fault", f"{charger}: {title}", level=logging.WARNING, charger_id=cid, fault=kind,
               vehicle_id=(vehicle or {}).get("id"), **info)
-        await self._send_notification(title, message)
+
+        def delivered() -> None:  # only a delivered message counts as told (also after a restart)
+            self._safe_archive(f"fault_notified:{cid}", {"plug": plug_now, "kinds": sorted(sent)})
+        await self._send_notification(title, message, icon=NOTIFY_WARN_ICON, color=NOTIFY_WARN_COLOR, on_delivered=delivered)
 
     # ---------------------------------------------------------------- deadline guard (fail-safe towards charging)
     @staticmethod
@@ -1101,7 +1110,7 @@ class ChargingEngine:
                                     "since": datetime.fromtimestamp(now_ts, UTC).isoformat()}
         event("fault", f"{ch.get('name')}: {title}", level=logging.WARNING, charger_id=cid, fault="deadline_failed",
               vehicle_id=(vehicle or {}).get("id"), started=started is not None)
-        await self._send_notification(title, message)
+        await self._send_notification(title, message, icon=NOTIFY_WARN_ICON, color=NOTIFY_WARN_COLOR)
 
     async def _deadline_started(self, ch: dict[str, Any], vehicle: dict[str, Any] | None, ok: bool, now_ts: float) -> None:
         cid = ch["id"]
@@ -1321,7 +1330,7 @@ class ChargingEngine:
         self.charger_faults[cid] = {"kind": "restart_failed", "title": title, "message": message,
                                     "since": datetime.fromtimestamp(now_ts, UTC).isoformat()}
         event("fault", f"{charger}: {title}", level=logging.WARNING, charger_id=cid, restart_result="failed", sent=sent)
-        await self._send_notification(title, message)
+        await self._send_notification(title, message, icon=NOTIFY_WARN_ICON, color=NOTIFY_WARN_COLOR)
 
     # ---------------------------------------------------------------- the Zaptec page: user commands and facts
     USER_CHARGER_COMMANDS = {  # page command -> (governor/log name, driver method)
@@ -1435,8 +1444,33 @@ class ChargingEngine:
             "recent_commands": cmds,
         }
 
-    async def _send_notification(self, title: str, message: str) -> bool:
-        """Phone notification through Home Assistant (settings: notify_targets = mobile_app_x, mobile_app_y)."""
+    async def _send_notification(self, title: str, message: str, *, icon: str | None = None, color: str | None = None,
+                                 retry: bool = True, on_delivered: Any = None) -> bool:
+        """Phone notification with icon and colour. Returns True only when Home Assistant confirmed delivery to every
+        target (then `on_delivered` is called). A failed send is tried once more after NOTIFY_RETRY_S - never more."""
+        ok = await self._deliver_notification(title, message, icon or NOTIFY_ICON, color or NOTIFY_COLOR)
+        if ok:
+            if on_delivered:
+                try:
+                    on_delivered()
+                except Exception:  # bookkeeping must not undo a delivered message
+                    _LOGGER.exception("notification bookkeeping failed")
+        elif retry and self._notify_configured():
+            task = asyncio.create_task(self._retry_notification(title, message, icon, color, on_delivered))
+            self._notify_tasks.add(task)
+            task.add_done_callback(self._notify_tasks.discard)
+        return ok
+
+    def _notify_configured(self) -> bool:
+        st = self.db.get_settings()
+        return bool(str(st.get("notify_targets") or "").strip() and str(st.get("ha_url") or "").strip()
+                    and str(st.get("ha_token") or "").strip())
+
+    async def _retry_notification(self, title: str, message: str, icon: str | None, color: str | None, on_delivered: Any) -> None:
+        await asyncio.sleep(NOTIFY_RETRY_S)
+        await self._send_notification(title, message, icon=icon, color=color, retry=False, on_delivered=on_delivered)
+
+    async def _deliver_notification(self, title: str, message: str, icon: str, color: str) -> bool:
         settings = self.db.get_settings()
         targets = [t.strip().removeprefix("notify.") for t in str(settings.get("notify_targets") or "").split(",") if t.strip()]
         ha_url = str(settings.get("ha_url") or "").strip().rstrip("/")
@@ -1446,7 +1480,7 @@ class ChargingEngine:
                   title=title, targets=targets, ha=bool(ha_url and ha_token))
             return False
         payload = {"title": title, "message": message,
-                   "data": {"notification_icon": NOTIFY_ICON, "notification_icon_color": "white", "color": NOTIFY_COLOR}}
+                   "data": {"notification_icon": icon, "notification_icon_color": "white", "color": color}}
         all_ok = True
         for target in targets:
             try:
@@ -1778,6 +1812,14 @@ class ChargingEngine:
                 "active_trip_route": (self._active_trips.get(v["id"]) or {}).get("route") or [],
                 "commute_advice": commute_advice,
             }
+
+        for v in vehicles_list:  # evening warning / morning receipt (per car setting, one message per event)
+            try:
+                lv = live_vehicles.get(v["id"])
+                if lv is not None:
+                    await self._check_night_notifications({**v, "charging": lv.get("charging", v.get("charging"))}, lv, now)
+            except Exception as exc:  # a message must never stop the charging control
+                _LOGGER.warning("Night notification check failed for %s: %s", v.get("name"), exc)
 
         # Pre-calculate hierarchical circuit current budgets across active chargers
         circuit_budgets: dict[str, float] = {}
@@ -2756,6 +2798,147 @@ class ChargingEngine:
             **self._honest_status(v, mode, eff_target, deadline, blocks, now_local, power_kw),
         }
 
+    # ---------------------------------------------------------------- notifications about the night (per car, default on)
+    @staticmethod
+    def _dk(x: float, dec: int = 1) -> str:
+        return f"{x:.{dec}f}".replace(".", ",")
+
+    async def _notify_once(self, vid: str, key: str, title: str, message: str, icon: str, color: str) -> None:
+        """At most one message per car and event. Persisted only when delivered; one retry if it failed."""
+        mark = (vid, key)
+        if mark in self._notif_seen:
+            return
+        self._notif_seen.add(mark)
+        archive_key = f"notif_sent:{vid}"
+        await self._send_notification(
+            title, message, icon=icon, color=color,
+            on_delivered=lambda: self._safe_archive(archive_key, {**(self._safe_get(archive_key) or {}), key: True}))
+
+    def _safe_get(self, key: str) -> Any:
+        try:
+            return self.db.get_archive(key)
+        except Exception:
+            return None
+
+    def _already_told(self, vid: str, key: str) -> bool:
+        return (vid, key) in self._notif_seen or bool((self._safe_get(f"notif_sent:{vid}") or {}).get(key))
+
+    @staticmethod
+    def _plan_reaches(v: dict[str, Any], plan: dict[str, Any]) -> tuple[bool, float | None]:
+        """(reaches_target, shortfall_pct). Uses the plan's own fields when it has them, else a rough estimate."""
+        if plan.get("reaches_target") is not None:
+            short = plan.get("shortfall_pct")
+            return bool(plan["reaches_target"]), (float(short) if short is not None else None)
+        try:
+            soc = float(v.get("soc"))
+            target = float(plan.get("effective_target_soc"))
+            cap = max(10.0, float(v.get("capacity_kwh") or 60.0))
+        except (TypeError, ValueError):
+            return True, None  # unknown: say nothing rather than guess a warning
+        got = soc + float(plan.get("planned_kwh") or 0.0) * 0.90 / cap * 100.0
+        short = max(0.0, target - got)
+        return short <= 1.5, round(short, 1)
+
+    async def _check_night_notifications(self, v: dict[str, Any], plan: dict[str, Any], now: datetime) -> None:
+        vid = v["id"]
+        car = v.get("name") or "Bilen"
+        now_local = now.astimezone(LOCAL_TZ)
+        if v.get("notify_evening_warning", True) and v.get("plugged") and 21 <= now_local.hour < 23 \
+                and str(v.get("charge_mode") or "") not in ("off", "manual"):
+            key = f"evening:{now_local:%Y-%m-%d}"
+            if not self._already_told(vid, key):
+                ok, short = self._plan_reaches(v, plan)
+                if not ok:
+                    target = int(round(float(plan.get("effective_target_soc") or v.get("target_soc") or 0)))
+                    ready = plan.get("ready_text")
+                    if not ready:
+                        try:
+                            ready = f"kl. {datetime.fromisoformat(plan['deadline']).astimezone(LOCAL_TZ):%H:%M}"
+                        except Exception:
+                            ready = "afgang"
+                    extra = f" Der mangler ca. {int(round(short))} %." if short else ""
+                    await self._notify_once(vid, key, f"{car} når ikke målet",
+                                            f"{car} når ikke {target} % til {ready}.{extra} Tjek at kablet sidder i, "
+                                            "eller vælg et lavere mål.", NOTIFY_WARN_ICON, NOTIFY_WARN_COLOR)
+        if v.get("notify_morning_receipt", True) and 6 <= now_local.hour < 12 and not v.get("charging"):
+            await self._morning_receipt(v, plan, now, now_local)
+
+    async def _morning_receipt(self, v: dict[str, Any], plan: dict[str, Any], now: datetime, now_local: datetime) -> None:
+        vid = v["id"]
+        car = v.get("name") or "Bilen"
+        with self.db.connect() as conn:
+            row = conn.execute(
+                "SELECT id, ended_at, kwh, cost, end_soc FROM charge_sessions WHERE vehicle_id = ? AND kind = 'home' "
+                "ORDER BY ended_at DESC LIMIT 1", (vid,)).fetchone()
+        if not row:
+            return
+        ended = self.db._parse_iso_dt(row["ended_at"])
+        key = f"receipt:{row['id']}"
+        if not ended or self._already_told(vid, key):
+            return
+        ended_local = ended.astimezone(LOCAL_TZ)
+        # a night charge: it ended this morning, a quarter of an hour ago or earlier
+        if ended_local.date() != now_local.date() or ended_local.hour >= 12 or (now - ended).total_seconds() < 900:
+            return
+        kwh, cost = float(row["kwh"] or 0.0), float(row["cost"] or 0.0)
+        if kwh < 0.5:
+            return
+        soc = row["end_soc"] if row["end_soc"] is not None else v.get("soc")
+        target = float(plan.get("effective_target_soc") or v.get("target_soc") or 0.0)
+        tail = f"{self._dk(kwh)} kWh · {self._dk(cost, 2)} kr"
+        if soc is None or float(soc) >= target - 1.0:
+            head = f"{car} er klar: {int(round(float(soc)))} % · " if soc is not None else f"{car} er klar: "
+            await self._notify_once(vid, key, f"{car} er klar", head + tail, NOTIFY_OK_ICON, NOTIFY_COLOR)
+        else:
+            await self._notify_once(
+                vid, key, f"{car} nåede ikke målet",
+                f"{car} har {int(round(float(soc)))} %, målet var {int(round(target))} %. {tail}. Tjek at kablet sidder i.",
+                NOTIFY_WARN_ICON, NOTIFY_WARN_COLOR)
+
+    @staticmethod
+    def _energy_delta(active: dict[str, Any], energy_kwh: float) -> tuple[float, float]:
+        """New kWh since the last reading, and the reading to remember. A lower reading is a new charger counter only
+        when it is confirmed by a second, positive reading - a one-off dip (0 while the charger is offline) must not
+        make the whole counter count again when it comes back (that counted energy twice)."""
+        last_e = float(active.get("_last_energy", energy_kwh))
+        e = max(0.0, float(energy_kwh))
+        if e >= last_e - 0.05:
+            active["_drop_seen"] = None
+            return max(0.0, e - last_e), (e if e >= last_e else last_e)
+        # a drop of more than the noise limit
+        if active.get("_drop_seen") is None or e <= 0.001:
+            active["_drop_seen"] = e
+            return 0.0, last_e
+        active["_drop_seen"] = None
+        return e, e  # confirmed: the charger counter started over
+
+    def _price_parts(self, t0: datetime, t1: datetime, fallback: float | None) -> list[tuple[datetime, float, float]]:
+        """Split [t0, t1] over the price slots it covers: (time inside the slot, share of the energy, price per kWh)."""
+        t0 = t0.astimezone(UTC)
+        t1 = max(t1.astimezone(UTC), t0)
+        slots = sorted(getattr(self.prices, "slots", None) or [], key=lambda sl: sl.start)
+
+        def price_at(t: datetime) -> float | None:
+            for sl in slots:
+                if sl.start <= t < sl.end:
+                    return float(sl.price)
+            return None
+
+        if t1 - t0 < timedelta(seconds=1):
+            pr = price_at(t0)
+            return [(t0, 1.0, pr if pr is not None else float(fallback or 0.0))]
+        parts: list[tuple[datetime, float, float]] = []
+        total = (t1 - t0).total_seconds()
+        for sl in slots:
+            a, b = max(sl.start, t0), min(sl.end, t1)
+            if b > a:
+                parts.append((a, (b - a).total_seconds(), float(sl.price)))
+        covered = sum(w for _, w, _ in parts)
+        if covered < total - 1:  # part of the time has no known price: use the nearest known one, else the fallback
+            parts.append((t0, total - covered, float(parts[0][2] if parts else (fallback or 0.0))))
+        s_w = sum(w for _, w, _ in parts) or 1.0
+        return [(when, w / s_w, pr) for when, w, pr in parts]
+
     def _track_session(
         self,
         ch: dict[str, Any],
@@ -2778,6 +2961,7 @@ class ChargingEngine:
                 if resumed:
                     active = resumed
                     active["_last_energy"] = tel.energy_kwh
+                    active["_last_energy_ts"] = datetime.now(UTC)
                     active["_solar_kwh"] = float(active.get("kwh") or 0.0) * (float(active.get("solar_share_pct") or 0.0) / 100.0)
                     active["_disconnect_since"] = None
                     if active.get("start_soc") is None and veh_soc is not None:
@@ -2798,6 +2982,7 @@ class ChargingEngine:
                         "end_soc": None if is_guest else veh_soc,
                     })
                     active["_last_energy"] = tel.energy_kwh
+                    active["_last_energy_ts"] = datetime.now(UTC)
                     active["_solar_kwh"] = 0.0
                     active["_disconnect_since"] = None
                     self._active_sessions[cid] = active
@@ -2805,15 +2990,17 @@ class ChargingEngine:
                           vehicle_id=veh_id, start_soc=veh_soc, charger_energy_kwh=tel.energy_kwh, guest=is_guest)
             else:
                 active["_disconnect_since"] = None
-                last_e = float(active.get("_last_energy", tel.energy_kwh))
-                # Handle charger counter reset after a pause/reconnect
-                delta_kwh = max(0.0, tel.energy_kwh) if (tel.energy_kwh + 0.05 < last_e) else max(0.0, tel.energy_kwh - last_e)
+                now_dt = datetime.now(UTC)
+                active["_last_charge_ts"] = now_dt
+                active["_pause_seen_ts"] = None
+                delta_kwh, new_last = self._energy_delta(active, tel.energy_kwh)
                 if delta_kwh > 0:
                     solar_frac = min(1.0, max(0.0, sun_to_car_w / max(tel.power_w, 1.0))) if tel.power_w > 50 else 0.0
                     active["_solar_kwh"] = float(active.get("_solar_kwh", 0.0)) + delta_kwh * solar_frac
                     active["kwh"] = round(float(active.get("kwh", 0.0)) + delta_kwh, 3)
                     grid_kwh = delta_kwh * (1.0 - solar_frac)
-                    active["cost"] = round(float(active.get("cost", 0.0)) + grid_kwh * (price_now or 0.0), 2)
+                    delta_cost = grid_kwh * (price_now or 0.0)
+                    active["cost"] = round(float(active.get("cost", 0.0)) + delta_cost, 2)
                     active["solar_share_pct"] = round((active["_solar_kwh"] / max(active["kwh"], 1e-6)) * 100.0, 1)
                     active["avg_co2_g"] = co2_now
                     active["ended_at"] = utcnow_iso()
@@ -2821,27 +3008,39 @@ class ChargingEngine:
                     if active.get("start_soc") is None:
                         active["start_soc"] = veh_soc
                     active["end_soc"] = veh_soc
-                active["_last_energy"] = tel.energy_kwh
+                active["_last_energy"] = new_last
                 if delta_kwh > 0:
+                    active["_last_energy_ts"] = now_dt
                     self.db.add_session(active)
+                    self.db.add_energy(active["id"], active.get("vehicle_id"), now_dt, delta_kwh, delta_cost)
         elif active is not None:
+            if active.get("_pause_seen_ts") is None:
+                active["_pause_seen_ts"] = datetime.now(UTC)
             # Energy the charger reports late (its cloud catches up after an outage, 9 Dec 2026: +27.8 kWh at once while
             # the charger already said "paused") still belongs to this session.
             if tel.online and tel.state in (ChargerState.PAUSED, ChargerState.READY):
-                last_e = float(active.get("_last_energy", tel.energy_kwh))
-                if tel.energy_kwh > last_e + 0.01:
-                    late_kwh = tel.energy_kwh - last_e
+                late_kwh, new_last = self._energy_delta(active, tel.energy_kwh)
+                if late_kwh > 0.01:
+                    # Priced at the quarters it was really used in (between the last energy we saw and the moment the
+                    # charger went quiet), never at today's price. Booked on those quarters for the right day too.
+                    t0 = active.get("_last_energy_ts") or active.get("_last_charge_ts") or datetime.now(UTC)
+                    t1 = active.get("_pause_seen_ts") or active.get("_last_charge_ts") or t0
+                    parts = self._price_parts(t0, t1, price_now)
+                    late_cost = sum(late_kwh * w * pr for _, w, pr in parts)
+                    for when, w, pr in parts:
+                        self.db.add_energy(active["id"], active.get("vehicle_id"), when, late_kwh * w, late_kwh * w * pr)
                     active["kwh"] = round(float(active.get("kwh", 0.0)) + late_kwh, 3)
-                    active["cost"] = round(float(active.get("cost", 0.0)) + late_kwh * (price_now or 0.0), 2)
+                    active["cost"] = round(float(active.get("cost", 0.0)) + late_cost, 2)
+                    active["_last_energy_ts"] = datetime.now(UTC)
                     active["ended_at"] = utcnow_iso()
                     if not is_guest and veh_soc is not None:
                         active["end_soc"] = veh_soc
-                    active["_last_energy"] = tel.energy_kwh
+                    active["_last_energy"] = new_last
                     self.db.add_session(active)
                     event("session", f"Sen energi lagt til sessionen på {ch.get('name')}", charger_id=cid,
                           session_id=active.get("id"), late_kwh=round(late_kwh, 3), kwh=active["kwh"])
-                elif tel.energy_kwh + 0.05 < last_e:
-                    active["_last_energy"] = tel.energy_kwh  # the charger started a new session counter
+                elif late_kwh <= 0.0 and new_last != float(active.get("_last_energy", new_last)):
+                    active["_last_energy"] = new_last  # the charger started a new session counter (confirmed twice)
             # Keep the session open while paused/waiting with the cable plugged in; only close after confirmed unplug
             if tel.state == ChargerState.DISCONNECTED and not (vehicle and vehicle.get("plugged")):
                 now_ts = time_mod.time()
@@ -2852,6 +3051,7 @@ class ChargingEngine:
                     if float(active.get("kwh") or 0.0) <= 0.02 and float(active.get("cost") or 0.0) <= 0.02:
                         with self.db.connect() as conn:
                             conn.execute("DELETE FROM charge_sessions WHERE id = ?", (active["id"],))
+                            conn.execute("DELETE FROM charge_energy WHERE session_id = ?", (active["id"],))
                     else:
                         active["ended_at"] = utcnow_iso()
                         if not is_guest and veh_soc is not None:

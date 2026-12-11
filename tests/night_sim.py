@@ -289,8 +289,10 @@ class Night:
 
         eng.send_vehicle_command = _vcmd
 
-        async def _notify(title, message):
+        async def _notify(title, message, **_kw):
             self.notifications.append((self.local_now(), title, message))
+            if _kw.get("on_delivered"):
+                _kw["on_delivered"]()  # delivery confirmed
             return True
 
         eng._send_notification = _notify

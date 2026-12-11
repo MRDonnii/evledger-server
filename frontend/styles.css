@@ -2288,3 +2288,16 @@ body { min-height: 100vh; background-repeat: no-repeat !important; background-at
 .plan-ready.short { background: rgba(249,115,22,.12); border-color: rgba(249,115,22,.5); }
 .plan-ready .pr-note { margin-top: 3px; font-size: .86rem; font-weight: 600; color: #ea580c; }
 @media (max-width: 640px) { .chk-card .chk-btns { width: 100%; justify-content: flex-end; } }
+
+/* Beskeder (EV Ledger's own notifications) */
+.push-card h3 { margin: 0 0 .25rem; font-size: .95rem; }
+.push-hint { margin-top: .6rem; padding: .65rem .8rem; border-radius: 10px; border: 1px solid var(--warn); background: rgba(251, 191, 36, .12); font-size: .9rem; line-height: 1.4; }
+.push-actions { display: flex; flex-wrap: wrap; gap: .5rem; }
+.push-actions .btn { flex: 1 1 220px; }
+.push-channel { display: grid; gap: .5rem; }
+.push-channel label { display: flex; align-items: center; gap: .65rem; padding: .6rem .75rem; background: var(--card2); border: 1px solid var(--border); border-radius: 10px; cursor: pointer; }
+.push-channel label:has(input:checked) { border-color: var(--accent); }
+.push-channel input { width: auto; margin: 0; flex: none; }
+.push-channel span { display: flex; flex-direction: column; }
+.push-channel small { color: var(--muted); font-size: .8rem; }
+.push-device .btn { flex: none; }

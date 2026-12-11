@@ -2288,3 +2288,25 @@ body { min-height: 100vh; background-repeat: no-repeat !important; background-at
 .plan-ready.short { background: rgba(249,115,22,.12); border-color: rgba(249,115,22,.5); }
 .plan-ready .pr-note { margin-top: 3px; font-size: .86rem; font-weight: 600; color: #ea580c; }
 @media (max-width: 640px) { .chk-card .chk-btns { width: 100%; justify-content: flex-end; } }
+
+/* --- Indstillinger → Sikkerhed (tofaktor) --- */
+.sec-status { font-weight: 700; margin: .2rem 0 .4rem; }
+.sec-status.off { color: var(--muted); }
+.sec-steps { margin: .4rem 0 .8rem; padding-left: 1.2rem; line-height: 1.5; }
+.sec-qr { background: #fff; border-radius: 12px; padding: 8px; width: 220px; max-width: 70vw; border: 1px solid var(--border); }
+.sec-qr svg, .sec-qr img { display: block; width: 100%; height: auto; }
+.sec-secret code { font-size: 1rem; letter-spacing: .06em; word-break: break-all; }
+.sec-form { display: flex; flex-direction: column; gap: .5rem; margin-top: .6rem; max-width: 420px; }
+.sec-form label { display: flex; flex-direction: column; gap: .35rem; font-size: .9rem; color: var(--muted); }
+.sec-form input { font-size: 1.05rem; }
+.sec-details summary { cursor: pointer; font-weight: 600; padding: .35rem 0; }
+.sec-codes-box { padding: .75rem; border-radius: 12px; border: 1px solid var(--warn); background: rgba(251,191,36,.10); }
+.sec-codes { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: .4rem; margin-top: .5rem; }
+.sec-codes code { font-size: 1rem; text-align: center; padding: .3rem; border-radius: 8px; background: var(--card2); border: 1px solid var(--border); }
+.sec-warn, .sec-recommend { padding: .55rem .7rem; border-radius: 10px; background: rgba(56,189,248,.12); border: 1px solid rgba(56,189,248,.4); }
+.sec-warn { background: rgba(251,191,36,.12); border-color: rgba(251,191,36,.45); }
+.sec-toggle { display: flex; gap: .6rem; align-items: flex-start; margin-top: .6rem; cursor: pointer; }
+.sec-toggle input { margin-top: .25rem; width: 18px; height: 18px; flex: none; }
+.sec-user { display: flex; align-items: center; gap: .5rem; flex-wrap: wrap; padding: .45rem 0; border-bottom: 1px solid var(--border); }
+.sec-user > span:first-child { flex: 1; min-width: 140px; }
+#auth-code { font-size: 1.3rem; letter-spacing: .2em; text-align: center; }

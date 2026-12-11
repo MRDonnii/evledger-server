@@ -128,7 +128,15 @@ async function api(path, opts = {}) {
   });
   if (!res.ok) {
     const err = await res.json().catch(() => ({ detail: res.statusText }));
-    throw new Error(err.detail || res.statusText);
+    const d = err.detail;
+    const e = new Error((d && typeof d === "object" ? d.message : d) || res.statusText);
+    e.status = res.status;
+    if (d && typeof d === "object") { e.code = d.code; e.retryAfter = d.retry_after; }
+    // Tofaktor udefra: sessionen skal bekræftes med en kode (eller tofaktor mangler helt).
+    if (res.status === 401 && (e.code === "mfa_step_up" || e.code === "mfa_setup_required") && !opts.noMfaPrompt) {
+      showCodeScreen({ mode: e.code === "mfa_step_up" ? "stepup" : "blocked", message: e.message });
+    }
+    throw e;
   }
   return res.json();
 }
@@ -146,6 +154,10 @@ function fmtTime(iso) {
 
 async function init() {
   const me = await api("/api/auth/me");
+  if (!me.user && me.mfa) {
+    showCodeScreen({ mode: me.mfa.code === "mfa_step_up" ? "stepup" : "blocked", message: me.mfa.message });
+    return;
+  }
   if (!me.user) {
     showAuth(me.setup_required);
     return;
@@ -157,6 +169,8 @@ async function init() {
 function showAuth(isSetup) {
   document.getElementById("auth-screen").classList.remove("hidden");
   document.getElementById("app").classList.add("hidden");
+  document.getElementById("auth-form").classList.remove("hidden");
+  document.getElementById("auth-code-form").classList.add("hidden");
   document.getElementById("auth-title").textContent = isSetup ? "Opret administrator" : "Log ind";
   document.getElementById("auth-subtitle").textContent = isSetup
     ? "Første opstart — vælg brugernavn og adgangskode til EV Ledger Server"
@@ -177,12 +191,79 @@ function showAuth(isSetup) {
       const res = await api(isSetup ? "/api/auth/setup" : "/api/auth/login", {
         method: "POST",
         body: JSON.stringify(payload),
+        noMfaPrompt: true,
       });
+      if (res.mfa_required) {
+        showCodeScreen({ mode: "login", ticket: res.ticket });
+        return;
+      }
       currentUser = res.user;
       startApp();
     } catch (err) {
       errEl.textContent = err.message;
       errEl.classList.remove("hidden");
+    }
+  };
+}
+
+// Trin 2 af login udefra (mode "login"), bekræftelse af en session lavet hjemmefra ("stepup"),
+// eller besked om at tofaktor skal slås til hjemmefra ("blocked").
+let _codeScreenOpen = false;
+function showCodeScreen({ mode, ticket = "", message = "" }) {
+  if (_codeScreenOpen && mode !== "login") return;
+  _codeScreenOpen = true;
+  document.getElementById("auth-screen").classList.remove("hidden");
+  document.getElementById("app").classList.add("hidden");
+  document.getElementById("auth-form").classList.add("hidden");
+  const form = document.getElementById("auth-code-form");
+  form.classList.remove("hidden");
+  const blocked = mode === "blocked";
+  document.getElementById("auth-title").textContent = blocked ? "Tofaktor mangler" : "Bekræft at det er dig";
+  document.getElementById("auth-subtitle").textContent = blocked ? "" : "Ekstra sikkerhed, fordi du er på EV Ledger udefra";
+  const text = document.getElementById("auth-code-text");
+  text.textContent = blocked
+    ? (message || "Tofaktor kræves udefra – slå det til hjemmefra under Indstillinger → Sikkerhed.")
+    : "Du logger ind udefra. Skriv koden fra din godkender-app (fx Google Authenticator eller Microsoft Authenticator).";
+  text.classList.toggle("error", blocked);
+  text.classList.toggle("muted", !blocked);
+  form.querySelectorAll("label, p.small, #auth-code-btn").forEach((el) => el.classList.toggle("hidden", blocked));
+  const input = document.getElementById("auth-code");
+  input.required = !blocked;
+  input.value = "";
+  const errEl = document.getElementById("auth-code-err");
+  errEl.classList.add("hidden");
+  const back = document.getElementById("auth-code-back");
+  back.textContent = mode === "login" ? "Tilbage" : "Log ud";
+  back.onclick = async () => {
+    _codeScreenOpen = false;
+    if (mode !== "login") await api("/api/auth/logout", { method: "POST", noMfaPrompt: true }).catch(() => {});
+    showAuth(false);
+  };
+  if (!blocked) setTimeout(() => input.focus(), 50);
+  form.onsubmit = async (e) => {
+    e.preventDefault();
+    if (blocked) return;
+    errEl.classList.add("hidden");
+    const btn = document.getElementById("auth-code-btn");
+    btn.disabled = true;
+    try {
+      const code = input.value.trim();
+      if (mode === "login") {
+        const res = await api("/api/auth/login/code", { method: "POST", body: JSON.stringify({ ticket, code }), noMfaPrompt: true });
+        currentUser = res.user;
+        _codeScreenOpen = false;
+        startApp();
+      } else {
+        await api("/api/auth/step-up", { method: "POST", body: JSON.stringify({ code }), noMfaPrompt: true });
+        location.reload();
+      }
+    } catch (err) {
+      errEl.textContent = err.message;
+      errEl.classList.remove("hidden");
+      if (err.code === "mfa_ticket_expired") setTimeout(() => { _codeScreenOpen = false; showAuth(false); }, 1800);
+      input.select();
+    } finally {
+      btn.disabled = false;
     }
   };
 }
@@ -193,6 +274,8 @@ async function startApp() {
   document.getElementById("user-badge").textContent = `${currentUser.display_name || currentUser.username} (${roleLabel(currentUser.role)})`;
   const isAdmin = currentUser.role === "admin";
   document.querySelectorAll(".admin-only").forEach((el) => el.classList.toggle("hidden", !isAdmin));
+  // Alle har Indstillinger → Sikkerhed (tofaktor er pr. bruger); resten af Indstillinger er kun for admin.
+  if (!isAdmin) document.querySelector('#settings-subnav .subtab[data-sub="security"]')?.click();
 
   catalog = await api("/api/catalog");
   const modelSel = document.getElementById("v-model");
@@ -221,7 +304,7 @@ function openMobileSubmenu(tab) {
     catalog: { title: "Katalog", ico: "📚", sel: "#cat-subtabs button", activeCls: "primary" },
   }[tab];
   if (!cfg) { closeMobileSubmenu(); return; }
-  const items = [...document.querySelectorAll(cfg.sel)];
+  const items = [...document.querySelectorAll(cfg.sel)].filter((el) => !el.classList.contains("hidden"));
   if (!items.length) { closeMobileSubmenu(); return; }
   sheet.innerHTML = `<div class="mob-sub-head"><span class="mob-sub-title"><span>${cfg.ico}</span><span>${cfg.title}</span></span><button type="button" class="mob-sub-close" aria-label="Luk">✕</button></div>` + items.map((el, i) => {
     const isAct = el.classList.contains(cfg.activeCls);
@@ -265,7 +348,10 @@ function setupNav() {
       document.getElementById(`tab-${tab}`).classList.remove("hidden");
       if (tab === "map") loadMapTab();
       if (tab === "sessions") loadSessions();
-      if (tab === "settings") loadSettings();
+      if (tab === "settings") {
+        loadSettings();
+        if (document.querySelector("#settings-subnav .subtab.active")?.dataset.sub === "security") loadSecurity();
+      }
 
       if (isMob && hasSub) {
         openMobileSubmenu(tab);
@@ -4297,6 +4383,7 @@ document.querySelectorAll("#settings-subnav .subtab").forEach((btn) => {
     document.querySelectorAll("#tab-settings .settings-pane").forEach((p) => p.classList.toggle("hidden", p.dataset.pane !== sub));
     if (sub === "schedule") loadWeekPlanEditor();
     if (sub === "updates") checkSystemUpdate();
+    if (sub === "security") loadSecurity();
   };
 });
 
@@ -4612,3 +4699,149 @@ function redrawThemedCharts() {
 }
 document.addEventListener("evl-theme-change", redrawThemedCharts);
 window.matchMedia?.("(prefers-color-scheme: light)").addEventListener?.("change", redrawThemedCharts);
+
+
+// --- Indstillinger → Sikkerhed: tofaktor-login udefra -----------------------------------------
+let _secSetup = null; // { secret, otpauth_uri } mens tofaktor er ved at blive slået til
+let _secNewCodes = null; // reservekoder, der lige er lavet (vises kun én gang)
+
+function secQrSvg(text) {
+  if (typeof qrcode !== "function") return "";
+  const qr = qrcode(0, "M");
+  qr.addData(text);
+  qr.make();
+  return qr.createSvgTag({ cellSize: 5, margin: 3, scalable: true, alt: "QR-kode til godkender-appen" });
+}
+
+function secCodesHtml(codes) {
+  return `<div class="sec-codes-box mt-sm">
+      <p><strong>Dine reservekoder</strong> – gem dem et sikkert sted (fx udskrevet eller i en adgangskode-app). Hver kode kan bruges én gang, hvis du ikke har telefonen. De vises kun nu.</p>
+      <div class="sec-codes">${codes.map((c) => `<code>${escapeHtml(c)}</code>`).join("")}</div>
+      <div class="form-row mt-sm">
+        <button type="button" class="btn ghost" id="sec-codes-copy">📋 Kopiér koderne</button>
+        <button type="button" class="btn primary" id="sec-codes-done">Jeg har gemt dem</button>
+      </div>
+    </div>`;
+}
+
+async function loadSecurity() {
+  const box = document.getElementById("sec-box");
+  if (!box) return;
+  let st;
+  try {
+    st = await api("/api/auth/2fa");
+  } catch (err) {
+    box.innerHTML = `<div class="error">${escapeHtml(err.message)}</div>`;
+    return;
+  }
+  let html = "";
+  if (_secNewCodes) {
+    html = `<p class="sec-status on">✅ Tofaktor er slået til</p>` + secCodesHtml(_secNewCodes);
+  } else if (st.enabled) {
+    html = `<p class="sec-status on">✅ Tofaktor er slået til${st.enabled_at ? ` (siden ${new Date(st.enabled_at).toLocaleDateString("da-DK")})` : ""}</p>
+      <p class="muted small">Reservekoder tilbage: <strong>${st.recovery_codes_left}</strong> af 10.${st.recovery_codes_left <= 3 ? " Lav nye, før de slipper op." : ""}</p>
+      <details class="sec-details mt-sm"><summary>Lav nye reservekoder</summary>
+        <form id="sec-regen-form" class="sec-form">
+          <label>Kode fra din godkender-app<input id="sec-regen-code" inputmode="numeric" autocomplete="one-time-code" maxlength="10" placeholder="6 cifre" required /></label>
+          <p class="muted small">De gamle reservekoder holder op med at virke.</p>
+          <button type="submit" class="btn primary">Lav nye koder</button>
+        </form>
+      </details>
+      <details class="sec-details mt-sm"><summary>Slå tofaktor fra</summary>
+        <form id="sec-disable-form" class="sec-form">
+          <label>Din adgangskode<input id="sec-dis-pass" type="password" autocomplete="current-password" required /></label>
+          <label>Kode fra din godkender-app (eller en reservekode)<input id="sec-dis-code" inputmode="numeric" autocomplete="one-time-code" maxlength="10" placeholder="6 cifre" required /></label>
+          <button type="submit" class="btn danger">Slå tofaktor fra</button>
+        </form>
+      </details>`;
+  } else if (_secSetup) {
+    const pretty = _secSetup.secret.replace(/(.{4})/g, "$1 ").trim();
+    html = `<ol class="sec-steps">
+        <li>Hent en godkender-app på din telefon, fx <strong>Google Authenticator</strong> eller <strong>Microsoft Authenticator</strong>.</li>
+        <li>Tryk på <strong>+</strong> i appen, og scan QR-koden herunder.</li>
+        <li>Skriv den 6-cifrede kode, som appen viser, og tryk <strong>Slå til</strong>.</li>
+      </ol>
+      <div class="sec-qr">${secQrSvg(_secSetup.otpauth_uri)}</div>
+      <p class="muted small">Kan du ikke scanne? Vælg “Indtast nøgle” i appen og skriv:</p>
+      <p class="sec-secret"><code>${escapeHtml(pretty)}</code></p>
+      <form id="sec-enable-form" class="sec-form">
+        <label>Kode fra din godkender-app<input id="sec-en-code" inputmode="numeric" autocomplete="one-time-code" maxlength="10" placeholder="6 cifre" required /></label>
+        <div class="form-row">
+          <button type="button" class="btn ghost" id="sec-cancel">Annuller</button>
+          <button type="submit" class="btn primary">Slå til</button>
+        </div>
+      </form>`;
+  } else {
+    html = `<p class="sec-status off">Tofaktor er ikke slået til</p>
+      <p class="muted small">Du skal bruge en godkender-app på din telefon (fx Google Authenticator eller Microsoft Authenticator). Det tager et par minutter.</p>
+      ${st.require_2fa_external ? `<p class="small sec-warn">Tofaktor kræves for at logge ind udefra. Slå det til her, mens du er hjemme.</p>` : ""}
+      <button type="button" class="btn primary mt-sm" id="sec-start">Slå tofaktor til</button>`;
+  }
+  html += `<div id="sec-err" class="error hidden"></div>`;
+  box.innerHTML = html;
+  const showErr = (m) => { const e = document.getElementById("sec-err"); e.textContent = m; e.classList.remove("hidden"); };
+
+  document.getElementById("sec-start")?.addEventListener("click", async () => {
+    try { _secSetup = await api("/api/auth/2fa/setup", { method: "POST" }); loadSecurity(); } catch (err) { showErr(err.message); }
+  });
+  document.getElementById("sec-cancel")?.addEventListener("click", () => { _secSetup = null; loadSecurity(); });
+  document.getElementById("sec-enable-form")?.addEventListener("submit", async (e) => {
+    e.preventDefault();
+    try {
+      const r = await api("/api/auth/2fa/enable", { method: "POST", body: JSON.stringify({ code: document.getElementById("sec-en-code").value }) });
+      _secSetup = null; _secNewCodes = r.recovery_codes; loadSecurity();
+    } catch (err) { showErr(err.message); }
+  });
+  document.getElementById("sec-regen-form")?.addEventListener("submit", async (e) => {
+    e.preventDefault();
+    try {
+      const r = await api("/api/auth/2fa/recovery-codes", { method: "POST", body: JSON.stringify({ code: document.getElementById("sec-regen-code").value }) });
+      _secNewCodes = r.recovery_codes; loadSecurity();
+    } catch (err) { showErr(err.message); }
+  });
+  document.getElementById("sec-disable-form")?.addEventListener("submit", async (e) => {
+    e.preventDefault();
+    try {
+      await api("/api/auth/2fa/disable", { method: "POST", body: JSON.stringify({
+        password: document.getElementById("sec-dis-pass").value, code: document.getElementById("sec-dis-code").value }) });
+      loadSecurity();
+    } catch (err) { showErr(err.message); }
+  });
+  document.getElementById("sec-codes-copy")?.addEventListener("click", async () => {
+    try { await navigator.clipboard.writeText((_secNewCodes || []).join("\n")); document.getElementById("sec-codes-copy").textContent = "✓ Kopieret"; } catch { /* ingen udklipsholder */ }
+  });
+  document.getElementById("sec-codes-done")?.addEventListener("click", () => { _secNewCodes = null; loadSecurity(); });
+
+  renderSecurityAdmin(st);
+}
+
+function renderSecurityAdmin(st) {
+  const box = document.getElementById("sec-admin-box");
+  if (!box || !st.users) return;
+  const rows = st.users.map((u) => `<div class="sec-user">
+      <span><strong>${escapeHtml(u.display_name || u.username)}</strong> <span class="muted small">${escapeHtml(roleLabel(u.role))}</span></span>
+      <span class="pill ${u.enabled ? "green" : ""}">${u.enabled ? "Slået til" : "Ikke slået til"}</span>
+      ${u.enabled && !st.external ? `<button type="button" class="btn small danger" data-sec-reset="${escapeHtml(u.id)}">Nulstil</button>` : ""}
+    </div>`).join("");
+  box.innerHTML = `
+    ${st.recommend_require ? `<p class="sec-recommend small">💡 Du har selv tofaktor nu. Vi anbefaler at kræve det for alle, der logger ind udefra.</p>` : ""}
+    <label class="sec-toggle">
+      <input type="checkbox" id="sec-require" ${st.require_2fa_external ? "checked" : ""} ${!st.enabled && !st.require_2fa_external ? "disabled" : ""} />
+      <span><strong>Kræv tofaktor for at logge ind udefra</strong><br />
+      <span class="muted small">Brugere uden tofaktor kan så kun logge ind hjemmefra.${!st.enabled ? " Slå først tofaktor til for dig selv." : ""}</span></span>
+    </label>
+    <div class="sec-users mt-sm">${rows}</div>
+    <p class="muted small mt-sm">Har en bruger mistet både telefonen og reservekoderne, kan du nulstille tofaktor her – kun når du er hjemme på eget net. Brugeren slår det så til igen.</p>
+    <div id="sec-admin-err" class="error hidden"></div>`;
+  const showErr = (m) => { const e = document.getElementById("sec-admin-err"); e.textContent = m; e.classList.remove("hidden"); };
+  document.getElementById("sec-require")?.addEventListener("change", async (e) => {
+    try {
+      await api("/api/auth/2fa/policy", { method: "PUT", body: JSON.stringify({ require_2fa_external: e.target.checked }) });
+      loadSecurity();
+    } catch (err) { e.target.checked = !e.target.checked; showErr(err.message); }
+  });
+  box.querySelectorAll("[data-sec-reset]").forEach((b) => b.addEventListener("click", async () => {
+    if (!confirm("Nulstil tofaktor for denne bruger? De skal slå det til igen.")) return;
+    try { await api(`/api/users/${encodeURIComponent(b.dataset.secReset)}/2fa`, { method: "DELETE" }); loadSecurity(); } catch (err) { showErr(err.message); }
+  }));
+}

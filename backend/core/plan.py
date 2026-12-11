@@ -142,6 +142,97 @@ def parse_price_attributes(attributes: dict, estimated: bool = False) -> list[Pr
     return [slots[key] for key in sorted(slots)]
 
 
+def parse_clock(value, default: time = time(7, 0)) -> time:
+    """A clock time from a setting: "05:40", "05:40:00" (Home Assistant's time entities send seconds) or "5:40".
+    Only hours and minutes count; anything unreadable gives default (Claude AI, 2026-12-11: "06:15:00" fell back to
+    07:00 without a word)."""
+    if isinstance(value, time):
+        return value.replace(second=0, microsecond=0, tzinfo=None)
+    try:
+        parts = str(value).strip().split(":")
+        hour, minute = int(parts[0]), int(parts[1]) if len(parts) > 1 else 0
+        return time(hour, minute)
+    except (TypeError, ValueError, IndexError):
+        return default
+
+
+# ---------------------------------------------------------------------------------------------
+# Charging power (Claude AI, 2026-12-11): no fixed 11 kW. The charger's full current x phases x 230 V, capped by the car's
+# own AC limit; learned from the power measured at full current in four battery bands, and slower near full.
+# ---------------------------------------------------------------------------------------------
+
+VOLTAGE = 230.0
+RATE_BANDS = ((0.0, 50.0), (50.0, 80.0), (80.0, 90.0), (90.0, 100.0))
+# Without measurements: a conservative share of the nominal power per band (a car charges a little below the nominal
+# power, and slower near full), so the plan rather starts a little early than finishes late.
+DEFAULT_RATE_SHARE = (0.95, 0.95, 0.90, 0.80)
+RATE_MIN_SAMPLES = 30   # measurements in a band (one per control round) before the learned power is used
+RATE_ALPHA = 0.05       # weight of a new measurement in the learned power of its band
+
+
+def nominal_power_kw(max_current_a: float | None, phases: int | None, car_max_kw: float | None = None,
+                     car_phases: int | None = None) -> float:
+    """The charger's full current x phases x 230 V, capped by the car's max AC power (and its phases)."""
+    amps = finite(max_current_a) or 16.0
+    used = max(1, int(phases or 3))
+    if car_phases:
+        used = min(used, max(1, int(car_phases)))
+    power = max(amps, 6.0) * used * VOLTAGE / 1000.0
+    car = finite(car_max_kw)
+    if car is not None and car > 0:
+        power = min(power, car)
+    return round(power, 2)
+
+
+def rate_band(soc: float) -> int:
+    for index, (_low, high) in enumerate(RATE_BANDS):
+        if soc < high:
+            return index
+    return len(RATE_BANDS) - 1
+
+
+def learn_rate(store: dict | None, soc: float, kw: float, alpha: float = RATE_ALPHA) -> dict:
+    """The learned power per band with one more measurement (kW from the charger at full current)."""
+    store = dict(store or {})
+    key = str(rate_band(soc))
+    band = dict(store.get(key) or {})
+    count = int(band.get("n") or 0)
+    old = finite(band.get("kw"))
+    band["kw"] = round(kw if old is None or count == 0 else old + (kw - old) * max(alpha, 1.0 / (count + 1)), 3)
+    band["n"] = count + 1
+    store[key] = band
+    return store
+
+
+def band_powers(nominal_kw: float, learned: dict | None = None) -> list[float]:
+    """The power to plan with in each band: the learned one (never above the nominal power) when there are enough
+    measurements, otherwise the conservative default share of the nominal power."""
+    powers = []
+    for index, share in enumerate(DEFAULT_RATE_SHARE):
+        band = (learned or {}).get(str(index)) or {}
+        kw = finite(band.get("kw"))
+        if kw is not None and kw > 0.5 and int(band.get("n") or 0) >= RATE_MIN_SAMPLES:
+            powers.append(min(kw, nominal_kw))
+        else:
+            powers.append(nominal_kw * share)
+    return powers
+
+
+def plan_power_kw(soc: float | None, target: float, nominal_kw: float, learned: dict | None = None) -> float:
+    """One power for the plan from soc to target: the energy divided by the time it takes band by band, so a charge
+    into the slow top bands gets the extra time it needs."""
+    powers = band_powers(nominal_kw, learned)
+    if soc is None or target <= soc:
+        return round(powers[rate_band(soc if soc is not None else 0.0)], 2)
+    energy = hours = 0.0
+    for (low, high), kw in zip(RATE_BANDS, powers, strict=True):
+        part = max(0.0, min(target, high) - max(soc, low))
+        if part > 0:
+            energy += part
+            hours += part / kw
+    return round(energy / hours, 2) if hours > 0 else round(powers[0], 2)
+
+
 def next_deadline(now: datetime, ready_by: time, weekend: time | None = None) -> datetime:
     """The next occurrence of the ready-by clock time, in now's time zone. With a weekend time, Saturdays and
     Sundays use that one instead (e.g. later than on workdays)."""
@@ -242,6 +333,9 @@ RUNNING_TIE_MIN = 0.25
 # with the least CO2 per kWh wins.
 GREEN_TIE = 0.03
 GREEN_TIE_MIN = 0.10
+# "Finish early" (Claude AI, 2026-12-11, user): among windows that cost at most this much more than the cheapest
+# (money), the one that finishes first wins: the car is ready sooner, and a late surprise has more time to be caught.
+EARLY_TIE_KR = 0.05
 
 
 @dataclass(frozen=True)
@@ -303,6 +397,8 @@ class ScheduleInput:
     top_up_soc: float | None = None
     top_up_margin_h: float = 0.5
     top_up_window_h: float = 3.0
+    # Among (nearly) equally cheap windows (EARLY_TIE_KR) the one that finishes first wins, not the latest.
+    prefer_early: bool = False
 
 
 @dataclass(frozen=True)
@@ -511,8 +607,9 @@ def build_schedule(data: ScheduleInput, now: datetime) -> Schedule:
         return (slot.start,)
 
     def cheapest(slot: TimelineSlot):
-        # Equal prices: the later slot wins, so the battery sits full for as short a time as possible.
-        return (round(slot.price, 6), -slot.start.timestamp())
+        # Equal prices: the later slot wins, so the battery sits full for as short a time as possible; with
+        # prefer_early the earlier one, so the car is ready sooner.
+        return (round(slot.price, 6), slot.start.timestamp() if data.prefer_early else -slot.start.timestamp())
 
     def _split_loses(split: dict, window, pool, need: float) -> bool:
         """Is the plan in several periods not clearly cheaper than the best single one? Both are compared with the
@@ -533,7 +630,9 @@ def build_schedule(data: ScheduleInput, now: datetime) -> Schedule:
     capped = data.mode == MODE_PRICE_CAP and data.price_cap is not None
 
     def under_cap(slot: TimelineSlot) -> bool:
-        return not slot.estimated and slot.price * data.price_factor <= data.price_cap + 1e-9
+        # An estimated price (tomorrow's prices not out yet) is judged by its value: counting every estimate as over the
+        # cap planned whole nights "over the cap" at prices below it. The plan is made again when the real prices come.
+        return slot.price * data.price_factor <= data.price_cap + 1e-9
 
     limited = data.mode == MODE_SMART and data.max_price is not None
     limit_short = 0.0
@@ -552,7 +651,8 @@ def build_schedule(data: ScheduleInput, now: datetime) -> Schedule:
         need = wall(data.target_soc)
         inside = [slot for slot in usable if slot.end > begin and slot.start < finish]
         take(inside, need, cheapest)
-        window = _cheapest_window(inside, need, kwh, data.price_factor, data.keep_start, data.green)
+        window = _cheapest_window(inside, need, kwh, data.price_factor, data.keep_start, data.green,
+                                  data.prefer_early)
         if chosen and window and data.green and _greener(window, list(chosen.values()), need, kwh, data.price_factor):
             chosen.clear()
             chosen.update({slot.start: slot for slot in window})
@@ -743,7 +843,8 @@ def build_schedule(data: ScheduleInput, now: datetime) -> Schedule:
             need = min(need, wall(spared.from_soc))
         if chosen and need > 1e-9:
             pool = limit_pool([slot for slot in usable if slot.end <= deadline and slot.start not in held])
-            window = _cheapest_window(pool, need, kwh, data.price_factor, data.keep_start, data.green)
+            window = _cheapest_window(pool, need, kwh, data.price_factor, data.keep_start, data.green,
+                                      data.prefer_early)
             if window and data.green and _greener(window, list(chosen.values()), need, kwh, data.price_factor):
                 chosen = {slot.start: slot for slot in window}
             if window and not _contiguous(chosen.values()):
@@ -1037,7 +1138,8 @@ def _greener(window, chosen, need: float, kwh: dict, factor: float) -> bool:
 
 
 def _cheapest_window(slots: list[TimelineSlot], need: float, kwh: dict, factor: float,
-                     keep_start: datetime | None = None, green: bool = False) -> list[TimelineSlot] | None:
+                     keep_start: datetime | None = None, green: bool = False,
+                     prefer_early: bool = False) -> list[TimelineSlot] | None:
     """The cheapest run of consecutive slots that holds need kWh. Runs within WINDOW_TIE of the cheapest count as
     equally cheap: the one starting at keep_start (the charge running or announced) is kept, otherwise the latest
     wins (the battery sits full for the shortest time). So the plan does not jump for a fraction of a cent."""
@@ -1067,4 +1169,78 @@ def _cheapest_window(slots: list[TimelineSlot], need: float, kwh: dict, factor: 
                  and (co2 := _co2(run, need, kwh)) is not None]
         if close:
             return min(close, key=lambda item: item[0])[1]
+    if prefer_early:
+        # The first window that costs at most EARLY_TIE_KR more than the cheapest: finished sooner for a few øre.
+        return next(run for cost, run in runs if cost <= cheapest + EARLY_TIE_KR + 1e-9)
     return near[-1]
+
+
+# ---------------------------------------------------------------------------------------------
+# Plan stability and honest status (Claude AI, 2026-12-11).
+# ---------------------------------------------------------------------------------------------
+
+PLAN_KEEP_MIN_KR = 0.50   # a new plan replaces the one already made only when it saves more than this ...
+PLAN_KEEP_MIN_PCT = 2.0   # ... and more than this share of its cost (settings plan_keep_min_kr / plan_keep_min_pct)
+
+
+@dataclass(frozen=True)
+class WindowUse:
+    """What one charging window delivers when the energy is charged in time order."""
+
+    kwh: float
+    cost: float
+    end: datetime  # when its share of the energy is in (the window's own end when it is used to the end)
+
+
+def allocate_windows(windows: list[tuple[datetime, datetime]], timeline: list[TimelineSlot], need_kwh: float,
+                     power_kw: float, wake_h: float, now: datetime, deadline: datetime,
+                     factor: float = 1.0) -> tuple[float, float, list[WindowUse]]:
+    """Charge need_kwh in these windows in time order at power_kw, before the deadline only. A window that has not
+    started yet loses wake_h at its start (the car wakes). Returns the energy delivered, its cost at the timeline's
+    prices and the use of every window."""
+    remaining = max(need_kwh, 0.0)
+    delivered = cost = 0.0
+    uses: list[WindowUse] = []
+    slots = sorted(timeline, key=lambda slot: slot.start)
+    for start, end in windows:
+        start, end = start.astimezone(UTC), end.astimezone(UTC)
+        begin = max(start, now)
+        if start > now:
+            begin += timedelta(hours=max(wake_h, 0.0))
+        stop = min(end, deadline)
+        got = spent = 0.0
+        finish = start
+        cursor = begin
+        while remaining > 1e-9 and cursor < stop and power_kw > 0:
+            slot = next((item for item in slots if item.start <= cursor < item.end), None)
+            seg_end = min(stop, slot.end) if slot is not None else min(stop, cursor + SLOT)
+            if slot is None:
+                after = next((item.start for item in slots if item.start > cursor), None)
+                seg_end = min(seg_end, after) if after is not None else seg_end
+            hours = (seg_end - cursor).total_seconds() / 3600
+            amount = min(hours * power_kw, remaining)
+            price = slot.price if slot is not None else 0.0
+            got += amount
+            spent += amount * price * factor
+            remaining -= amount
+            cursor += timedelta(hours=amount / power_kw)
+            finish = cursor
+            if amount < hours * power_kw - 1e-9:
+                break
+        uses.append(WindowUse(round(got, 3), round(spent, 3), finish if got > 0 else start))
+        delivered += got
+        cost += spent
+    return delivered, cost, uses
+
+
+def new_plan_wins(old_cost: float, new_cost: float, old_end: datetime | None, new_end: datetime | None,
+                  min_kr: float = PLAN_KEEP_MIN_KR, min_pct: float = PLAN_KEEP_MIN_PCT) -> bool:
+    """Does a new plan replace the one already made? Only when it saves more than min_kr AND more than min_pct of the
+    old plan's cost (a threshold of 0 is not used), or when it finishes earlier for at most EARLY_TIE_KR more."""
+    saving = old_cost - new_cost
+    clearly = saving > max(min_kr, 0.0) + 1e-9 and saving > abs(old_cost) * max(min_pct, 0.0) / 100 + 1e-9
+    if clearly:
+        return True
+    if old_end is not None and new_end is not None and new_end < old_end - timedelta(minutes=1):
+        return new_cost <= old_cost + EARLY_TIE_KR + 1e-9
+    return False

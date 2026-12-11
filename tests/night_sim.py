@@ -87,14 +87,28 @@ class Cloud:
     ratelimit_next: int = 0           # this many GETs answer 429
     drop_next_start: int = 0          # this many starts are answered 200 but never reach the charger
     stuck: list | None = None         # the cloud answers this old reading whatever the charger does (9 Dec 2026)
+    stuck_auth: bool = False          # the charger answers 200 to authorise but stays waiting (mode 2): charger side
+    stuck_current: bool = False       # the charger answers 200 to a current setting but keeps the old one (8 Dec 2026)
+    warnings: int = 0                 # the charger's warning bits (StateId 804)
+    restart_fixes: bool = True        # a restart (102) clears the stuck states and the warnings
+    reboot_s: float = 90.0            # how long a restarted charger is offline
+    reboot_until: float = 0.0
     log: list = field(default_factory=list)  # (local time, what)
     energy_kwh: float = 0.0
     power_w: float = 0.0
     now: float = 0.0
+    session: int = 0                  # the charger's session id (StateId 721): a new one at every plug-in
+    stamps: dict = field(default_factory=dict)  # StateId -> (value, when it last changed): the observation Timestamp
 
     def plug(self) -> None:
         self.mode, self.authorised = "2", False
+        self.session += 1
         self.car.idle_since = self.now
+
+    def replug(self) -> None:
+        """Out and in again between two readings: the cloud never shows mode 1."""
+        self.power_w = 0.0
+        self.plug()
 
     def unplug(self) -> None:
         self.mode, self.authorised, self.power_w = "1", False, 0.0
@@ -105,11 +119,14 @@ class Cloud:
         if self.car.asleep:
             self.car.wake_until = self.now + self.car.wake_min * 60
 
+    def is_online(self) -> bool:
+        return self.online and self.now >= self.reboot_until
+
     def step(self, dt: float) -> None:
         """Physics for dt seconds."""
         car = self.car
         drawing = False
-        if self.mode == "3" and self.authorised and car.accepts:
+        if self.mode == "3" and self.authorised and car.accepts and self.now >= self.reboot_until:
             if car.asleep:
                 if car.wake_until is None:
                     car.wake_until = self.now + car.wake_min * 60
@@ -143,29 +160,50 @@ class Cloud:
 
     def obs(self) -> list[dict[str, Any]]:
         if self.stuck is not None:
-            return [dict(o) for o in self.stuck]
+            return [dict(o) for o in self.stuck]  # (with the old Timestamps: the charger stopped reporting)
         amps = self.power_w / (3 * 230) if self.power_w else 0.02
-        return [
+        rows = [
             {"StateId": 710, "ValueAsString": self.mode},
-            {"StateId": -2, "ValueAsString": "1" if self.online else "0"},
+            {"StateId": -2, "ValueAsString": "1" if self.is_online() else "0"},
+            {"StateId": 804, "ValueAsString": str(self.warnings)},
             {"StateId": 513, "ValueAsString": f"{self.power_w:.1f}"},
             {"StateId": 507, "ValueAsString": f"{amps:.2f}"},
             {"StateId": 508, "ValueAsString": f"{amps:.2f}"},
             {"StateId": 509, "ValueAsString": f"{amps:.2f}"},
             {"StateId": 510, "ValueAsString": f"{self.setpoint:.3f}"},
             {"StateId": 553, "ValueAsString": f"{self.energy_kwh:.3f}"},
+            {"StateId": 721, "ValueAsString": f"session-{self.session}" if self.session else ""},
         ]
+        for row in rows:  # Zaptec's Timestamp is when the value last changed (reported by the charger)
+            old = self.stamps.get(row["StateId"])
+            if old is None or old[0] != row["ValueAsString"]:
+                self.stamps[row["StateId"]] = old = (row["ValueAsString"], self.now)
+            row["Timestamp"] = datetime.fromtimestamp(old[1], UTC).strftime("%Y-%m-%dT%H:%M:%S.%f")
+        return rows
 
     def post(self, path: str, body: Any) -> int:
         stamp = datetime.fromtimestamp(self.now, UTC).astimezone(LOCAL_TZ).strftime("%H:%M:%S")
         if self.cloud_down:
             raise ConnectionError("cloud down")
-        if not self.online:
+        if not self.is_online():
             self.log.append((stamp, f"{path} (charger offline, ignored)"))
             return 200
         self.log.append((stamp, path if body is None else f"{path} {json.dumps(body)}"))
         if self.drop_next_start and (path.endswith("/authorizecharge") or path.endswith("/sendCommand/507")):
             self.drop_next_start -= 1
+            return 200
+        if path.endswith("/sendCommand/102"):
+            self.reboot_until = self.now + self.reboot_s
+            self.power_w = 0.0
+            if self.restart_fixes:
+                self.stuck_auth = self.stuck_current = False
+                self.warnings = 0
+            if self.mode != "1":
+                self.mode, self.authorised = "2", False  # after a reboot the session needs a new authorisation
+            return 200
+        if path.endswith("/authorizecharge") and self.stuck_auth:
+            return 200
+        if path.endswith("/update") and self.stuck_current:
             return 200
         if path.endswith("/authorizecharge"):
             if self.mode == "2":
@@ -244,6 +282,9 @@ class Night:
     notifications: list = field(default_factory=list)
     vehicle_cmds: list = field(default_factory=list)
     soc_trace: list = field(default_factory=list)
+    settings: dict = field(default_factory=dict)            # extra EV Ledger settings, e.g. the automatic restart
+    default_mode: str | None = None                         # the car's default_charge_mode (None: as the mode)
+    car_control: bool = False                               # EV Ledger can command the car (its own charge limit)
 
     def __post_init__(self) -> None:
         self.cloud = Cloud(self.car)
@@ -261,18 +302,26 @@ class Night:
 
         async def _vcmd(vehicle_id, command, params=None, **kw):
             self.vehicle_cmds.append((self.local_now(), command, params))
+            if not self.car_control:
+                return {"ok": False, "error": "no car control"}
+            if command == "set_charge_limit":
+                self.car.limit = float((params or {})["percent"])
+                if self.cloud.mode == "5" and not self.car.full() and self.cloud.authorised:
+                    self.cloud.mode = "3"  # a higher limit: the car takes current again from a finished session
             return {"ok": True}
 
         eng.send_vehicle_command = _vcmd
 
-        async def _notify(title, message):
+        async def _notify(title, message, **_kw):
             self.notifications.append((self.local_now(), title, message))
+            if _kw.get("on_delivered"):
+                _kw["on_delivered"]()  # delivery confirmed
             return True
 
         eng._send_notification = _notify
         drv = ZaptecChargerDriver({"charger_id": "z1", "user": "u", "password": "p"})
         eng.charger_drivers = {"chg": drv}
-        eng.vehicle_drivers = {}
+        eng.vehicle_drivers = {"car": MagicMock(supports_commands=True)} if self.car_control else {}
         eng.solar_drivers = {}
         return eng
 
@@ -307,14 +356,16 @@ class Night:
                 patch.object(chargers_mod.httpx, "AsyncClient", make_client(self.cloud)):
             self.frozen = frozen
             self.db = Database(self.db_path)
-            self.db.set_settings({"fuse_protection_enabled": "0", "plan_merge_gap_min": "60", "plan_merge_max_kr": "10"})
+            self.db.set_settings({"fuse_protection_enabled": "0", "plan_merge_gap_min": "60", "plan_merge_max_kr": "10",
+                                  **self.settings})
             self.db.save_charger({"id": "chg", "name": "Laderen", "driver": "zaptec", "enabled": 1, "phases": 3,
                                   "max_current": 16.0, "min_current": 6.0, "active_vehicle_id": "car"})
             self.db.save_vehicle({"id": "car", "name": self.name, "model_key": "", "capacity_kwh": self.car.capacity_kwh,
                                   "chemistry": self.chemistry, "charge_mode": self.mode, "target_soc": self.target,
                                   "min_soc": 20.0, "ready_by": self.ready_by, "soc": self.car.usable, "plugged": 0,
                                   "charging": 0, "api_driver": "", "lfp_calibration_days": 0,
-                                  "last_full_at": datetime.now(UTC).isoformat()}, "car")
+                                  "last_full_at": datetime.now(UTC).isoformat(),
+                                  **({"default_charge_mode": self.default_mode} if self.default_mode else {})}, "car")
             self.db.set_archive("veh_tel_car", {"charge_limit_soc": self.car.limit, "awake": False})
             self.cloud.now = start.timestamp()
             self.restart()
@@ -332,7 +383,8 @@ class Night:
                 # the car reports its SoC (Tesla API / HA) every few minutes
                 if plugged and self.cloud.now - self.car.last_report >= self.car.soc_report_s:
                     self.car.last_report = self.cloud.now
-                    self.db.save_vehicle({"soc": round(self.car.usable, 1), "plugged": 1 if self.car.reports_plug else 0,
+                    self.db.save_vehicle({"soc": round(self.car.usable, 1),
+                                          "plugged": 1 if (self.car.reports_plug and self.cloud.mode != "1") else 0,
                                           "charging": 1 if self.cloud.power_w > 0 else 0,
                                           "last_api_sync": datetime.now(UTC).isoformat()}, "car")
                     tel = dict(self.db.get_archive("veh_tel_car") or {})
@@ -364,6 +416,9 @@ class Night:
     def stops(self) -> list:
         return [c for c in self.cloud.log if "sendCommand/506" in c[1] or "sendCommand/10001" in c[1]
                 or "sendCommand/502" in c[1]]
+
+    def restarts(self) -> list:
+        return [c for c in self.cloud.log if "sendCommand/102" in c[1]]
 
     def current_changes(self) -> list:
         return [c for c in self.cloud.log if "maxChargeCurrent" in c[1]]

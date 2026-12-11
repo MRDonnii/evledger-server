@@ -50,6 +50,7 @@ from .drivers.solar_meters import (
 )
 from .drivers.vehicles import TeslaFleetDriver, TeslaOwnerReadOnlyDriver
 from .engine import ChargingEngine
+from .core import checks as setup_checks
 from .core.eventlog import event as log_event, format_text as format_events, read_events, setup_logging
 
 FRONTEND_DIR = Path(__file__).resolve().parent.parent / "frontend"
@@ -69,7 +70,7 @@ engine = ChargingEngine(db, ocpp_server)
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
-    log_event("startup", "EV Ledger starter", version="0.25.40")
+    log_event("startup", "EV Ledger starter", version="0.25.41")
     await ocpp_server.start()
     await engine.start()
     try:
@@ -79,7 +80,7 @@ async def lifespan(app: FastAPI):
         await ocpp_server.stop()
 
 
-app = FastAPI(title="EV Ledger Server", version="0.25.40", lifespan=lifespan)
+app = FastAPI(title="EV Ledger Server", version="0.25.41", lifespan=lifespan)
 
 _agent_log = RingLogHandler()
 logging.getLogger().addHandler(_agent_log)
@@ -530,6 +531,48 @@ def get_prices(_: dict = Depends(current_user)) -> dict[str, Any]:
     }
 
 
+# --- Setup checks and self-test (read-only; fixes change settings only) ---
+@app.get("/api/checks")
+def api_checks(_: dict = Depends(current_user)) -> dict[str, Any]:
+    return setup_checks.list_checks(engine)
+
+
+@app.post("/api/checks/{check_id}/fix")
+async def api_check_fix(check_id: str, user: dict = Depends(current_user)) -> dict[str, Any]:
+    if user.get("role") not in ("admin", "family"):
+        raise HTTPException(status_code=403, detail="Kun husstandens brugere kan rette opsætningen")
+    res = await setup_checks.apply_fix(engine, check_id)
+    await engine.tick()
+    return res
+
+
+@app.post("/api/checks/{check_id}/hide")
+def api_check_hide(check_id: str, payload: dict[str, Any], _: dict = Depends(current_user)) -> dict[str, bool]:
+    setup_checks.hide(db, check_id, str(payload.get("sig") or ""))
+    return {"ok": True}
+
+
+@app.post("/api/checks/unhide")
+def api_check_unhide(_: dict = Depends(current_user)) -> dict[str, bool]:
+    setup_checks.unhide_all(db)
+    return {"ok": True}
+
+
+@app.post("/api/checks/undo")
+async def api_check_undo(payload: dict[str, Any], user: dict = Depends(current_user)) -> dict[str, Any]:
+    if user.get("role") not in ("admin", "family"):
+        raise HTTPException(status_code=403, detail="Kun husstandens brugere kan rette opsætningen")
+    res = await setup_checks.undo_fix(engine, str(payload.get("token") or ""))
+    await engine.tick()
+    return res
+
+
+@app.post("/api/selftest")
+async def api_selftest(_: dict = Depends(current_user)) -> dict[str, Any]:
+    """"Test opsætning": reads only, sends no charge commands."""
+    return await setup_checks.self_test(engine)
+
+
 # --- Settings ---
 @app.get("/api/settings")
 def get_settings(_: dict = Depends(require_admin)) -> dict[str, str]:
@@ -553,7 +596,7 @@ async def update_settings(payload: dict[str, Any], _: dict = Depends(require_adm
         "stromligning_supplier", "stromligning_company_id", "stromligning_company_name",
         "stromligning_forecasts", "stromligning_api_key",
         "notify_targets",
-        "fuse_protection_enabled",
+        "fuse_protection_enabled", "auto_restart_charger_fault",
         "plan_merge_gap_min", "plan_merge_max_kr",  # join plan windows with a gap up to N min or costing up to N kr  # "1" = main-fuse/circuit load balancing may lower the current (default off)  # HA notify services for charging faults, e.g. "mobile_app_my_phone, mobile_app_partner_phone"
     }
     clean = {}
@@ -652,6 +695,29 @@ async def update_charger(charger_id: str, payload: dict[str, Any], _: dict = Dep
     engine.reload_drivers()
     await engine.tick()
     return db.mask_row(ch)
+
+
+@app.get("/api/chargers/{charger_id}/zaptec")
+async def charger_zaptec_info(charger_id: str, _: dict = Depends(current_user)) -> dict[str, Any]:
+    """The Zaptec page: the charger's state, settings, firmware and recent commands (read-only)."""
+    info = await engine.charger_info(charger_id)
+    if info is None:
+        raise HTTPException(status_code=404, detail="Lader ikke fundet")
+    return info
+
+
+@app.post("/api/chargers/{charger_id}/zaptec/command")
+async def charger_zaptec_command(charger_id: str, payload: dict[str, Any], user: dict = Depends(current_user)) -> dict[str, Any]:
+    """A button on the Zaptec page. Every command goes through the command governor and is logged ("brugeren")."""
+    if user.get("role") not in ("admin", "family"):
+        raise HTTPException(status_code=403, detail="Kun husstandens brugere kan styre laderen")
+    if not db.get_row("chargers", charger_id):
+        raise HTTPException(status_code=404, detail="Lader ikke fundet")
+    cmd = str(payload.get("command") or "").strip()
+    if not cmd:
+        raise HTTPException(status_code=400, detail="Mangler 'command'")
+    return await engine.charger_user_command(charger_id, cmd, payload.get("value"),
+                                             user=str(user.get("username") or user.get("name") or ""))
 
 
 @app.delete("/api/chargers/{charger_id}")
@@ -1317,6 +1383,10 @@ if FRONTEND_DIR.exists():
     @app.get("/log", include_in_schema=False)
     def serve_event_log_page():
         return FileResponse(FRONTEND_DIR / "log.html")
+
+    @app.get("/zaptec", include_in_schema=False)
+    def serve_zaptec_page():
+        return FileResponse(FRONTEND_DIR / "zaptec.html")
 
     @app.get("/{full_path:path}")
     def serve_spa(full_path: str):

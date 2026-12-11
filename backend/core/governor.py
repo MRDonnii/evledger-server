@@ -15,7 +15,10 @@ from typing import Any, Callable
 # Commands that start or stop energy flowing to the car (charger or car side).
 START_COMMANDS = frozenset({"start", "authorize", "authorizecharge", "resume", "charge_start", "remote_start"})
 STOP_COMMANDS = frozenset({"stop", "deauthorize", "charge_stop", "remote_stop"})
-TOGGLE_COMMANDS = START_COMMANDS | STOP_COMMANDS
+# Commands that reboot the charger (a running charge is interrupted). They count as a start/stop, and at most one
+# reboot per charger every RESTART_COOLDOWN_S – from the user or from the automatic restart on a charger fault.
+RESTART_COMMANDS = frozenset({"restart", "firmware_update"})
+TOGGLE_COMMANDS = START_COMMANDS | STOP_COMMANDS | RESTART_COMMANDS
 # Commands that change how much current the car gets.
 CURRENT_COMMANDS = frozenset({"set_current", "set_phases", "set_charging_amps"})
 
@@ -26,6 +29,24 @@ OPPOSITE_COOLDOWN_S = 120.0      # start right after a stop, or the other way ro
 CURRENT_MIN_SPACING_S = 60.0     # between two current changes
 SAME_VALUE_COOLDOWN_S = 600.0    # the same current/limit value again
 OTHER_REPEAT_S = 10.0            # any other identical command (e.g. a button pressed twice)
+RESTART_COOLDOWN_S = 1800.0      # at most one charger reboot per 30 min
+# Compared with a second set of limits (Claude AI, 2026-12-11) and the stricter of each adopted:
+HOURLY_WINDOW_S = 3600.0         # all commands to one charger or car per hour ...
+HOURLY_LIMIT = 12                # ... at most this many, and the last one is kept for a stop
+SAME_COMMAND_S = 60.0            # the same command (any value) never twice within a minute
+# After a command failed at the other end, the next command of the same kind waits this long (1st, 2nd, ... failure).
+# This backoff never holds back a PRIORITY command: the plan's one start at a window edge and the start from the
+# deadline guard. Those are already at most one (plus one retry) per window, and holding them back is exactly what
+# could leave the car empty in the morning; the other limits (per 5/30/60 min) still apply to them.
+FAILURE_BACKOFF_S = (60.0, 120.0, 300.0, 600.0, 900.0)
+
+
+def _kind(command: str) -> str:
+    if command in TOGGLE_COMMANDS:
+        return "toggle"
+    if command in CURRENT_COMMANDS:
+        return "current"
+    return command
 
 
 @dataclass
@@ -40,6 +61,7 @@ class _History:
     sent: deque = field(default_factory=lambda: deque(maxlen=200))  # (ts, command, value)
     online: bool = False  # a charger is unknown until the engine has seen fresh data from it
     fresh: bool = False
+    failures: dict = field(default_factory=dict)  # command kind -> (failures in a row, ts of the last failure)
 
 
 class CommandGovernor:
@@ -61,13 +83,17 @@ class CommandGovernor:
         h = self._targets.get(target)
         if h is not None:
             h.sent.clear()
+            h.failures.clear()
 
     def history(self, target: str) -> list[tuple[float, str, Any]]:
         return list(self._h(target).sent)
 
     # ------------------------------------------------------------------ rules
-    def check(self, target: str, command: str, value: Any = None, *, user: bool = False) -> Decision:
-        """May this command be sent now? Does not record it; call record() after sending."""
+    def check(self, target: str, command: str, value: Any = None, *, user: bool = False,
+              priority: bool = False) -> Decision:
+        """May this command be sent now? Does not record it; call record() after sending (and result() with its
+        outcome). priority: the plan's window-edge start or the deadline guard's start – never held back by the
+        failure backoff (see FAILURE_BACKOFF_S)."""
         now = self.clock()
         h = self._h(target)
         is_charger = target.startswith("charger:")
@@ -76,6 +102,18 @@ class CommandGovernor:
         if is_charger and not h.fresh:
             return Decision(False, "laderens data er ikke friske endnu", "stale")
         sent = list(h.sent)
+        recent = sum(1 for t, _, _ in sent if now - t < HOURLY_WINDOW_S)
+        if recent >= HOURLY_LIMIT or (recent >= HOURLY_LIMIT - 1 and command not in STOP_COMMANDS):
+            return Decision(False, f"højst {HOURLY_LIMIT} kommandoer pr. time (den sidste gemmes til et stop)", "hourly")
+        fails, failed_at = h.failures.get(_kind(command), (0, 0.0))
+        if fails and not priority:
+            wait = FAILURE_BACKOFF_S[min(fails, len(FAILURE_BACKOFF_S)) - 1]
+            if now - failed_at < wait:
+                return Decision(False, f"den sidste kommando fejlede – venter {wait / 60:.0f} min", "backoff")
+        same_name = [t for t, c, _ in sent if c == command]
+        # (start/stop and current changes have their own, stricter, spacing below)
+        if same_name and now - same_name[-1] < SAME_COMMAND_S and command not in TOGGLE_COMMANDS | CURRENT_COMMANDS:
+            return Decision(False, f"samme kommando for under {SAME_COMMAND_S:.0f} s siden", "repeat")
         if command in TOGGLE_COMMANDS:
             toggles = [(t, c) for t, c, _ in sent if c in TOGGLE_COMMANDS]
             for window_s, limit in TOGGLE_WINDOWS:
@@ -83,6 +121,10 @@ class CommandGovernor:
                     return Decision(False, f"højst {limit} start/stop pr. {window_s // 60} min", "window")
             if toggles and now - toggles[-1][0] < TOGGLE_MIN_SPACING_S:
                 return Decision(False, f"mindst {TOGGLE_MIN_SPACING_S:.0f} s mellem start/stop", "spacing")
+            if command in RESTART_COMMANDS:
+                if any(c in RESTART_COMMANDS and now - t < RESTART_COOLDOWN_S for t, c in toggles):
+                    return Decision(False, f"højst én genstart pr. {RESTART_COOLDOWN_S / 60:.0f} min", "restart")
+                return Decision(True)
             same = START_COMMANDS if command in START_COMMANDS else STOP_COMMANDS
             opposite = STOP_COMMANDS if command in START_COMMANDS else START_COMMANDS
             for t, c in reversed(toggles):
@@ -112,3 +154,13 @@ class CommandGovernor:
     def record(self, target: str, command: str, value: Any = None) -> None:
         """Count a command that was sent (also one that failed at the other end: it may still have arrived)."""
         self._h(target).sent.append((self.clock(), command, value))
+
+    def result(self, target: str, command: str, ok: bool) -> None:
+        """The outcome of a sent command: a failure makes the next command of its kind wait (FAILURE_BACKOFF_S)."""
+        h = self._h(target)
+        kind = _kind(command)
+        if ok:
+            h.failures.pop(kind, None)
+        else:
+            fails, _ = h.failures.get(kind, (0, 0.0))
+            h.failures[kind] = (fails + 1, self.clock())

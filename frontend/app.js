@@ -201,6 +201,7 @@ async function startApp() {
   document.getElementById("ocpp-url-pill").textContent = `ws://${location.hostname}:8887/ocpp/<id>`;
   setupNav();
   setupForms();
+  document.getElementById("btn-selftest")?.addEventListener("click", () => runSelfTest("selftest-result", "btn-selftest"));
   await refreshAll();
   connectWs();
 }
@@ -288,6 +289,7 @@ function connectWs() {
       state = msg.data;
       renderDashboard();
       renderDevices();
+      loadChecks(false);
     }
   };
   ws.onclose = () => setTimeout(connectWs, 4000);
@@ -298,6 +300,7 @@ async function refreshAll() {
     api("/api/state"),
     api("/api/prices"),
     api("/api/history/summary").catch(() => null),
+    loadChecks(true),
   ]);
   state = st;
   pricesData = pr;
@@ -308,6 +311,7 @@ async function refreshAll() {
 
 function renderDashboard() {
   if (!state) return;
+  renderPlanReady();
   const s = state.site || {};
   document.getElementById("pill-price").textContent = state.price_now != null ? `${fmtKr(state.price_now)}/kWh` : "–";
   document.getElementById("pill-co2").textContent = state.co2_now != null ? `${Math.round(state.co2_now)} g CO₂` : "– g CO₂";
@@ -383,7 +387,7 @@ function renderDashboard() {
               return `
                 <button type="button" class="mode-btn ${isAct ? "active" : ""} ${isConf ? "confirming" : ""}" onclick="armOrSetMode('${v.id}','${k}', ${isAct})">
                   <span class="m-ico">${isConf ? "⚡" : ico}</span>
-                  <span class="m-lbl">${isConf ? "Tryk igen" : lbl}</span>
+                  <span class="m-lbl">${isConf ? "Tryk igen" : lbl}${modeStar(v, k)}</span>
                   <span class="m-sub">${isConf ? "Bekræft (5s)" : (isAct ? "Aktiv nu" : "")}</span>
                   ${isConf ? `<span class="m-bar"></span>` : ""}
                 </button>`;
@@ -414,6 +418,10 @@ function renderDashboard() {
                     <span style="margin-left:6px">Prioritet:</span>
                     ${[1, 2, 3].map((pr) => `<button type="button" class="dep-chip ${Number(v.priority || 1) === pr ? "active" : ""}" style="padding:2px 7px;font-size:10.5px" onclick="updateVehicleField('${v.id}', {priority:${pr}})">P${pr}</button>`).join("")}
                   </div>
+                </div>
+                <div style="display:flex;gap:6px;align-items:center;flex-wrap:wrap;margin-top:6px;font-size:11px;color:var(--tx-94a3b8)">
+                  <span>Beskeder:</span>
+                  ${[["notify_morning_receipt", "🌅 Morgenkvittering"], ["notify_evening_warning", "🌙 Advarsel om aftenen"]].map(([k, lbl]) => { const on = !(v[k] === 0 || v[k] === false); return `<button type="button" class="dep-chip ${on ? "active" : ""}" style="padding:2px 7px;font-size:10.5px" title="${on ? "Slået til – tryk for at slå fra" : "Slået fra – tryk for at slå til"}" onclick="updateVehicleField('${v.id}', {${k}:${on ? "false" : "true"}})">${lbl} ${on ? "til" : "fra"}</button>`; }).join("")}
                 </div>
               `;
             })()}
@@ -560,6 +568,157 @@ let _commuteMapKey = "";
 
 let _heroArmedMode = null;
 let _heroArmTimer = null;
+
+
+// ---------------------------------------------------------------- Opsætningstjek (track D)
+let setupChecks = { findings: [], hidden_count: 0 };
+let _checksAt = 0;
+const _checkUndo = {}; // finding id -> { token, until, text }
+
+async function loadChecks(force) {
+  if (!force && Date.now() - _checksAt < 30000) return;
+  _checksAt = Date.now();
+  try {
+    setupChecks = await api("/api/checks");
+  } catch (e) {
+    setupChecks = { findings: [], hidden_count: 0 };
+  }
+  renderChecks();
+}
+
+function renderChecks() {
+  const box = document.getElementById("setup-checks");
+  if (!box) return;
+  const undoIds = Object.keys(_checkUndo).filter((id) => _checkUndo[id].until > Date.now());
+  const cards = [];
+  for (const id of undoIds) {
+    const u = _checkUndo[id];
+    cards.push(`<div class="chk-card done" data-chk="${escapeHtml(id)}">
+      <span class="chk-ico">✅</span><span class="chk-txt">${escapeHtml(u.text)} <span class="muted small">Du kan fortryde i ${Math.max(1, Math.ceil((u.until - Date.now()) / 1000))} sek.</span></span>
+      <span class="chk-btns"><button type="button" class="btn small" onclick="undoCheck('${escapeHtml(id)}')">Fortryd</button></span></div>`);
+  }
+  for (const f of setupChecks.findings || []) {
+    if (_checkUndo[f.id]) continue;
+    const sig = escapeHtml(f.sig);
+    cards.push(`<div class="chk-card ${f.severity === "error" ? "error" : ""}" data-chk="${escapeHtml(f.id)}">
+      <span class="chk-ico">${f.severity === "error" ? "⛔" : "⚠️"}</span>
+      <span class="chk-txt">${escapeHtml(f.text)}</span>
+      <span class="chk-btns">
+        ${f.fix ? `<button type="button" class="btn small primary" onclick="fixCheck('${escapeHtml(f.id)}', this)">${escapeHtml(f.fix.label || "Ret")}</button>` : (f.link ? `<button type="button" class="btn small" onclick="gotoTab('${f.link}')">Åbn</button>` : "")}
+        <button type="button" class="btn small ghost" onclick="hideCheck('${escapeHtml(f.id)}','${sig}', this)">Skjul</button>
+      </span></div>`);
+  }
+  if (setupChecks.hidden_count) {
+    cards.push(`<div class="chk-hidden-note">${setupChecks.hidden_count} skjult · <button type="button" onclick="unhideChecks()">vis igen</button></div>`);
+  }
+  box.innerHTML = cards.join("");
+  clearTimeout(window._chkTick);
+  if (undoIds.length) window._chkTick = setTimeout(renderChecks, 1000);
+}
+
+window.gotoTab = (tab) => document.querySelector(`.tab[data-tab="${tab}"]`)?.click();
+
+function _leave(btn, after) {
+  const card = btn?.closest(".chk-card");
+  if (!card) return after();
+  card.classList.add("leaving");
+  setTimeout(after, 260);
+}
+
+window.fixCheck = async (id, btn) => {
+  if (btn) { btn.disabled = true; btn.textContent = "Retter…"; }
+  try {
+    const r = await api(`/api/checks/${encodeURIComponent(id)}/fix`, { method: "POST", body: "{}" });
+    if (!r.ok) {
+      alert(r.error || "Det lykkedes ikke.");
+    } else if (r.undo_token) {
+      _checkUndo[id] = { token: r.undo_token, until: Date.now() + (r.undo_seconds || 120) * 1000, text: r.text || "Rettet." };
+    }
+  } catch (e) {
+    alert(e.message || "Det lykkedes ikke.");
+  }
+  await loadChecks(true);
+  await refreshAll();
+};
+
+window.undoCheck = async (id) => {
+  const u = _checkUndo[id];
+  if (!u) return;
+  delete _checkUndo[id];
+  try {
+    const r = await api("/api/checks/undo", { method: "POST", body: JSON.stringify({ token: u.token }) });
+    if (!r.ok) alert(r.error || "Det kunne ikke fortrydes.");
+  } catch (e) {
+    alert(e.message);
+  }
+  await loadChecks(true);
+  await refreshAll();
+};
+
+window.hideCheck = (id, sig, btn) => {
+  _leave(btn, async () => {
+    await api(`/api/checks/${encodeURIComponent(id)}/hide`, { method: "POST", body: JSON.stringify({ sig }) }).catch(() => null);
+    await loadChecks(true);
+  });
+};
+
+window.unhideChecks = async () => {
+  await api("/api/checks/unhide", { method: "POST", body: "{}" }).catch(() => null);
+  await loadChecks(true);
+};
+
+// ---------------------------------------------------------------- Test opsætning
+async function runSelfTest(resultId, btnId) {
+  const out = document.getElementById(resultId);
+  const btn = document.getElementById(btnId);
+  if (!out || !btn) return;
+  btn.disabled = true;
+  const label = btn.textContent;
+  btn.textContent = "Tester…";
+  out.innerHTML = `<div class="muted small">Tjekker lader, bil, priser, husmåler og sikring – det tager cirka 10 sekunder…</div>`;
+  try {
+    const r = await api("/api/selftest", { method: "POST", body: "{}" });
+    const ic = { ok: "✓", warning: "!", error: "×" };
+    out.innerHTML = `<div class="st-sum ${r.status}">${escapeHtml(r.summary)}</div>` + r.lines.map((l, i) =>
+      `<div class="st-row ${l.status}" style="animation-delay:${i * 30}ms"><span class="st-ic">${ic[l.status] || "?"}</span><span><strong>${escapeHtml(l.area)} · ${escapeHtml(l.name)}</strong><br>${escapeHtml(l.text)}</span></div>`).join("");
+  } catch (e) {
+    out.innerHTML = `<div class="st-sum error">${escapeHtml(e.message || "Testen kunne ikke køres.")}</div>`;
+  }
+  btn.disabled = false;
+  btn.textContent = label;
+}
+
+// ---------------------------------------------------------------- Standardtilstand (stjerne)
+function modeStar(v, mode) {
+  const on = (v.default_charge_mode || "") === mode;
+  return `<span class="mode-star ${on ? "on" : ""}" role="button" tabindex="0" title="${on ? "Standardtilstand for bilen" : "Gør til standardtilstand"}" aria-label="${on ? "Standardtilstand" : "Gør til standardtilstand"}" onclick="event.stopPropagation(); setDefaultMode('${v.id}','${mode}')">${on ? "★" : "☆"}</span>`;
+}
+
+window.setDefaultMode = async (vid, mode) => {
+  const cur = state?.vehicles?.[vid]?.default_charge_mode || "";
+  try {
+    await api(`/api/vehicles/${vid}`, { method: "PATCH", body: JSON.stringify({ default_charge_mode: cur === mode ? "" : mode }) });
+  } catch (e) {
+    alert(e.message || "Kunne ikke gemme standardtilstanden.");
+  }
+  await refreshAll();
+};
+
+// ---------------------------------------------------------------- Plan: "klar kl." tekst
+function renderPlanReady() {
+  const box = document.getElementById("plan-ready-box");
+  if (!box) return;
+  const vs = Object.values(state?.vehicles || {}).filter((v) => v.ready_text);
+  box.innerHTML = vs.map((v) => {
+    const short = v.reaches_target === false;
+    const lack = v.shortfall_pct != null && Number(v.shortfall_pct) > 0 ? ` – mangler ca. ${Math.round(Number(v.shortfall_pct))} %` : "";
+    return `<div class="plan-ready ${short ? "short" : ""}">
+      <span style="font-size:1.4rem">${short ? "⚠️" : "🔋"}</span>
+      <div><div class="pr-car">${escapeHtml(v.name || "Bilen")}</div>
+      <div class="pr-main">${escapeHtml(v.ready_text)}</div>
+      ${short ? `<div class="pr-note">Bilen når ikke målet${lack}.</div>` : ""}</div></div>`;
+  }).join("");
+}
 
 function renderHeroCockpit() {
   const heroEl = document.getElementById("hero-cockpit");
@@ -917,7 +1076,7 @@ function renderHeroCockpit() {
       const armTxt = m.id === "onetime" ? (otAct ? "Tryk igen for at rette/stoppe" : "Tryk igen for at vælge tid") : "Tryk igen for at aktivere";
       return `<button type="button" class="hc-mode-btn ${isAct ? "active" : ""} ${isArm ? "armed" : ""}" data-hmode="${m.id}">
         <span class="m-ico">${m.ico}</span>
-        <span class="m-lbl">${m.lbl}</span>
+        <span class="m-lbl">${m.lbl}${["schedule", "onetime"].includes(m.id) ? "" : modeStar(v, m.id)}</span>
         <span class="m-sub">${isArm ? armTxt : (isAct ? "Aktiv nu" : m.sub)}</span>
         ${isArm ? `<span class="m-prog"></span>` : ""}
       </button>`;
@@ -2241,6 +2400,7 @@ function renderDevices() {
   cList.innerHTML = Object.values(state.chargers || {}).map((c) => `
     <div class="list-item">
       <div><strong>${c.name}</strong> <span class="pill">${escapeHtml(driverLabel(c.driver))}</span><div class="muted small">Maks ${c.max_current} A · ${c.phases} faser · Sikring ${c.main_fuse_a} A · ${chargerStateLabel(c.state)}</div></div>
+      ${c.driver === "zaptec" ? `<a class="btn ghost small" href="zaptec?c=${encodeURIComponent(c.id)}">⚡ Zaptec</a>` : ""}
       ${currentUser.role === "admin" ? `<button class="btn danger small" onclick="delCharger('${c.id}')">Slet</button>` : ""}
     </div>
   `).join("");
@@ -3024,6 +3184,8 @@ async function loadSettings() {
   document.getElementById("s-phase-switch").checked = (s.phase_switch_enabled || "1") === "1";
   const fuseBox = document.getElementById("s-fuse-protection");
   if (fuseBox) fuseBox.checked = (s.fuse_protection_enabled || "0") === "1";
+  const restartBox = document.getElementById("s-auto-restart");
+  if (restartBox) restartBox.checked = (s.auto_restart_charger_fault || "0") === "1";
   const notifyBox = document.getElementById("s-notify-targets");
   if (notifyBox) notifyBox.value = s.notify_targets || "";
   document.getElementById("s-phase-delay").value = s.phase_switch_delay_s || "180";
@@ -3313,6 +3475,7 @@ function setupForms() {
         ha_token: document.getElementById("s-ha-token").value,
         phase_switch_enabled: document.getElementById("s-phase-switch").checked ? "1" : "0",
         fuse_protection_enabled: document.getElementById("s-fuse-protection")?.checked ? "1" : "0",
+        auto_restart_charger_fault: document.getElementById("s-auto-restart")?.checked ? "1" : "0",
         ...(document.getElementById("s-notify-targets") ? { notify_targets: document.getElementById("s-notify-targets").value.trim() } : {}),
         phase_switch_delay_s: document.getElementById("s-phase-delay").value || "180",
         battery_grid_lock: document.getElementById("s-batt-lock").checked ? "1" : "0",

@@ -4,6 +4,7 @@ from __future__ import annotations
 import logging
 import time
 from dataclasses import dataclass
+from datetime import UTC, datetime
 from typing import Any
 
 import httpx
@@ -26,6 +27,30 @@ class ChargerTelemetry:
     online: bool = True
     raw_mode: str = ""  # the charger's own state code/name (e.g. Zaptec 710 mode), for the event log
     setpoint_a: float | None = None  # current the charger is set to offer (Zaptec StateId 510); None = unknown
+    warnings: int = 0  # the charger's own warning bits (Zaptec StateId 804, SmartWarnings); 0 = none
+    # When the charger itself last reported its power/energy (epoch s, Zaptec observation Timestamp); None = unknown.
+    # The cloud keeps returning old values for a charger that stopped reporting (8-9 Dec 2026): see engine freshness.
+    data_at: float | None = None
+    session_id: str | None = None  # the charger's charging session (Zaptec StateId 721): a new one = a new plug-in
+
+
+def _zaptec_ts(raw: Any) -> float | None:
+    """A Zaptec observation Timestamp ("2026-12-09T03:12:45.123", UTC, sometimes with a zone) as epoch seconds."""
+    if not raw:
+        return None
+    try:
+        dt = datetime.fromisoformat(str(raw).replace("Z", "+00:00"))
+    except ValueError:
+        return None
+    if dt.tzinfo is None:
+        dt = dt.replace(tzinfo=UTC)
+    return dt.timestamp()
+
+
+# Runtime state of a driver that must survive reload_drivers() (a PATCH of any charger/car/setting) and is restored
+# after a restart from the engine's kv: without _last_cmd a start after our final stop (506) on a charger the cloud
+# still shows in mode 3 became a silent no-op.
+CARRY_OVER = ("_last_cmd", "_mode", "_setpoint", "_online", "_fail_count", "_next_poll_at", "_token", "_token_exp")
 
 
 class ChargerDriver:
@@ -270,8 +295,10 @@ class HaBridgeChargerDriver(ChargerDriver):
             return False
 
 
+# Command ids from api.zaptec.com (/api/constants "Commands"; the public sendCommand supports 102, 200, 506, 507, 10001).
 ZAPTEC_COMMANDS = {
     102: "RestartCharger",
+    200: "UpgradeFirmware",
     501: "StartCharging",
     502: "StopCharging",
     506: "StopChargingFinal",
@@ -388,10 +415,13 @@ class ZaptecChargerDriver(ChargerDriver):
                     self._cached_tel = None
                     return ChargerTelemetry(state=ChargerState.UNKNOWN, online=False, raw_mode="ratelimit")
                 r.raise_for_status()
-                obs = {int(item["StateId"]): item.get("ValueAsString") for item in r.json() if "StateId" in item}
+                rows = [item for item in r.json() if "StateId" in item]
+                obs = {int(item["StateId"]): item.get("ValueAsString") for item in rows}
+                stamps = {int(item["StateId"]): _zaptec_ts(item.get("Timestamp")) for item in rows}
             mode = str(obs.get(710) or "")
             self._fail_count = 0
             self._next_poll_at = 0.0
+            self._last_obs, self._last_obs_at = obs, time.time()  # the Zaptec page shows these (no extra request)
             try:
                 self._setpoint = float(obs[510]) if obs.get(510) not in (None, "") else self._setpoint
             except (TypeError, ValueError):
@@ -438,6 +468,10 @@ class ZaptecChargerDriver(ChargerDriver):
                 online=True,
                 raw_mode=mode,
                 setpoint_a=self._setpoint,
+                warnings=_int(obs.get(804)),
+                # the newest of the charger's own power/energy/mode reports (not IsOnline, which the cloud sets)
+                data_at=max((t for k, t in stamps.items() if k in (513, 553, 507, 508, 509, 710) and t), default=None),
+                session_id=(str(obs.get(721) or "").strip() or None),
             )
             return self._cached_tel
         except Exception as err:
@@ -595,6 +629,195 @@ class ZaptecChargerDriver(ChargerDriver):
         except Exception as err:
             _LOGGER.warning("Zaptec set_phases failed: %s", err)
             return False
+
+
+    # ------------------------------------------------------------------ the Zaptec page (user commands + read-only info)
+    # Commands only through ChargingEngine._charger_cmd (the governor). Never retried here.
+    async def restart(self) -> bool:
+        """102 RestartCharger: the charger reboots (1-2 min offline); a running charge is interrupted."""
+        if self._refuse_offline("restart"):
+            return False
+        self._cached_tel = None
+        return await self._send_command(102)
+
+    async def resume(self) -> bool:
+        """507 ResumeCharging (after a 506 stop)."""
+        if self._refuse_offline("resume"):
+            return False
+        return await self._send_command(507)
+
+    async def authorize(self) -> bool:
+        if self._refuse_offline("authorize"):
+            return False
+        return await self._authorize_charge()
+
+    async def deauthorize(self) -> bool:
+        """10001 DeauthorizeAndStop: ends the session; a new authorisation is needed to charge again."""
+        if self._refuse_offline("deauthorize"):
+            return False
+        return await self._send_command(10001)
+
+    async def upgrade_firmware(self) -> bool:
+        """200 UpgradeFirmware: the charger installs the newest firmware and reboots."""
+        if self._refuse_offline("firmware_update"):
+            return False
+        self._details_at = 0.0
+        self._firmware_at = 0.0
+        return await self._send_command(200)
+
+    async def set_cable_lock(self, lock: bool) -> bool:
+        """Permanent cable lock (setting 151) through the charger's local settings, as Zaptec's own app does."""
+        if not self.charger_id or self._refuse_offline("cable_lock"):
+            return False
+        self._poll_soon()
+        try:
+            async with httpx.AsyncClient(timeout=12.0) as client:
+                tok = await self._ensure_token(client)
+                r = await client.post(
+                    f"{self.BASE_URL}/api/chargers/{self.charger_id}/localSettings",
+                    headers={"Authorization": f"Bearer {tok}"},
+                    json={"Cable": {"PermanentLock": bool(lock)}},
+                )
+                ok = r.status_code in (200, 202, 204)
+                if r.status_code == 401:
+                    self._token = ""
+                event("command", "Zaptec kabellås", target="charger", charger_id=self.charger_id, command="cable_lock",
+                      lock=bool(lock), mode_before=self._mode, http_status=r.status_code, ok=ok,
+                      response=("" if ok else r.text[:200]))
+                return ok
+        except Exception as err:
+            event("command", "Zaptec kabellås fejlede", level=logging.WARNING, target="charger", charger_id=self.charger_id,
+                  command="cable_lock", lock=bool(lock), ok=False, error=f"{err.__class__.__name__}: {err}")
+            return False
+
+    DETAILS_TTL_S = 600.0
+    FIRMWARE_TTL_S = 3600.0
+
+    async def info(self) -> dict[str, Any]:
+        """Read-only facts for the Zaptec page: the last state reading (from the normal poll, no extra request),
+        the charger's details (at most every 10 min) and its firmware status (at most every hour)."""
+        now = time.time()
+        if self.charger_id and self.user and self.password:
+            try:
+                async with httpx.AsyncClient(timeout=12.0) as client:
+                    if now - getattr(self, "_details_at", 0.0) > self.DETAILS_TTL_S:
+                        tok = await self._ensure_token(client)
+                        r = await client.get(f"{self.BASE_URL}/api/chargers/{self.charger_id}",
+                                             headers={"Authorization": f"Bearer {tok}"})
+                        if r.status_code == 200:
+                            self._details, self._details_at = r.json() or {}, now
+                    inst = _pick(getattr(self, "_details", {}) or {}, "installationId")
+                    if inst and now - getattr(self, "_firmware_at", 0.0) > self.FIRMWARE_TTL_S:
+                        tok = await self._ensure_token(client)
+                        r = await client.get(f"{self.BASE_URL}/api/chargerFirmware/installation/{inst}",
+                                             headers={"Authorization": f"Bearer {tok}"})
+                        if r.status_code == 200:
+                            rows = r.json() or []
+                            self._firmware = next((x for x in rows if str(_pick(x, "chargerId")) == self.charger_id),
+                                                  rows[0] if len(rows) == 1 else {})
+                            self._firmware_at = now
+            except Exception as err:
+                _LOGGER.debug("Zaptec info failed: %s", err)
+        return zaptec_info_from(getattr(self, "_last_obs", {}) or {}, getattr(self, "_details", {}) or {},
+                                getattr(self, "_firmware", {}) or {}, online=self._online and self._fail_count == 0,
+                                obs_at=getattr(self, "_last_obs_at", None), error=self.last_error)
+
+
+def _int(value: Any) -> int:
+    try:
+        return int(float(str(value).strip()))
+    except (TypeError, ValueError):
+        return 0
+
+
+def _float(value: Any) -> float | None:
+    try:
+        return float(str(value).strip())
+    except (TypeError, ValueError):
+        return None
+
+
+def _pick(d: dict[str, Any], key: str) -> Any:
+    """Zaptec answers in camelCase or PascalCase depending on the endpoint."""
+    if not isinstance(d, dict):
+        return None
+    if key in d:
+        return d[key]
+    return d.get(key[:1].upper() + key[1:])
+
+
+ZAPTEC_MODES = {"0": "Ukendt", "1": "Ingen bil", "2": "Bil tilsluttet – venter på lov til at lade",
+                "3": "Lader (eller klar til at lade)", "5": "Bil tilsluttet – ladningen er stoppet eller færdig"}
+# SmartWarnings (api.zaptec.com/api/constants), in plain Danish
+ZAPTEC_WARNINGS = {
+    1: "Høj luftfugtighed", 2: "Høj temperatur", 4: "For høj temperatur", 8: "Elmåleren svarer ikke",
+    16: "Mange genstarter af ladningen", 32: "For høj ladestrøm", 64: "Fejl i signalet til bilen",
+    128: "Relæ hænger", 256: "Svagt signal til bilen", 512: "Intern forbindelse svarer ikke", 1024: "Laderen er genstartet",
+    2048: "Laderen er slået fra", 4096: "Jordfejl (AC)", 8192: "Jordfejl (DC)", 16384: "Jordfejl (spids)",
+    65536: "Jordfejlstest (AC) fejlede", 131072: "Jordfejlstest (DC) fejlede", 262144: "Jordfejlsafbryder fejl",
+    524288: "Jordfejlstest tog for lang tid", 1048576: "Forkert intern version", 2097152: "Relæ skiftede uventet",
+    4194304: "Ladningen blev nulstillet internt", 8388608: "Kablet melder ikke tilbage", 16777216: "Elmåler-alarm",
+    33554432: "Ingen forbindelse til elmåleren", 67108864: "Ingen spænding på fase 1", 134217728: "Ingen spænding på fase 2/3",
+    268435456: "Intern vagt slog til", 536870912: "Elmåleren er ikke kalibreret", 1073741824: "MID-måler fejl",
+    2147483648: "Styrecomputeren melder fejl", 4294967296: "Opstartsfejl i laderen", 8589934592: "Intern kreds startede ikke",
+    17179869184: "Ulovlig fase",
+}
+# Charger-internal faults a restart can clear: communication and watchdog faults inside the charger. Never safety
+# faults (earth fault, welded relay, temperature, voltage) and never signal faults towards the car (car side).
+ZAPTEC_RESTARTABLE_WARNINGS = 8 | 512 | 4194304 | 33554432 | 268435456 | 2147483648 | 8589934592
+ZAPTEC_CAR_SIDE_WARNINGS = 64 | 256 | 8388608 | 16
+
+
+def warning_names(bits: int) -> list[str]:
+    return [name for bit, name in ZAPTEC_WARNINGS.items() if bits & bit]
+
+
+def zaptec_info_from(obs: dict[int, Any], details: dict[str, Any], firmware: dict[str, Any], *, online: bool,
+                     obs_at: float | None = None, error: str = "") -> dict[str, Any]:
+    """The Zaptec page's read-only facts from a state reading (StateId -> value), the charger's details and its
+    firmware entry. Pure, so it can be tested and fed with demo data."""
+    def f(sid: int) -> float | None:
+        return _float(obs.get(sid))
+
+    mode = str(obs.get(710) or "")
+    warn = _int(obs.get(804))
+    auth_req = _pick(details, "isAuthorizationRequired")
+    if auth_req is None and obs.get(120) not in (None, ""):
+        auth_req = str(obs.get(120)).strip().lower() in ("1", "true")
+    lock = obs.get(151)
+    total = _pick(details, "signedMeterValueKwh")  # the charger's total meter (kWh), from its details
+    return {
+        "online": bool(online),
+        "read_at": obs_at,
+        "error": error,
+        "name": _pick(details, "name") or "",
+        "serial": _pick(details, "serialNo") or _pick(details, "deviceId") or "",
+        "device_type": _pick(details, "deviceType"),
+        "installation": _pick(details, "installationName") or "",
+        "mode": mode,
+        "mode_text": ZAPTEC_MODES.get(mode, "Ukendt"),
+        "final_stop": str(obs.get(718) or "").strip() in ("1", "true", "True"),
+        "voltage": [f(501), f(502), f(503)],
+        "current": [f(507), f(508), f(509)],
+        "power_w": f(513),
+        "temperature_c": f(201) if f(201) is not None else f(205),
+        "humidity": f(270),
+        "max_current_a": f(510),
+        "min_current_a": f(511),
+        "offered_a": f(708),
+        "detected_max_a": f(528),
+        "phases": _int(obs.get(512)) or None,
+        "cable_lock": None if lock in (None, "") else str(lock).strip().lower() in ("1", "true"),
+        "auth_required": auth_req,
+        "auth_type": _pick(details, "authenticationType"),
+        "session_kwh": f(553),
+        "total_kwh": _float(total),
+        "firmware": (_pick(firmware, "currentVersion") or obs.get(911) or obs.get(908) or ""),
+        "firmware_available": _pick(firmware, "availableVersion") or "",
+        "firmware_up_to_date": _pick(firmware, "isUpToDate"),
+        "warnings": warn,
+        "warning_texts": warning_names(warn),
+    }
 
 
 class EaseeChargerDriver(ChargerDriver):

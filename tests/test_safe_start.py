@@ -445,7 +445,8 @@ class EngineSafety(unittest.TestCase):
         self.assertLessEqual(len(calls), 1)
         for c in calls:
             self.assertEqual(c.args[2]["percent"], 100)
-        # a car limit above the plan's target is never lowered
+        # this car cannot be commanded (manual driver): nothing is sent; the limit following the target up AND down
+        # with a car that can be commanded is in tests/test_control_safety.py (CarLimit)
         self.eng.send_vehicle_command.reset_mock()
         self.db.save_vehicle({"target_soc": 80.0}, "veh1")
         self.db.set_archive("veh_tel_veh1", {"charge_limit_soc": 100.0})
@@ -529,7 +530,8 @@ class EngineSafety(unittest.TestCase):
         settings = {"plan_merge_gap_min": "60", "plan_merge_max_kr": "10"}
         self.assertEqual(len(self.eng._merge_plan_windows([blk(0, 1), blk(1.5, 2)], settings)), 1)  # 30 min gap
         self.assertEqual(len(self.eng._merge_plan_windows([blk(0, 1), blk(3, 4)], settings)), 1)    # cheap 2 h gap
-        self.assertEqual(len(self.eng._merge_plan_windows([blk(0, 1), blk(7, 8, cost=5.0)], settings)), 2)  # 6 h gap, dearer than later
+        # 6 h gap, dearer than later: 10 kWh pulled into the gap's first hour at 1.50 instead of 0.40 later = 11 kr extra
+        self.assertEqual(len(self.eng._merge_plan_windows([blk(0, 1), blk(7, 8, cost=4.0)], settings)), 2)
 
     def test_fault_is_reported_once_with_plain_danish(self) -> None:
         self.tel(ChargerState.PAUSED)

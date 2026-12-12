@@ -2,7 +2,7 @@
 
 **Selvstændig, smart EV-ladeplatform** — kør den enten **direkte i Home Assistant som Add-on** (uden separat server) eller i **Docker / Unraid**.
 
-> **Status:** Offentlig Beta (`v0.26.1-beta.1`)
+> **Status:** Offentlig Beta (`v0.27.0-beta.1`)
 
 ## ✨ Højdepunkter
 - **Smart beslutningsmotor (EVCC+):**

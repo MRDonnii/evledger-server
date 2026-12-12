@@ -11,12 +11,12 @@
   <meta name="apple-mobile-web-app-capable" content="yes" />
   <meta name="apple-mobile-web-app-status-bar-style" content="black" />
   <meta name="apple-mobile-web-app-title" content="EV Ledger" />
-  <link rel="manifest" href="manifest.json?v=20261213-logo" />
+  <link rel="manifest" href="manifest.json?v=20261213-c2" />
   <link rel="icon" type="image/png" sizes="32x32" href="static/favicon-32.png?v=20261208-0655" />
   <link rel="icon" type="image/png" sizes="512x512" href="static/icon.png?v=20261208-0655" />
   <link rel="apple-touch-icon" sizes="180x180" href="static/apple-touch-icon.png?v=20261208-0655" />
   <link rel="stylesheet" href="static/vendor/leaflet.css" />
-  <link rel="stylesheet" href="static/styles.css?v=20261213-logo" />
+  <link rel="stylesheet" href="static/styles.css?v=20261213-c2" />
   <script src="static/vendor/leaflet.js"></script>
   <script src="static/vendor/qrcode.js"></script>
 </head>
@@ -45,6 +45,53 @@
   </div>
 
   <div id="app" class="hidden">
+    <!-- Windows (popups) of the overview page: every setting and detail lives here, the page itself only shows the essentials -->
+    <div id="pop-backdrop" class="hidden"></div>
+    <div class="evl-pop hidden" id="pop-mode" role="dialog" aria-modal="true" aria-labelledby="pop-mode-t">
+      <div class="pop-head"><h2 id="pop-mode-t">Opladning</h2><button type="button" class="pop-close" aria-label="Luk">✕</button></div>
+      <div class="pop-body"><div id="mode-pop-body"></div></div>
+    </div>
+    <div class="evl-pop hidden" id="pop-charge" role="dialog" aria-modal="true" aria-labelledby="pop-charge-t">
+      <div class="pop-head"><h2 id="pop-charge-t">Ladeindstillinger</h2><button type="button" class="pop-close" aria-label="Luk">✕</button></div>
+      <div class="pop-body"><div id="chargers-grid"></div></div>
+    </div>
+    <div class="evl-pop hidden" id="pop-price" role="dialog" aria-modal="true" aria-labelledby="pop-price-t">
+      <div class="pop-head"><h2 id="pop-price-t">Elpriser</h2><button type="button" class="pop-close" aria-label="Luk">✕</button></div>
+      <div class="pop-body">
+        <div id="price-stats" class="price-stats-bar"></div>
+        <div class="pop-sec">
+          <div class="pop-row"><span>Vis på grafen</span>
+            <div class="chart-range-pills" id="chart-range-pills">
+              <button type="button" class="body-pill" data-hours="12">12t</button>
+              <button type="button" class="body-pill active" data-hours="24">24t</button>
+              <button type="button" class="body-pill" data-hours="36">36t</button>
+              <button type="button" class="body-pill" data-hours="168">7d</button>
+            </div>
+          </div>
+          <div class="pop-row"><span>Opdeling</span>
+            <div class="chart-range-pills" id="chart-res-pills" title="Skift mellem 15-minutters priser og timepriser">
+              <button type="button" class="body-pill active" data-res="15m">15 min</button>
+              <button type="button" class="body-pill" data-res="1h">1 time</button>
+            </div>
+          </div>
+        </div>
+        <div class="pop-sec"><strong>Farverne på grafen</strong><div id="price-legend"></div></div>
+        <div class="muted small">Priser fra <span id="price-source-label">Energi Data Service</span></div>
+      </div>
+    </div>
+    <div class="evl-pop hidden" id="pop-commute" role="dialog" aria-modal="true" aria-labelledby="pop-commute-t">
+      <div class="pop-head"><h2 id="pop-commute-t">Pendling</h2><button type="button" class="pop-close" aria-label="Luk">✕</button></div>
+      <div class="pop-body"><div id="commute-timeline-strip"></div><div id="commute-advisor-card"></div></div>
+    </div>
+    <div class="evl-pop hidden" id="pop-tyres" role="dialog" aria-modal="true" aria-labelledby="pop-tyres-t">
+      <div class="pop-head"><h2 id="pop-tyres-t">Hjul og dæk</h2><button type="button" class="pop-close" aria-label="Luk">✕</button></div>
+      <div class="pop-body"><div id="tyres-overview-card"></div></div>
+    </div>
+    <div class="evl-pop hidden" id="pop-history" role="dialog" aria-modal="true" aria-labelledby="pop-history-t">
+      <div class="pop-head"><h2 id="pop-history-t">Kørsel og økonomi</h2><button type="button" class="pop-close" aria-label="Luk">✕</button></div>
+      <div class="pop-body"><div id="history-overview-card"></div></div>
+    </div>
+
     <header class="topbar">
       <div class="topbar-left">
         <span class="logo"><img src="static/icon-192.png?v=20261208-0655" alt="" class="brand-ico" /><span class="brand-txt"><span class="brand-name">EV Ledger</span><span class="brand-sub">Smart Charge</span></span></span>
@@ -87,66 +134,26 @@
         <div id="energy-flow" style="display:none"></div>
         <span id="flow-summary" style="display:none"></span>
 
-        <div id="hero-mode-bar" class="mt"></div>
+        <div id="hero-mode-bar"></div>
 
-        <div id="commute-timeline-strip" class="mt"></div>
-
-        <div class="card mt">
-          <div class="card-head">
+        <div class="card plan-card">
+          <div class="plan-head">
             <div>
-              <h2>📈 Ladeplan, elpriser og forventet batteri</h2>
-              <p class="muted small" id="plan-headline">Viser præcis hvornår bilen lader og hvorfor</p>
+              <h2>Ladeplan</h2>
+              <p class="muted small" id="plan-headline"></p>
             </div>
-            <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">
-              <div class="chart-range-pills" id="chart-res-pills" title="Skift mellem 15-minutters priser og timepriser">
-                <button type="button" class="body-pill active" data-res="15m">15 min</button>
-                <button type="button" class="body-pill" data-res="1h">1 time</button>
-              </div>
-              <div class="chart-range-pills" id="chart-range-pills">
-                <button type="button" class="body-pill" data-hours="12">12t</button>
-                <button type="button" class="body-pill active" data-hours="24">24t</button>
-                <button type="button" class="body-pill" data-hours="36">36t</button>
-                <button type="button" class="body-pill" data-hours="168">7d</button>
-              </div>
-              <span class="muted small" id="price-source-label">Energi Data Service</span>
-            </div>
+            <button type="button" class="btn ghost small" data-pop="pop-price">Priser</button>
           </div>
-          <div id="price-stats" class="price-stats-bar"></div>
           <div id="price-chart" class="plan-svg-wrap" style="position:relative"></div>
           <div id="plan-blocks" class="plan-blocks-strip"></div>
         </div>
 
-        <details class="card mt evl-fold" id="commute-fold">
-          <summary class="evl-fold-head">
-            <span>🧭 <strong>Pendling &amp; ladeplan</strong> <span class="muted small" id="commute-fold-sum"></span></span>
-            <span class="evl-chev" aria-hidden="true">▾</span>
-          </summary>
-          <div id="commute-advisor-card"></div>
-        </details>
-
-        <details class="card mt evl-fold" id="charge-fold">
-          <summary class="evl-fold-head">
-            <span>⚡ <strong>Opladning &amp; mål</strong> <span class="muted small" id="charge-fold-sum"></span></span>
-            <span class="evl-chev" aria-hidden="true">▾</span>
-          </summary>
-          <div id="chargers-grid" class="grid-2"></div>
-        </details>
-
-        <details class="card mt evl-fold" id="tyres-fold">
-          <summary class="evl-fold-head">
-            <span>❄️ <strong>Hjul &amp; dækforbrug</strong> <span class="muted small" id="tyres-fold-sum"></span></span>
-            <span class="evl-chev" aria-hidden="true">▾</span>
-          </summary>
-          <div id="tyres-overview-card"></div>
-        </details>
-
-        <details class="card mt evl-fold" id="history-fold">
-          <summary class="evl-fold-head">
-            <span>📊 <strong>Kørsel &amp; økonomi</strong> <span class="muted small" id="history-fold-sum"></span></span>
-            <span class="evl-chev" aria-hidden="true">▾</span>
-          </summary>
-          <div id="history-overview-card"></div>
-        </details>
+        <div class="menu-grid">
+          <button type="button" class="menu-tile" data-pop="pop-charge"><span class="mt-ico">⚙️</span><span class="mt-txt"><strong>Ladeindstillinger</strong><small id="charge-fold-sum"></small></span></button>
+          <button type="button" class="menu-tile" data-pop="pop-commute"><span class="mt-ico">🧭</span><span class="mt-txt"><strong>Pendling</strong><small id="commute-fold-sum"></small></span></button>
+          <button type="button" class="menu-tile" data-pop="pop-tyres"><span class="mt-ico">❄️</span><span class="mt-txt"><strong>Hjul og dæk</strong><small id="tyres-fold-sum"></small></span></button>
+          <button type="button" class="menu-tile" data-pop="pop-history"><span class="mt-ico">📊</span><span class="mt-txt"><strong>Kørsel og økonomi</strong><small id="history-fold-sum"></small></span></button>
+        </div>
       </section>
 
       <!-- DEVICES -->
@@ -812,7 +819,7 @@
   </div>
   <div id="mob-sub-backdrop" class="mob-sub-backdrop hidden"></div>
   <div id="mob-sub-sheet" class="mob-sub-sheet hidden" role="menu" aria-label="Undermenu"></div>
-  <script src="static/app.js?v=20261213-logo"></script>
-<script src="static/ptr.js?v=20261211-ptr"></script>
+  <script src="static/app.js?v=20261213-c2"></script>
+<script src="static/ptr.js?v=20261213-c2"></script>
 </body>
 </html>

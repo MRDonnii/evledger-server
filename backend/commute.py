@@ -768,9 +768,10 @@ def compute_commute_advice(
             "extra_days": extra_days,
             "extra_savings_dkk": stretch_savings,
             "text": (
-                f"🔋 LFP-batteri: 100 % er sundt og anbefalet! Ved at fylde til 100 % {best_day['day_name'].lower()} "
-                f"får du +{extra_days:.1f} ekstra pendlerdage"
-                + (f" og sparer ca. {stretch_savings:.0f} kr over dyrere dage." if stretch_savings >= 2 else " uden batterislid.")
+                "🔋 LFP-batteri: 100 % er sundt og anbefalet."
+                + (f" Fylder du til 100 % {best_day['day_name'].lower()}, får du {extra_days:.1f} ekstra pendlerdage"
+                   + (f" og sparer ca. {stretch_savings:.0f} kr over dyrere dage." if stretch_savings >= 2 else ".")
+                   if extra_days >= 0.5 else "")
             ),
         }
     else:

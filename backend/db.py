@@ -436,6 +436,8 @@ class Database:
         # default_charge_mode: the car's normal mode. Given explicitly (the star), or it follows a regular mode the user
         # picks; the one-time modes (now/manual/pause) never become the default by themselves.
         charge_mode_new = data.get("charge_mode", existing["charge_mode"] if existing else "smart")
+        if charge_mode_new == "pv_only":  # the app's button "Kun sol" sent a name the engine does not know
+            charge_mode_new = "solar"
         default_mode = str(data.get("default_charge_mode") or "")
         if default_mode not in DEFAULT_CHARGE_MODES:
             if "charge_mode" in data and charge_mode_new in DEFAULT_CHARGE_MODES and charge_mode_new not in ONE_TIME_CHARGE_MODES:
@@ -451,7 +453,7 @@ class Database:
             "model_key": data.get("model_key", existing["model_key"] if existing else "custom"),
             "capacity_kwh": float(data.get("capacity_kwh", existing["capacity_kwh"] if existing else cat.get("capacity_kwh", 60.0))),
             "chemistry": data.get("chemistry", existing["chemistry"] if existing else cat.get("chemistry", "nmc")),
-            "charge_mode": data.get("charge_mode", existing["charge_mode"] if existing else "smart"),
+            "charge_mode": charge_mode_new,
             "target_soc": float(data.get("target_soc", existing["target_soc"] if existing else cat.get("recommended_daily_pct", 80.0))),
             "min_soc": float(data.get("min_soc", existing["min_soc"] if existing else 20.0)),
             "ready_by": _hhmm(data.get("ready_by", existing["ready_by"] if existing else "07:00")),

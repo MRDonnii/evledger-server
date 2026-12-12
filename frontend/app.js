@@ -104,15 +104,63 @@ function modelLabel(v) {
   return "Elbil";
 }
 
-// Ensure all collapsible sections start closed on every page load
-function closeAllFolds() {
-  document.querySelectorAll("details.evl-fold").forEach((d) => {
-    d.open = false;
-    d.removeAttribute("open");
-  });
+// ---------------------------------------------------------------- Windows (popups)
+// The overview page only shows the essentials. Settings and details open in a window: from the bottom on a phone, in the
+// middle of the screen on a computer. One window at a time; Esc, ✕, a tap outside or a change of page closes it.
+let _popOpen = null, _popOpener = null;
+window.openPop = (id) => {
+  const el = document.getElementById(id);
+  if (!el) return;
+  const opener = _popOpen ? _popOpener : document.activeElement;
+  if (_popOpen) closePop(true);
+  _popOpen = id;
+  _popOpener = opener;
+  el.classList.remove("hidden");
+  document.getElementById("pop-backdrop")?.classList.remove("hidden");
+  document.documentElement.classList.add("pop-open");
+  const body = el.querySelector(".pop-body");
+  if (body) body.scrollTop = 0;
+  el.querySelector(".pop-close")?.focus({ preventScroll: true });
+  if (id === "pop-commute") window._fitCommuteMap?.();
+};
+window.closePop = (keepFocus) => {
+  if (!_popOpen) return;
+  const el = document.getElementById(_popOpen);
+  if (el?.contains(document.activeElement)) document.activeElement.blur();
+  el?.classList.add("hidden");
+  document.getElementById("pop-backdrop")?.classList.add("hidden");
+  document.documentElement.classList.remove("pop-open");
+  _popOpen = null;
+  if (keepFocus !== true && _popOpener?.isConnected) _popOpener.focus({ preventScroll: true });
+};
+document.addEventListener("click", (ev) => {
+  const opener = ev.target.closest?.("[data-pop]");
+  if (opener) { openPop(opener.dataset.pop); return; }
+  if (ev.target.id === "pop-backdrop" || ev.target.closest?.(".pop-close")) { closePop(); return; }
+  if (ev.target.closest?.("#nav-tabs .tab")) closePop(true);
+});
+document.addEventListener("keydown", (ev) => { if (ev.key === "Escape" && _popOpen) closePop(); });
+
+// Draw only when something changed, and keep the place in a window that is scrolled down (Safari jumps to the top when
+// the content is replaced). After a field was changed the next drawing always happens, so it shows the stored value.
+let _htmlEpoch = 0;
+document.addEventListener("change", () => { _htmlEpoch += 1; }, true);
+function setHtml(el, html) {
+  if (!el || (el._html === html && el._epoch === _htmlEpoch)) return;
+  const scroller = el.closest(".pop-body");
+  const top = scroller ? scroller.scrollTop : 0;
+  el.innerHTML = html;
+  el._html = html;
+  el._epoch = _htmlEpoch;
+  if (scroller && scroller.scrollTop !== top) scroller.scrollTop = top;
 }
-closeAllFolds();
-window.addEventListener("pageshow", closeAllFolds);
+// Folded parts inside the windows stay open or closed when the window is drawn again.
+const _moreOpen = new Set();
+document.addEventListener("toggle", (ev) => {
+  const k = ev.target.dataset?.more;
+  if (k) { if (ev.target.open) _moreOpen.add(k); else _moreOpen.delete(k); }
+}, true);
+const moreHtml = (key, title, body) => `<details class="pop-more" data-more="${key}" ${_moreOpen.has(key) ? "open" : ""}><summary>${title}</summary><div>${body}</div></details>`;
 
 function escapeHtml(str) {
   return String(str ?? "")
@@ -145,6 +193,7 @@ function showToast(text) {
 function saveFailed(e) {
   const detail = e && e.hasDetail && e.message ? e.message : "";
   showToast(detail ? `Kunne ikke gemme – prøv igen. ${detail}` : "Kunne ikke gemme – prøv igen");
+  _htmlEpoch += 1;
   const a = document.activeElement;
   if (a && a.blur && /^(INPUT|SELECT|TEXTAREA)$/.test(a.tagName)) a.blur();
   if (state) { try { renderDashboard(); renderDevices(); } catch (_) { /* the next refresh redraws */ } }
@@ -160,7 +209,8 @@ window.addEventListener("unhandledrejection", (ev) => {
 const EDIT_GRACE_MS = 20000;
 let _editAt = 0;
 let _editBlurTimer = null;
-const _isTimeField = (el) => el && el.tagName === "INPUT" && (el.type === "time" || el.type === "datetime-local");
+const _isTimeField = (el) => el && ((el.tagName === "INPUT" && (el.type === "time" || el.type === "datetime-local"))
+  || (el.closest?.(".evl-pop") && (el.type === "range" || el.tagName === "SELECT")));  // (sliders and lists in the windows too)
 function userIsEditing(root, selector) {
   const a = document.activeElement;
   return Boolean(root && a && root.contains(a) && a.matches(selector) && Date.now() - _editAt < EDIT_GRACE_MS);
@@ -242,21 +292,15 @@ function readyTimeTomorrow(v, fallback = "07:00") {
   return String(t).slice(0, 5);
 }
 
-/** Smart (billigst): one ready-by time for every day, and optionally another one on single days.
- *  Only shown when it can decide: not under the week plan (it has its own times per day). Under a one-time trip the
- *  trip decides, so a short line says so. */
+/** Another ready-by time on single days (Smart). Not under the week plan: it has its own times per day. */
 function smartDaysHtml(v) {
-  const mode = String(v.charge_mode || "smart").toLowerCase();
-  if (!v.one_time_active && mode === "smart" && v.week_plan_enabled) return "";
-  const own = v.smart_days || {}, base = String(v.ready_by || "07:00").slice(0, 5);
+  if (!v.one_time_active && v.week_plan_enabled) return "";
+  const own = v.smart_days || {}, base = String(v.ready_by || "07:00").slice(0, 5), n = Object.keys(own).length;
   const names = ["Man", "Tirs", "Ons", "Tors", "Fre", "Lør", "Søn"];
-  const tripNote = v.one_time_active ? `<div class="muted small">Engangsturen bestemmer, indtil den er overstået.</div>` : "";
-  return `<div class="smart-days">
-    <div class="sd-head"><strong>🕒 Klar senest – dag for dag</strong>${Object.keys(own).length ? `<button type="button" class="dep-chip" onclick="resetSmartDays('${v.id}')">Samme tid alle dage (${escapeHtml(base)})</button>` : ""}</div>
-    ${tripNote}
-    <div class="sd-grid">${names.map((n, i) => `<label class="sd-day ${own[i] ? "own" : ""}"><span>${n}</span><input type="time" class="dep-time-input" aria-label="Klar senest ${n}" value="${escapeHtml(own[i] || base)}" onchange="setSmartDay('${v.id}', ${i}, this.value)" /></label>`).join("")}</div>
-    <div class="muted small">Bilen lader i de billigste timer og er klar til den tid, der står på dagen. Tømmer du en dag, bruges standardtiden.</div>
-  </div>`;
+  const list = names.map((d, i) => own[i] ? `${d.toLowerCase()} ${escapeHtml(own[i])}` : "").filter(Boolean).join(", ");
+  return moreHtml(`days-${v.id}`, `Anden tid på enkelte dage${n ? ` <em>${list}</em>` : ""}`, `
+    <div class="sd-grid">${names.map((d, i) => `<label class="sd-day ${own[i] ? "own" : ""}"><span>${d}</span><input type="time" class="dep-time-input" aria-label="Klar senest ${d}" value="${escapeHtml(own[i] || base)}" onchange="setSmartDay('${v.id}', '${i}', this.value)" /></label>`).join("")}</div>
+    ${n ? `<button type="button" class="dep-chip" onclick="resetSmartDays('${v.id}')">Samme tid alle dage (${escapeHtml(base)})</button>` : ""}`);
 }
 // Saves of the per-day times go one at a time and always carry the whole current map, so two quick changes
 // cannot overwrite each other.
@@ -294,7 +338,7 @@ window.resetSmartDays = (vid) => saveSmartDays(vid, {});
 function fmtTime(iso) {
   if (!iso) return "–";
   const d = new Date(iso);
-  return d.toLocaleTimeString("da-DK", { hour: "2-digit", minute: "2-digit" });
+  return d.toLocaleTimeString("da-DK", { hour: "2-digit", minute: "2-digit" }).replace(".", ":");
 }
 
 async function init() {
@@ -597,221 +641,7 @@ function renderDashboard() {
   renderEnergyFlow(s);
 
   const grid = document.getElementById("chargers-grid");
-  const chargers = Object.values(state.chargers || {});
-  const vehicles = state.vehicles || {};
-  const gridHtml = chargers.map((ch) => {
-    const v = vehicles[ch.active_vehicle_id] || Object.values(vehicles)[0];
-    const soc = v ? Math.round(v.soc || 0) : 0;
-    const isCharging = ch.state === "charging";
-    const isPlugged = ch.state !== "disconnected";
-    const chemBadge = v ? `<span class="pill ${v.chemistry === "lfp" ? "blue" : "warn"}">${v.chemistry.toUpperCase()}</span>` : "";
-    const lfpBadge = v && v.lfp_calibration_due ? `<span class="pill warn">LFP 100% kalibrering</span>` : "";
-    const fuseBadge = ch.fuse_throttled ? `<span class="pill warn">Hovedsikring: maks ${ch.fuse_limit_a} A</span>` : `<span class="pill">Sikring: ${ch.main_fuse_a} A</span>`;
-    const explainCls = isCharging ? (ch.status === "solar_charging" ? "solar" : "charging") : (ch.status === "fuse_overload_protection" ? "warn" : "");
-    const carColor = (v && v.color) || "#e2e8f0";
-    const bodyStyle = (v && v.body_style) || "sedan";
-    return `
-      <div class="card">
-        <div class="card-head">
-          <h2>⚡ ${escapeHtml(ch.name)}</h2>
-          <div style="display:flex;gap:.35rem;flex-wrap:wrap">${chemBadge}${lfpBadge}${fuseBadge}</div>
-        </div>
-        <div class="muted small">Bil: <strong>${v ? escapeHtml(v.name) : "Ingen"}</strong> · Lader: <strong>${escapeHtml(chargerStateLabel(ch.state))}</strong> (${fmtW(ch.power_w)} · ${ch.current_a} A · ${ch.active_phases || ch.phases}P)</div>
-
-        <div class="explain-box ${explainCls}">
-          ${isCharging ? `<span class="pulse-dot"></span>` : `<span>ℹ️</span>`}
-          <span>${escapeHtml(ch.status_explain || ch.status)}</span>
-        </div>
-
-        ${v ? `
-          <div class="car-stage ${isCharging ? "is-charging" : ""}">
-            <img src="${escapeHtml(v.resolved_image_url || v.image_url || v.default_image_url || "/static/cars/generic_sedan.svg")}" onerror="this.onerror=null;this.src=this.dataset.fb" data-fb="${escapeHtml(v.default_image_url || "/static/cars/generic_sedan.svg")}" alt="${escapeHtml(v.name)}" class="car-photo" />
-          </div>
-          ${renderBatteryBar(ch, v, soc, isCharging, isPlugged)}
-          <div class="car-customizer" style="margin-top:8px">
-            <div class="body-pills">
-              ${v.active_schedule_label ? `<button type="button" class="body-pill active" onclick="openWeekScheduleTab()" title="Klik for at redigere ugeplanen">📅 ${escapeHtml(v.active_schedule_label)}</button>` : `<button type="button" class="body-pill" onclick="openWeekScheduleTab()">📅 Opsæt ugeplan</button>`}
-              <label class="body-pill ${v.image_url ? "active" : ""}" style="cursor:pointer" title="Upload eget bilbillede (PNG/JPG/WEBP)">📷 ${v.image_url ? "Skift bilfoto" : "Tilføj eget bilfoto"}<input type="file" accept="image/*" style="display:none" onchange="uploadCarPhoto('${v.id}', this)" /></label>
-              ${v.image_url ? `<button type="button" class="body-pill" onclick="updateVehicleField('${v.id}', {image_url:''})">✕ Fjern foto</button>` : ""}
-            </div>
-          </div>
-          <div class="mode-row">
-            ${getVisibleModes(hasSolar).map(([k, ico, lbl]) => {
-              const isAct = v.charge_mode === k;
-              const isConf = pendingModeConfirm && pendingModeConfirm.vid === v.id && pendingModeConfirm.mode === k;
-              return `
-                <button type="button" class="mode-btn ${isAct ? "active" : ""} ${isConf ? "confirming" : ""}" onclick="armOrSetMode('${v.id}','${k}', ${isAct})">
-                  <span class="m-ico">${isConf ? "⚡" : ico}</span>
-                  <span class="m-lbl">${isConf ? "Tryk igen" : lbl}${modeStar(v, k)}</span>
-                  <span class="m-sub">${isConf ? "Bekræft (5s)" : (isAct ? "Aktiv nu" : "")}</span>
-                  ${isConf ? `<span class="m-bar"></span>` : ""}
-                </button>`;
-            }).join("")}
-          </div>
-          <div class="goal-section">
-            <div class="goal-sec-head">
-              <div class="goal-sec-title">🎚️ Visuelle batteri-zoner (oversigt)</div>
-              <div class="goal-sec-desc">Se med ét blik hvordan EV Ledger behandler hele batteriet fra 0–100 % (den hvide streg er din nuværende SoC på ${Math.round(v.soc || 0)} %).</div>
-            </div>
-            ${(() => {
-              const curS = Math.max(0, Math.min(100, Math.round(v.soc || 0)));
-              const minS = Math.max(0, Math.min(50, Math.round(v.min_soc || 20)));
-              const tgtS = Math.max(minS, Math.min(100, Math.round(v.target_soc || 80)));
-              const bonS = Math.max(tgtS, Math.min(100, Math.round(v.bonus_soc || tgtS)));
-              return `
-                <div style="position:relative;height:26px;border-radius:10px;overflow:hidden;background:rgba(148,163,184,.16);display:flex;border:1px solid rgba(148,163,184,.25)">
-                  <div style="width:${minS}%;background:linear-gradient(90deg,#ef4444,#f59e0b);display:flex;align-items:center;justify-content:center;font-size:10px;font-weight:800;color:var(--tx-fff);overflow:hidden" title="0–${minS}%: Nød-ladning straks">🚨 ${minS}%</div>
-                  <div style="width:${Math.max(0, tgtS - minS)}%;background:linear-gradient(90deg,#16a34a,#22c55e);display:flex;align-items:center;justify-content:center;font-size:10px;font-weight:800;color:var(--tx-fff);overflow:hidden" title="${minS}–${tgtS}%: Smart billigst / ugeplan">⚡ ${tgtS}%</div>
-                  ${bonS > tgtS ? `<div style="width:${bonS - tgtS}%;background:linear-gradient(90deg,#0284c7,#38bdf8);display:flex;align-items:center;justify-content:center;font-size:10px;font-weight:800;color:var(--tx-fff);overflow:hidden" title="${tgtS}–${bonS}%: Bonus ved prisloft / sol">💸 ${bonS}%</div>` : ""}
-                  <div style="position:absolute;top:0;bottom:0;left:${curS}%;width:3px;background:#ffffff;box-shadow:0 0 8px #fff;transform:translateX(-50%)" title="Nuværende batteri: ${curS} %"></div>
-                </div>
-                <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;margin-top:6px;font-size:11px;color:var(--tx-94a3b8)">
-                  <span>🚨 0–${minS}% Nød-straks · ⚡ ${minS}–${tgtS}% Billigst${bonS > tgtS ? ` · 💸 ${tgtS}–${bonS}% Prisloft/Sol` : ""}${v.taper_extra_min ? ` · 📊 BMS-tapering +${v.taper_extra_min} min` : ""}</span>
-                  <div style="display:flex;gap:4px;align-items:center">
-                    <span>Bonus-loft:</span>
-                    ${[80, 90, 100].map((b) => `<button type="button" class="dep-chip ${bonS === b ? "active" : ""}" style="padding:2px 7px;font-size:10.5px" onclick="updateVehicleField('${v.id}', {bonus_soc:${b}})">${b}%</button>`).join("")}
-                    <span style="margin-left:6px">Prioritet:</span>
-                    ${[1, 2, 3].map((pr) => `<button type="button" class="dep-chip ${Number(v.priority || 1) === pr ? "active" : ""}" style="padding:2px 7px;font-size:10.5px" onclick="updateVehicleField('${v.id}', {priority:${pr}})">P${pr}</button>`).join("")}
-                  </div>
-                </div>
-                <div style="display:flex;gap:6px;align-items:center;flex-wrap:wrap;margin-top:6px;font-size:11px;color:var(--tx-94a3b8)">
-                  <span>Beskeder:</span>
-                  ${[["notify_morning_receipt", "🌅 Morgenkvittering"], ["notify_evening_warning", "🌙 Advarsel om aftenen"], ["notify_cheap_fill", "🐷 Billig strøm"]].map(([k, lbl]) => { const on = !(v[k] === 0 || v[k] === false); return `<button type="button" class="dep-chip ${on ? "active" : ""}" style="padding:2px 7px;font-size:10.5px" title="${on ? "Slået til – tryk for at slå fra" : "Slået fra – tryk for at slå til"}" onclick="updateVehicleField('${v.id}', {${k}:${on ? "false" : "true"}})">${lbl} ${on ? "til" : "fra"}</button>`; }).join("")}
-                </div>
-              `;
-            })()}
-          </div>
-
-          <div class="goal-section">
-            <div class="goal-sec-head">
-              <div class="goal-sec-title">🎯 1. Dagligt mål &amp; afgangstid</div>
-              <div class="goal-sec-desc">Vælg hvor fuldt batteriet skal lades op, og hvornår bilen normalt skal være klar til at køre.</div>
-            </div>
-            <div class="departure-box">
-              <div class="dep-card">
-                <div class="dep-head">
-                  <span class="dep-label">🔋 Mål-batteri</span>
-                  <span class="dep-val" style="color:var(--tx-facc15)">${Math.round(v.target_soc)} %</span>
-                </div>
-                <div class="dep-help">Hvor mange procent bilen skal lades op til ved normal opladning.</div>
-                <input type="range" min="30" max="100" step="5" value="${v.target_soc}" onchange="updateVehicleField('${v.id}', {target_soc: Number(this.value)})" />
-                <div class="dep-presets">
-                  ${[60, 80, 90, 100].map((p) => `<button type="button" class="dep-chip ${Math.round(v.target_soc) === p ? "active" : ""}" onclick="updateVehicleField('${v.id}', {target_soc:${p}})">${p}%</button>`).join("")}
-                </div>
-                ${renderSocGuide(v)}
-              </div>
-
-              <div class="dep-card">
-                <div class="dep-head">
-                  <span class="dep-label">🕒 Klar senest</span>
-                  <span class="dep-val" style="color:var(--tx-38bdf8)">${readyTime(v, "07:00", true)}</span>
-                </div>
-                <div class="dep-help">Tidspunktet bilen skal være færdigladet til — EV Ledger finder de billigste timer inden da.</div>
-                ${v.active_schedule_label ? `
-                  <div class="muted small" style="margin-bottom:8px">📅 ${v.one_time_active ? "Styres af engangsturen" : "Styres af ugeplanen"}: <strong style="color:var(--tx-e0f2fe)">${escapeHtml(v.active_schedule_label)}</strong></div>
-                  <div class="dep-presets"><button type="button" class="dep-chip active" onclick="openWeekScheduleTab()">📅 Åbn ugeplanen</button></div>
-                ` : `
-                  <input type="time" class="dep-time-input" value="${v.ready_by}" onchange="updateVehicleField('${v.id}', {ready_by: this.value})" />
-                  <div class="dep-presets">
-                    ${["06:30", "07:00", "08:00", "09:00"].map((t) => `<button type="button" class="dep-chip ${v.ready_by === t ? "active" : ""}" onclick="updateVehicleField('${v.id}', {ready_by:'${t}'})">${t}</button>`).join("")}
-                    <button type="button" class="dep-chip" onclick="openWeekScheduleTab()">📅 Ugeplan</button>
-                  </div>
-                  ${smartDaysHtml(v)}
-                `}
-              </div>
-            </div>
-          </div>
-
-          <div class="goal-section">
-            <div class="goal-sec-head">
-              <div class="goal-sec-title">🧠 2. Lade-strategi (hvornår skal den lade?)</div>
-              <div class="goal-sec-desc">Vælg om bilen skal lades op hver nat, eller automatisk vente til ugens billigste strøm ud fra din pendlerrute og vejrudsigten.</div>
-            </div>
-            <div class="strat-grid">
-              <button type="button" class="strat-card ${(v.plan_strategy || "daily") === "daily" ? "active" : ""}" onclick="updateVehicleField('${v.id}', {plan_strategy:'daily'})">
-                <div class="strat-card-top"><span>🕒 Daglig klar-tid</span>${(v.plan_strategy || "daily") === "daily" ? `<span class="strat-card-badge">Valgt</span>` : ""}</div>
-                <div class="strat-card-desc">Lader hver nat i de billigste timer, så bilen altid er klar til næste afgangstid.</div>
-              </button>
-              <button type="button" class="strat-card ${v.plan_strategy === "week_safe" ? "active" : ""}" onclick="updateVehicleField('${v.id}', {plan_strategy:'week_safe'})">
-                <div class="strat-card-top"><span>🛡️ Uge-Tryg</span>${v.plan_strategy === "week_safe" ? `<span class="strat-card-badge">Valgt</span>` : ""}</div>
-                <div class="strat-card-desc">Venter automatisk til ugens billigste nat, så længe batteriet holder sig over 35 % i reserve.</div>
-              </button>
-              <button type="button" class="strat-card ${v.plan_strategy === "week_cheapest" ? "active" : ""}" onclick="updateVehicleField('${v.id}', {plan_strategy:'week_cheapest'})">
-                <div class="strat-card-top"><span>⭐ Uge-Billigst</span>${v.plan_strategy === "week_cheapest" ? `<span class="strat-card-badge">Valgt</span>` : ""}</div>
-                <div class="strat-card-desc">Maksimer besparelsen — venter til ugens absolut billigste nat (ned til dit nød-minimum).</div>
-              </button>
-            </div>
-            ${v.deferred_reason ? `<div class="muted small" style="margin-top:8px;color:var(--tx-7dd3fc)">${escapeHtml(v.deferred_reason)}</div>` : ""}
-          </div>
-
-          <div class="goal-section">
-            <div class="goal-sec-head">
-              <div class="goal-sec-title">🛡️ 3. Sikkerhed &amp; særregler (valgfri)</div>
-              <div class="goal-sec-desc">Ekstra regler der kun griber ind ved lavt batteri, ekstremt billig strøm eller en enkeltstående langtur.</div>
-            </div>
-            <div class="rules-grid">
-              <div class="dep-card">
-                <div class="dep-head">
-                  <span class="dep-label">🚨 Nød-minimum</span>
-                  <span class="dep-val" style="color:var(--tx-fbbf24)">${Math.round(v.min_soc || 20)} %</span>
-                </div>
-                <div class="dep-help">Sikkerhedsnet: Er batteriet under denne grænse, lader bilen <strong>straks</strong> op hertil uanset elprisen.</div>
-                <div class="dep-presets">
-                  ${[10, 15, 20, 25, 30].map((m) => `<button type="button" class="dep-chip ${Math.round(v.min_soc || 20) === m ? "active" : ""}" onclick="updateVehicleField('${v.id}', {min_soc:${m}})">${m} %</button>`).join("")}
-                </div>
-              </div>
-
-              <div class="dep-card">
-                <div class="dep-head">
-                  <span class="dep-label">💸 Prisloft (billig strøm)</span>
-                  <span class="dep-val" style="color:var(--tx-4ade80)">${v.cheap_price_limit != null ? Number(v.cheap_price_limit).toFixed(2).replace(".", ",") + " kr" : "Fra"}</span>
-                </div>
-                <div class="dep-help">Bonus-opladning: Falder elprisen under dette beløb (fx gratis/negativ strøm), fylder den straks op til dit mål.</div>
-                <div class="dep-presets">
-                  <button type="button" class="dep-chip ${v.cheap_price_limit == null ? "active" : ""}" onclick="updateVehicleField('${v.id}', {cheap_price_limit:null})">Fra</button>
-                  ${[0.0, 0.5, 0.8, 1.2].map((p) => `<button type="button" class="dep-chip ${v.cheap_price_limit != null && Math.abs(Number(v.cheap_price_limit) - p) < 0.01 ? "active" : ""}" onclick="updateVehicleField('${v.id}', {cheap_price_limit:${p}})">${p.toFixed(2).replace(".", ",")} kr</button>`).join("")}
-                </div>
-              </div>
-
-              <div class="dep-card">
-                <div class="dep-head">
-                  <span class="dep-label">🚀 Engangs-langtur</span>
-                  <span class="dep-val" style="color:var(--tx-a78bfa)">${v.one_time_active ? `${Math.round(v.one_time_target_soc || 100)} %` : "Ingen"}</span>
-                </div>
-                <div class="dep-help">Skal du på tur en enkelt dag? Overtrumfer midlertidigt ugeplanen og nulstilles automatisk bagefter.</div>
-                ${v.one_time_active ? `
-                  <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap">
-                    <div class="small" style="color:var(--tx-e9d5ff)"><strong>${escapeHtml(v.active_schedule_label || v.one_time_deadline)}</strong></div>
-                    <button type="button" class="dep-chip" style="border-color:rgba(248,113,113,.5);color:var(--tx-fca5a5)" onclick="updateVehicleField('${v.id}', {one_time_deadline:'', one_time_target_soc:null})">✕ Annullér</button>
-                  </div>
-                ` : `
-                  <div style="display:flex;gap:6px;flex-wrap:wrap;align-items:center">
-                    <input type="datetime-local" id="ot-dt-${v.id}" class="dep-time-input" style="flex:1;min-width:165px" value="${(() => { const d = new Date(Date.now() + 86400000); d.setHours(8, 0, 0, 0); return new Date(d.getTime() - d.getTimezoneOffset() * 60000).toISOString().slice(0, 16); })()}" />
-                    <select id="ot-soc-${v.id}" class="dep-time-input" style="width:82px">
-                      <option value="80">80 %</option>
-                      <option value="90">90 %</option>
-                      <option value="100" selected>100 %</option>
-                    </select>
-                    <button type="button" class="dep-chip active" onclick="(function(){ const dt=document.getElementById('ot-dt-${v.id}')?.value; const soc=Number(document.getElementById('ot-soc-${v.id}')?.value||100); if(dt) updateVehicleField('${v.id}', {one_time_deadline: dt, one_time_target_soc: soc}); })()">Sæt tur</button>
-                  </div>
-                `}
-              </div>
-            </div>
-          </div>
-          ${v.charge_mode === "price_cap" ? `
-            <div class="dep-card mt-sm">
-              <div class="dep-head">
-                <span class="dep-label">💸 Makspris (Prisloft)</span>
-                <span class="dep-val" style="color:var(--tx-4ade80)">${Number(v.price_cap || 2.0).toFixed(2).replace(".", ",")} kr/kWh</span>
-              </div>
-              <input type="range" min="0.5" max="5.0" step="0.1" value="${v.price_cap || 2.0}" onchange="updateVehicleField('${v.id}', {price_cap: Number(this.value)})" />
-            </div>
-          ` : ""}
-        ` : ""}
-      </div>
-    `;
-  }).join("");
-  if (!userIsEditing(grid, 'input[type="time"]')) grid.innerHTML = gridHtml;  // never redraw under a time being chosen
+  if (!userIsEditing(grid, "input,select")) setHtml(grid, chargeSettingsHtml(hasSolar));  // never redraw under a value being chosen
 
   renderHeroCockpit();
   renderCommuteAdvisor();
@@ -823,8 +653,207 @@ function renderDashboard() {
 let _commuteMap = null;
 let _commuteMapKey = "";
 
-let _heroArmedMode = null;
-let _heroArmTimer = null;
+/** The car a charger charges now (else the first car). */
+const chargerCar = (ch) => (state?.vehicles || {})[ch.active_vehicle_id] || Object.values(state?.vehicles || {})[0];
+
+/** The window "Ladeindstillinger": the rules that are set once and rarely changed. Target and ready-by time are in the
+ *  window of the charge mode (Smart), because they belong together. */
+function chargeSettingsHtml(hasSolar) {
+  const chargers = Object.values(state.chargers || {});
+  const shown = new Set(heroModes(hasSolar).map((m) => m.id));
+  return chargers.map((ch) => {
+    const v = chargerCar(ch);
+    const chip = (on, label, js) => `<button type="button" class="dep-chip ${on ? "active" : ""}" onclick="${js}">${label}</button>`;
+    const upd = (patch) => `updateVehicleField('${v.id}', ${patch})`;
+    const head = `<div class="pop-status"><strong>${escapeHtml(ch.name)}</strong> · ${escapeHtml(chargerStateLabel(ch.state))}${Number(ch.power_w) > 150 ? ` · ${fmtW(ch.power_w)}` : ""}${ch.fuse_throttled ? ` · hovedsikringen holder igen (maks ${ch.fuse_limit_a} A)` : ""}<div class="muted small">${escapeHtml(ch.status_explain || ch.status || "")}</div></div>`;
+    if (!v) return head;
+    const minS = Math.round(v.min_soc || 20), tgtS = Math.round(v.target_soc || 80), bonS = Math.max(tgtS, Math.round(v.bonus_soc || tgtS));
+    const modes = [...heroModes(hasSolar).filter((m) => !["schedule", "onetime"].includes(m.id)).map((m) => [m.id, m.ico, m.lbl]), ...EXTRA_MODES].filter(([k]) => hasSolar || !k.startsWith("solar"));
+    const modeList = chargers.length > 1 ? modes : modes.filter(([k]) => !shown.has(k));
+    const cap = v.cheap_price_limit;
+    return `${head}
+      <button type="button" class="pop-link" onclick="openModePop('smart', '${v.id}')"><span>🎯 Mål og klar-tid</span><em>${tgtS} % · ${readyTime(v, "07:00", true)} ›</em></button>
+      <button type="button" class="pop-link" onclick="openWeekScheduleTab()"><span>📅 Ugeplan</span><em>${v.week_plan_enabled ? "Slået til" : "Slået fra"} ›</em></button>
+      <div class="pop-sec">
+        <div class="pop-row"><span>🚨 Lad altid op til</span><strong>${minS} %</strong></div>
+        <div class="muted small">Er batteriet under grænsen, lader bilen straks, uanset prisen.</div>
+        <div class="dep-presets">${[10, 15, 20, 25, 30].map((m) => chip(minS === m, `${m} %`, upd(`{min_soc:${m}}`))).join("")}</div>
+      </div>
+      <div class="pop-sec">
+        <div class="pop-row"><span>💸 Lad altid, når strømmen er under</span><strong>${cap != null ? `${Number(cap).toFixed(2).replace(".", ",")} kr` : "Fra"}</strong></div>
+        <div class="dep-presets">${chip(cap == null, "Fra", upd("{cheap_price_limit:null}"))}${[0.0, 0.5, 0.8, 1.2].map((p) => chip(cap != null && Math.abs(Number(cap) - p) < 0.01, `${p.toFixed(2).replace(".", ",")} kr`, upd(`{cheap_price_limit:${p}}`))).join("")}</div>
+        <div class="pop-row"><span>Fyld da op til</span><strong>${bonS} %</strong></div>
+        <div class="dep-presets">${[80, 90, 100].map((b) => chip(bonS === b, `${b} %`, upd(`{bonus_soc:${b}}`))).join("")}</div>
+      </div>
+      <div class="pop-sec">
+        <div class="pop-row"><span>🔔 Beskeder</span></div>
+        <div class="dep-presets">${[["notify_morning_receipt", "Kvittering om morgenen"], ["notify_evening_warning", "Advarsel om aftenen"], ["notify_cheap_fill", "Billig strøm"]].map(([k, lbl]) => { const on = !(v[k] === 0 || v[k] === false); return chip(on, `${on ? "✓ " : ""}${lbl}`, upd(`{${k}:${on ? "false" : "true"}}`)); }).join("")}</div>
+      </div>
+      ${modeList.length ? `<div class="pop-sec">
+        <div class="pop-row"><span>${chargers.length > 1 ? "Ladetilstand" : "Flere ladetilstande"}</span></div>
+        <div class="dep-presets">${modeList.map(([k, ico, lbl]) => chip(v.charge_mode === k, `${ico} ${lbl}`, `openModePop('${k}', '${v.id}')`)).join("")}</div>
+      </div>` : ""}
+      ${chargers.length > 1 ? `<div class="pop-sec">
+        <div class="pop-row"><span>Hvem lader først, hvis der ikke er strøm nok</span></div>
+        <div class="dep-presets">${[1, 2, 3].map((pr) => chip(Number(v.priority || 1) === pr, `${pr}`, upd(`{priority:${pr}}`))).join("")}</div>
+      </div>` : ""}
+      <div class="pop-sec">
+        <div class="pop-row"><span>📷 Billede af bilen</span>
+          <div class="dep-presets"><label class="dep-chip" style="cursor:pointer">${v.image_url ? "Skift" : "Vælg billede"}<input type="file" accept="image/*" style="display:none" onchange="uploadCarPhoto('${v.id}', this)" /></label>
+          ${v.image_url ? chip(false, "Fjern", upd("{image_url:''}")) : ""}</div></div>
+      </div>`;
+  }).join('<hr class="pop-hr">');
+}
+
+// ---------------------------------------------------------------- Ladetilstande: knapperne på siden og deres vindue
+// A button on the page only opens the window of that mode; the window explains it, holds its settings and starts it.
+const EXTRA_MODES = [["solar_cheapest", "🌤️", "Sol + billigst"], ["price_cap", "💸", "Prisloft"], ["manual", "🔧", "Manuel"]];
+const MODE_TEXT = {
+  smart: "Lader i de billigste timer, så bilen er klar til tiden.",
+  schedule: "Hver ugedag har sin egen klar-tid og sit eget mål.",
+  onetime: "Skal du på tur en enkelt dag? Turen bestemmer, indtil den er overstået. Bagefter gælder det normale igen.",
+  solar: "Lader kun med den strøm, solcellerne har til overs.",
+  solar_cheapest: "Bruger solstrøm først og resten i de billigste timer, så bilen er klar til tiden.",
+  price_cap: "Lader, når strømmen koster mindre end det, du vælger her.",
+  now: "Lader med det samme med fuld styrke, uanset prisen. Det gælder kun denne gang.",
+  pause: "Bilen lader ikke, før du vælger noget andet eller tager kablet ud.",
+  off: "Bilen lader ikke, før du vælger noget andet.",
+  manual: "EV Ledger blander sig ikke. Du starter og stopper selv ladningen.",
+};
+function heroModes(hasSolar) {
+  return [
+    { id: "smart", ico: "⚡", lbl: "Smart (billigst)" },
+    { id: "schedule", ico: "📅", lbl: "Ugeplan" },
+    { id: "onetime", ico: "🗺️", lbl: "Engangstur" },
+    ...(hasSolar ? [{ id: "solar", ico: "☀️", lbl: "Kun sol" }] : []),
+    { id: "now", ico: "🚀", lbl: "Lad nu" },
+    { id: "pause", ico: "⏸️", lbl: "Pause" },
+    { id: "off", ico: "⏹️", lbl: "Fra" },
+  ];
+}
+function activeModeKey(v) {
+  const m = String(v?.charge_mode || "smart").toLowerCase();
+  return v?.one_time_active ? "onetime" : (m === "smart" && v?.week_plan_enabled ? "schedule" : (m === "pv_only" ? "solar" : m));
+}
+
+function renderModeBar(v, hasSolar, show) {
+  const bar = document.getElementById("hero-mode-bar");
+  if (!bar) return;
+  bar.classList.toggle("hidden", !show);
+  if (!show) { setHtml(bar, ""); return; }
+  const active = activeModeKey(v);
+  const modes = heroModes(hasSolar);
+  const extra = EXTRA_MODES.find(([k]) => k === active);
+  if (extra) modes.push({ id: extra[0], ico: extra[1], lbl: extra[2] });
+  setHtml(bar, `<div class="hc-mode-bar n${modes.length}">${modes.map((m) => `<button type="button" class="hc-mode-btn ${m.id === active ? "active" : ""}" data-hmode="${m.id}" aria-pressed="${m.id === active}" onclick="openModePop('${m.id}')"><span class="m-ico">${m.ico}</span><span class="m-lbl">${m.lbl}</span></button>`).join("")}</div>`);
+}
+
+let _modePop = null;  // { mode, vid }
+window.openModePop = (mode, vid) => {
+  const v = (vid && state?.vehicles?.[vid]) || Object.values(state?.vehicles || {})[0];
+  if (!v) return;
+  _modePop = { mode, vid: v.id };
+  renderModePop();
+  openPop("pop-mode");
+};
+
+/** Target, ready-by time and how long the car may wait for cheap power: what Smart needs to know. */
+function goalHtml(v) {
+  const tgt = Math.round(v.target_soc || 80), strat = v.plan_strategy || "daily";
+  const lfp = String(v.chemistry || "nmc").toLowerCase() === "lfp";
+  const stratBtn = (k, name, desc) => `<button type="button" class="pop-choice ${strat === k ? "active" : ""}" onclick="updateVehicleField('${v.id}', {plan_strategy:'${k}'})"><strong>${name}</strong><span>${desc}</span></button>`;
+  return `
+    <div class="pop-sec">
+      <div class="pop-row"><span>🔋 Lad op til</span><strong>${tgt} %</strong></div>
+      <input type="range" min="30" max="100" step="5" value="${tgt}" aria-label="Lad op til" oninput="this.previousElementSibling.lastElementChild.textContent = this.value + ' %'" onchange="updateVehicleField('${v.id}', {target_soc: Number(this.value)})" />
+      <div class="dep-presets">${[60, 80, 90, 100].map((p) => `<button type="button" class="dep-chip ${tgt === p ? "active" : ""}" onclick="updateVehicleField('${v.id}', {target_soc:${p}})">${p} %</button>`).join("")}</div>
+      ${moreHtml(`soc-${v.id}`, lfp ? `Sundt for batteriet${v.lfp_calibration_due ? " <em>100 % næste gang</em>" : ""}` : "Sundt for batteriet", renderSocGuide(v))}
+    </div>
+    <div class="pop-sec">
+      <div class="pop-row"><span>🕒 Klar senest</span><input type="time" class="dep-time-input" aria-label="Klar senest" value="${escapeHtml(String(v.ready_by || "07:00").slice(0, 5))}" onchange="updateVehicleField('${v.id}', {ready_by: this.value})" /></div>
+      ${smartDaysHtml(v)}
+    </div>
+    <div class="pop-sec">
+      ${moreHtml(`strat-${v.id}`, `Må vente på billigere dage <em>${{ daily: "nej", week_safe: "ja, trygt", week_cheapest: "ja, billigst" }[strat] || ""}</em>`, `
+        ${stratBtn("daily", "Nej, lad hver nat", "Bilen er altid klar til næste morgen.")}
+        ${stratBtn("week_safe", "Ja, men trygt", "Venter på ugens billigste nat, så længe der er over 35 % på batteriet.")}
+        ${stratBtn("week_cheapest", "Ja, så billigt som muligt", "Venter på ugens billigste nat, helt ned til din nedre grænse.")}`)}
+      ${v.deferred_reason ? `<div class="muted small">${escapeHtml(v.deferred_reason)}</div>` : ""}
+    </div>`;
+}
+
+function modePopBody(v, mode) {
+  const active = activeModeKey(v);
+  const isAct = active === mode;
+  const name = [...heroModes(true).map((m) => [m.id, m.ico, m.lbl]), ...EXTRA_MODES].find(([k]) => k === mode)?.[2] || "";
+  const use = (label) => isAct ? `<div class="pop-active">✓ Aktiv nu</div>` : `<button type="button" class="btn primary pop-use" onclick="useMode('${v.id}', '${mode}')">${label}</button>`;
+  let body = "";
+  if (mode === "smart") {
+    const note = v.one_time_active ? "Engangsturen bestemmer, indtil den er overstået." : (v.week_plan_enabled && active === "schedule" ? "Lige nu er det ugeplanen, der bestemmer." : "");
+    body = `${use("Brug Smart (billigst)")}${note ? `<div class="muted small">${note}</div>` : ""}${goalHtml(v)}`;
+  } else if (mode === "solar_cheapest") {
+    body = use("Brug Sol + billigst") + goalHtml(v);
+  } else if (mode === "schedule") {
+    const wp = v.week_plan || {};
+    const rows = ["Mandag", "Tirsdag", "Onsdag", "Torsdag", "Fredag", "Lørdag", "Søndag"].map((d, i) => { const c = wp[String(i)]; return c?.enabled ? `<div class="pop-row"><span>${d}</span><strong>${escapeHtml(String(c.ready_by || "").slice(0, 5))} · ${Math.round(c.target_soc || v.target_soc || 80)} %</strong></div>` : ""; }).join("");
+    body = `${use("Brug ugeplanen")}<div class="pop-sec">${rows || `<div class="muted small">Der er ikke sat nogen dage op endnu.</div>`}</div>
+      <button type="button" class="btn ghost pop-use" onclick="openWeekScheduleTab()">Redigér ugeplanen</button>`;
+  } else if (mode === "onetime") {
+    const d = new Date(Date.now() + 86400000);
+    d.setHours(8, 0, 0, 0);
+    const def = new Date(d.getTime() - d.getTimezoneOffset() * 60000).toISOString().slice(0, 16);
+    body = v.one_time_active ? `<div class="pop-active">✓ ${escapeHtml(v.active_schedule_label || v.one_time_deadline || "Aktiv nu")}</div>
+      <button type="button" class="btn danger pop-use" onclick="cancelTrip('${v.id}')">Annullér turen</button>` : `
+      <div class="pop-sec">
+        <div class="pop-row"><span>🕒 Afgang</span><input type="datetime-local" id="ot-dt" class="dep-time-input" value="${def}" /></div>
+        <div class="pop-row"><span>🔋 Lad op til</span><select id="ot-soc" class="dep-time-input"><option value="80">80 %</option><option value="90">90 %</option><option value="100" selected>100 %</option></select></div>
+      </div>
+      <button type="button" class="btn primary pop-use" onclick="saveTrip('${v.id}')">Gem turen</button>`;
+  } else if (mode === "price_cap") {
+    const cap = Number(v.price_cap || 2);
+    body = `${use("Brug Prisloft")}<div class="pop-sec"><div class="pop-row"><span>💸 Højst</span><strong>${cap.toFixed(2).replace(".", ",")} kr/kWh</strong></div>
+      <input type="range" min="0.5" max="5.0" step="0.1" value="${cap}" aria-label="Højeste pris" onchange="updateVehicleField('${v.id}', {price_cap: Number(this.value)})" /></div>`;
+  } else {
+    body = use({ now: "Start ladningen nu", pause: "Sæt på pause", off: "Slå opladning fra", solar: "Brug Kun sol", manual: "Brug Manuel" }[mode] || `Brug ${name}`);
+    if (isAct) body += `<button type="button" class="btn ghost pop-use" onclick="useMode('${v.id}', 'smart')">Tilbage til Smart (billigst)</button>`;
+  }
+  const canDefault = ["smart", "solar", "solar_cheapest", "price_cap", "now", "off"].includes(mode);
+  const isDef = (v.default_charge_mode || "smart") === mode;
+  return `<p class="pop-lead">${MODE_TEXT[mode] || ""}</p>${body}${canDefault ? `<button type="button" class="pop-star ${isDef ? "on" : ""}" ${isDef ? "disabled" : `onclick="setDefaultMode('${v.id}', '${mode}')"`}>${isDef ? "★ Bilens faste valg" : "☆ Gør til bilens faste valg"}</button>` : ""}`;
+}
+
+function renderModePop() {
+  const el = document.getElementById("mode-pop-body");
+  const v = _modePop && state?.vehicles?.[_modePop.vid];
+  if (!el || !v) return;
+  const m = [...heroModes(true).map((x) => [x.id, x.ico, x.lbl]), ...EXTRA_MODES].find(([k]) => k === _modePop.mode);
+  const many = Object.keys(state.vehicles || {}).length > 1;
+  document.getElementById("pop-mode-t").textContent = m ? `${m[1]} ${m[2]}${many ? ` · ${v.name}` : ""}` : "Opladning";
+  if (!userIsEditing(el, "input,select")) setHtml(el, modePopBody(v, _modePop.mode));  // never redraw under a value being chosen
+}
+
+window.useMode = async (vid, mode) => {
+  const trip = { one_time_deadline: "", one_time_target_soc: null };
+  const patch = mode === "schedule" ? { charge_mode: "smart", week_plan_enabled: true, ...trip }
+    : mode === "smart" ? { charge_mode: "smart", week_plan_enabled: false, ...trip } : { charge_mode: mode };
+  await api(`/api/vehicles/${vid}`, { method: "PATCH", body: JSON.stringify(patch) });
+  await refreshAll();
+  // Smart has settings, so its window stays open; the others are done.
+  if (!["smart", "solar_cheapest", "price_cap"].includes(mode)) closePop(); else openModePop(mode, vid);
+};
+window.saveTrip = async (vid) => {
+  const dt = document.getElementById("ot-dt")?.value;
+  const soc = Number(document.getElementById("ot-soc")?.value || 100);
+  if (!dt) return;
+  await api(`/api/vehicles/${vid}`, { method: "PATCH", body: JSON.stringify({ charge_mode: "smart", one_time_deadline: dt, one_time_target_soc: soc }) });
+  closePop();
+  await refreshAll();
+};
+window.cancelTrip = async (vid) => {
+  await api(`/api/vehicles/${vid}`, { method: "PATCH", body: JSON.stringify({ one_time_deadline: "", one_time_target_soc: null }) });
+  closePop();
+  await refreshAll();
+};
 
 
 // ---------------------------------------------------------------- Opsætningstjek (track D)
@@ -949,16 +978,10 @@ async function runSelfTest(resultId, btnId) {
   btn.textContent = label;
 }
 
-// ---------------------------------------------------------------- Standardtilstand (stjerne)
-function modeStar(v, mode) {
-  const on = (v.default_charge_mode || "") === mode;
-  return `<span class="mode-star ${on ? "on" : ""}" role="button" tabindex="0" title="${on ? "Standardtilstand for bilen" : "Gør til standardtilstand"}" aria-label="${on ? "Standardtilstand" : "Gør til standardtilstand"}" onclick="event.stopPropagation(); setDefaultMode('${v.id}','${mode}')">${on ? "★" : "☆"}</span>`;
-}
-
+// ---------------------------------------------------------------- Standardtilstand (bilens faste valg)
 window.setDefaultMode = async (vid, mode) => {
-  const cur = state?.vehicles?.[vid]?.default_charge_mode || "";
   try {
-    await api(`/api/vehicles/${vid}`, { method: "PATCH", body: JSON.stringify({ default_charge_mode: cur === mode ? "" : mode }) });
+    await api(`/api/vehicles/${vid}`, { method: "PATCH", body: JSON.stringify({ default_charge_mode: mode }) });
   } catch (e) {
     alert(e.message || "Kunne ikke gemme standardtilstanden.");
   }
@@ -969,7 +992,7 @@ window.setDefaultMode = async (vid, mode) => {
 function renderPlanReady() {
   const box = document.getElementById("plan-ready-box");
   if (!box) return;
-  const vs = Object.values(state?.vehicles || {}).filter((v) => v.ready_text);
+  const vs = Object.values(state?.vehicles || {}).filter((v) => v.ready_text && v.reaches_target === false);  // (else the car card says it)
   box.innerHTML = vs.map((v) => {
     const short = v.reaches_target === false;
     const lack = v.shortfall_pct != null && Number(v.shortfall_pct) > 0 ? ` – mangler ca. ${Math.round(Number(v.shortfall_pct))} %` : "";
@@ -1038,7 +1061,6 @@ window.answerCheapFill = async (vid, night, yes) => {
 
 function renderHeroCockpit() {
   const heroEl = document.getElementById("hero-cockpit");
-  const modeBarEl = document.getElementById("hero-mode-bar");
   if (!heroEl) return;
   const v = Object.values(state?.vehicles || {})[0];
   const ch = Object.values(state?.chargers || {})[0];
@@ -1048,7 +1070,6 @@ function renderHeroCockpit() {
   const soc = Math.round(Number(v.soc ?? 0));
   const targetSoc = Math.round(Number(v.effective_target_soc ?? v.target_soc ?? 80));
   const rangeKm = v.range_km != null ? Math.round(Number(v.range_km)) : null;
-  const odoKm = historySummary?.odometer_km ? Math.round(Number(historySummary.odometer_km)) : null;
   const chPowerW = Number(ch?.power_w || 0);
   const charging = chPowerW > 150 || !!v.charging;
   const plugged = !!v.plugged || charging || (ch?.state && !["disconnected", "offline"].includes(String(ch.state).toLowerCase()));
@@ -1060,7 +1081,6 @@ function renderHeroCockpit() {
   const hasBattery = !!site.has_battery || site.battery_soc != null || (site.battery_w != null && Math.abs(Number(site.battery_w)) > 10);
   const battW = Math.round(Number(site.battery_w || 0));
   const battSoc = site.battery_soc != null ? Math.round(Number(site.battery_soc)) : null;
-  const priceNow = state?.price_now != null ? `${Number(state.price_now).toFixed(2).replace(".", ",")} kr/kWh` : "–";
   const lastSync = v.last_api_sync ? new Date(v.last_api_sync).toLocaleTimeString("da-DK", { hour: "2-digit", minute: "2-digit" }) : "–";
 
   const cs = String(v.charge_status || "").toLowerCase();
@@ -1216,10 +1236,8 @@ function renderHeroCockpit() {
       </div>
 
       <div class="hc-facts">
-        <div class="hc-fact"><span>Kilometerstand</span><strong>${odoKm != null ? `${odoKm.toLocaleString("da-DK")} km` : "–"}</strong></div>
-        ${(plugged || charging || isAwayCharging) ? `<div class="hc-fact"><span>Ladeeffekt</span><strong>${charging ? `${(chPowerW / 1000).toFixed(1).replace(".", ",")} kW` : (isAwayCharging ? `${awayPwrKw.toFixed(1).replace(".", ",")} kW` : "0,0 kW")}</strong></div>` : ""}
-        ${(plugged || charging) ? `<div class="hc-fact"><span>Klar senest</span><strong>${readyTime(v, "07:00", true)}</strong></div>` : ""}
-        <div class="hc-fact"><span>Elpris nu</span><strong>${priceNow}</strong></div>
+        ${(charging || isAwayCharging) ? `<div class="hc-fact"><span>Ladeeffekt</span><strong>${charging ? `${(chPowerW / 1000).toFixed(1).replace(".", ",")} kW` : (isAwayCharging ? `${awayPwrKw.toFixed(1).replace(".", ",")} kW` : "0,0 kW")}</strong></div>` : ""}
+        ${(plugged || charging) ? `<button type="button" class="hc-fact hc-fact-btn" onclick="openModePop('${["schedule", "onetime"].includes(activeModeKey(v)) ? activeModeKey(v) : "smart"}')"><span>Klar senest</span><strong>${readyTime(v, "07:00", true)} ›</strong></button>` : ""}
       </div>
 
       <div class="hc-car-stage">
@@ -1331,124 +1349,8 @@ function renderHeroCockpit() {
     })() : ""}
   `;
 
-  const chargeFoldEl = document.getElementById("charge-fold");
-  if (chargeFoldEl) chargeFoldEl.classList.toggle("hidden", !(plugged || charging));
-
-  if (modeBarEl && !userIsEditing(modeBarEl, "input")) {  // never redraw under a time being chosen
-    if (!(plugged || charging)) {
-      _heroArmedMode = null;
-      window._heroOtOpen = false;
-      modeBarEl.classList.add("hidden");
-      modeBarEl.innerHTML = "";
-    } else {
-      modeBarEl.classList.remove("hidden");
-      const curMode = String(v.charge_mode || "smart").toLowerCase();
-    const wpOn = Boolean(v.week_plan_enabled);
-    const otAct = Boolean(v.one_time_active);
-    const activeKey = otAct ? "onetime" : (curMode === "smart" && wpOn ? "schedule" : curMode);
-    const modes = [
-      { id: "smart", ico: "⚡", lbl: "Smart (billigst)", sub: "Automatisk elpris" },
-      { id: "schedule", ico: "📅", lbl: "Ugeplan", sub: wpOn ? "Ugeplanen er aktiv" : "Brug ugeplanen" },
-      { id: "onetime", ico: "🗺️", lbl: "Engangstur", sub: otAct ? `${Math.round(v.one_time_target_soc || 100)} % planlagt` : "Sæt enkelt tur" },
-      ...(hasSolar ? [{ id: "pv_only", ico: "☀️", lbl: "Kun sol", sub: "100 % soloverskud" }] : []),
-      { id: "now", ico: "🚀", lbl: "Lad nu", sub: "Fuld styrke straks" },
-      { id: "pause", ico: "⏸️", lbl: "Pause", sub: "Sæt på hold" },
-      { id: "off", ico: "⏹️", lbl: "Fra", sub: "Ingen opladning" },
-    ];
-    const defaultOt = (() => {
-      const d = new Date(Date.now() + 86400000);
-      d.setHours(8, 0, 0, 0);
-      return new Date(d.getTime() - d.getTimezoneOffset() * 60000).toISOString().slice(0, 16);
-    })();
-    const otDrawerHtml = window._heroOtOpen ? `
-      <div style="margin-top:10px;padding:12px 14px;border-radius:14px;background:rgba(var(--rgb-30-41-59), .82);border:1px solid rgba(167,139,250,.45);display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap">
-        <div>
-          <strong style="font-size:13px;color:var(--tx-e9d5ff)">🗺️ Planlæg engangstur</strong>
-          <div class="muted small">Overtrumfer midlertidigt ugeplanen og nulstilles automatisk efter afgang.</div>
-        </div>
-        ${otAct ? `
-          <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap">
-            <span class="small" style="color:var(--tx-e9d5ff)"><strong>${escapeHtml(v.active_schedule_label || v.one_time_deadline)}</strong></span>
-            <button type="button" class="dep-chip" style="border-color:rgba(248,113,113,.5);color:var(--tx-fca5a5)" id="hc-ot-cancel">✕ Annullér engangstur</button>
-            <button type="button" class="dep-chip" id="hc-ot-close">Luk</button>
-          </div>
-        ` : `
-          <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap">
-            <input type="datetime-local" id="hc-ot-dt" class="dep-time-input" style="max-width:200px" value="${defaultOt}" />
-            <select id="hc-ot-soc" class="dep-time-input" style="width:84px">
-              <option value="80">80 %</option>
-              <option value="90">90 %</option>
-              <option value="100" selected>100 %</option>
-            </select>
-            <button type="button" class="dep-chip active" id="hc-ot-save">🚀 Bekræft engangstur</button>
-            <button type="button" class="dep-chip" id="hc-ot-close">Luk</button>
-          </div>
-        `}
-      </div>
-    ` : "";
-
-    modeBarEl.innerHTML = `<div class="hc-mode-bar">${modes.map((m) => {
-      const isAct = activeKey === m.id;
-      const isArm = _heroArmedMode === m.id;
-      const armTxt = m.id === "onetime" ? (otAct ? "Tryk igen for at rette/stoppe" : "Tryk igen for at vælge tid") : "Tryk igen for at aktivere";
-      return `<button type="button" class="hc-mode-btn ${isAct ? "active" : ""} ${isArm ? "armed" : ""}" data-hmode="${m.id}">
-        <span class="m-ico">${m.ico}</span>
-        <span class="m-lbl">${m.lbl}${["schedule", "onetime"].includes(m.id) ? "" : modeStar(v, m.id)}</span>
-        <span class="m-sub">${isArm ? armTxt : (isAct ? "Aktiv nu" : m.sub)}</span>
-        ${isArm ? `<span class="m-prog"></span>` : ""}
-      </button>`;
-    }).join("")}</div>${otDrawerHtml}${activeKey === "smart" || activeKey === "onetime" ? smartDaysHtml(v) : ""}`;
-
-    modeBarEl.querySelectorAll("[data-hmode]").forEach((btn) => {
-      btn.addEventListener("click", async () => {
-        const mode = btn.dataset.hmode;
-        if (mode === activeKey && mode !== "onetime" && !_heroArmedMode) return;
-        if (_heroArmedMode === mode) {
-          clearTimeout(_heroArmTimer);
-          _heroArmedMode = null;
-          if (mode === "onetime") {
-            window._heroOtOpen = true;
-            renderHeroCockpit();
-            return;
-          }
-          window._heroOtOpen = false;
-          renderHeroCockpit();
-          if (mode === "schedule") {
-            await api(`/api/vehicles/${v.id}`, { method: "PATCH", body: JSON.stringify({ charge_mode: "smart", week_plan_enabled: true, one_time_deadline: "", one_time_target_soc: null }) });
-          } else if (mode === "smart") {
-            await api(`/api/vehicles/${v.id}`, { method: "PATCH", body: JSON.stringify({ charge_mode: "smart", week_plan_enabled: false, one_time_deadline: "", one_time_target_soc: null }) });
-          } else {
-            await api(`/api/vehicles/${v.id}`, { method: "PATCH", body: JSON.stringify({ charge_mode: mode }) });
-          }
-          await refreshAll();
-          return;
-        }
-        clearTimeout(_heroArmTimer);
-        _heroArmedMode = mode;
-        renderHeroCockpit();
-        _heroArmTimer = setTimeout(() => { _heroArmedMode = null; renderHeroCockpit(); }, 5000);
-      });
-    });
-
-    document.getElementById("hc-ot-close")?.addEventListener("click", () => {
-      window._heroOtOpen = false;
-      renderHeroCockpit();
-    });
-    document.getElementById("hc-ot-save")?.addEventListener("click", async () => {
-      const dt = document.getElementById("hc-ot-dt")?.value;
-      const soc = Number(document.getElementById("hc-ot-soc")?.value || 100);
-      if (!dt) return;
-      window._heroOtOpen = false;
-      await api(`/api/vehicles/${v.id}`, { method: "PATCH", body: JSON.stringify({ charge_mode: "smart", one_time_deadline: dt, one_time_target_soc: soc }) });
-      await refreshAll();
-    });
-    document.getElementById("hc-ot-cancel")?.addEventListener("click", async () => {
-      window._heroOtOpen = false;
-      await api(`/api/vehicles/${v.id}`, { method: "PATCH", body: JSON.stringify({ one_time_deadline: "", one_time_target_soc: null }) });
-      await refreshAll();
-    });
-    }
-  }
+  renderModeBar(v, hasSolar, plugged || charging);
+  renderModePop();
 }
 
 function renderHistoryOverview() {
@@ -1457,7 +1359,7 @@ function renderHistoryOverview() {
   const chSum = document.getElementById("charge-fold-sum");
   const v = Object.values(state?.vehicles || {})[0];
   if (chSum && v) {
-    chSum.textContent = `· Mål ${Math.round(v.target_soc || 80)} % · Klar senest ${readyTime(v, "07:00", true)}`;
+    chSum.textContent = `Lad altid op til ${Math.round(v.min_soc || 20)} %`;
   }
   if (!el || !historySummary) return;
   const h = historySummary;
@@ -1468,12 +1370,13 @@ function renderHistoryOverview() {
   const lt = h.last_trip || null;
   const costKm = h.total_km > 10 ? (h.total_cost / h.total_km).toFixed(2).replace(".", ",") : "–";
   if (sumEl) {
-    sumEl.textContent = `· ${mKm} km denne måned${lc ? ` · seneste opladning ${Number(lc.price || 0).toFixed(2).replace(".", ",")} kr.` : ""}`;
+    sumEl.textContent = `${mKm.toLocaleString("da-DK")} km denne måned`;
   }
-  el.innerHTML = `
+  setHtml(el, `
     <div class="cm-tier-grid">
       <div class="cm-tier-card">
         <div class="muted small" style="margin-bottom:6px"><strong>KØRSEL &amp; HISTORIK</strong></div>
+        <div class="hc-fact"><span>Kilometerstand</span><strong>${h.odometer_km ? `${Math.round(h.odometer_km).toLocaleString("da-DK")} km` : "–"}</strong></div>
         <div class="hc-fact"><span>Denne måned</span><strong>${mKm.toLocaleString("da-DK")} km</strong></div>
         <div class="hc-fact"><span>Total distance</span><strong>${Math.round(h.total_km || 0).toLocaleString("da-DK")} km</strong></div>
         <div class="hc-fact"><span>Antal ture</span><strong>${h.trips_count || 0}</strong></div>
@@ -1494,7 +1397,7 @@ function renderHistoryOverview() {
         <div class="hc-fact"><span>I år (${new Date().getFullYear()})</span><strong>${h.cost_chart ? `${Math.round(h.cost_chart.kwh || 0).toLocaleString("da-DK")} kWh` : "–"}</strong></div>
       </div>
     </div>
-  `;
+  `);
 }
 
 function renderCommuteAdvisor() {
@@ -1507,8 +1410,8 @@ function renderCommuteAdvisor() {
   if (!adv || !adv.enabled) {
     _commuteMap = null;
     _commuteMapKey = "";
-    if (stripEl) stripEl.innerHTML = "";
-    if (foldSum) foldSum.textContent = "· Opsæt daglig rute";
+    if (stripEl) setHtml(stripEl, "");
+    if (foldSum) foldSum.textContent = "Opsæt daglig rute";
     el.innerHTML = `
       <div class="card-head">
         <div>
@@ -1676,7 +1579,7 @@ function renderCommuteAdvisor() {
         ${skipExpHtml}
         ${askSkipHtml}
         ${isPlugged && bridgeOpt ? `<div style="font-size:12px;color:var(--tx-fde68a);line-height:1.4">${escapeHtml(bridgeOpt.text)}</div>` : ""}
-        ${isPlugged && stretchAdv ? `<div style="font-size:12px;color:${stretchAdv.recommended ? "#bbf7d0" : "#cbd5e1"};line-height:1.4">${escapeHtml(stretchAdv.text)}</div>` : ""}
+        ${isPlugged && stretchAdv ? `<div class="muted small">${escapeHtml(stretchAdv.text)}</div>` : ""}
         ${assistantActions ? `<div style="display:flex;gap:6px;flex-wrap:wrap;margin-top:2px">${assistantActions}</div>` : ""}
       </div>
     `;
@@ -1686,12 +1589,12 @@ function renderCommuteAdvisor() {
         <span class="muted small">Før ladning (${adv.planned_from_soc} %): tryg ${adv.baseline_comfort_wait_days ?? "–"} dage${adv.baseline_tomorrow_soc != null ? ` · i morgen ${adv.baseline_tomorrow_soc} %` : ""}</span>
       </div>
     ` : "";
-    stripEl.innerHTML = `${estBanner}${assistantHtml}<div class="commute-days-grid">${daysHtml}</div>`;
+    setHtml(stripEl, `${estBanner}${assistantHtml}<div class="commute-days-grid">${daysHtml}</div>`);
   }
   if (foldSum) {
     foldSum.textContent = safeOpt?.day_name
-      ? `· Tryg: ${safeOpt.day_name.toLowerCase()} kl. ${safeOpt.hour} (${safeOpt.price?.toFixed(2).replace(".", ",")} kr) · Billigst: ${cheapOpt?.day_name?.toLowerCase() || ""}`
-      : `· ${adv.round_trip_km} km/dag`;
+      ? `Tryg: ${safeOpt.day_name.toLowerCase()} kl. ${safeOpt.hour} (${safeOpt.price?.toFixed(2).replace(".", ",")} kr) · Billigst: ${cheapOpt?.day_name?.toLowerCase() || ""}`
+      : `${adv.round_trip_km} km/dag`;
   }
 
   // Preserve Leaflet map across 10s ticks if already rendered with same route
@@ -1786,15 +1689,11 @@ function renderCommuteAdvisor() {
       L.circleMarker(endPt, { radius: 8, fillColor: "#22c55e", color: "#fff", weight: 2.5, fillOpacity: 1 }).bindPopup(`🏢 ${adv.dest_label}`).addTo(_commuteMap);
       _commuteMap.fitBounds(poly.getBounds(), { padding: [28, 28] });
       _commuteMapKey = mapKey;
-      const foldEl = document.getElementById("commute-fold");
-      if (foldEl && !foldEl._mapResizeBound) {
-        foldEl._mapResizeBound = true;
-        foldEl.addEventListener("toggle", () => {
-          if (foldEl.open && _commuteMap) {
-            setTimeout(() => { _commuteMap.invalidateSize(); _commuteMap.fitBounds(poly.getBounds(), { padding: [28, 28] }); }, 120);
-          }
-        });
-      }
+      window._fitCommuteMap = () => setTimeout(() => {  // a hidden map has no size: fit it when its window opens
+        if (!_commuteMap) return;
+        _commuteMap.invalidateSize();
+        _commuteMap.fitBounds(poly.getBounds(), { padding: [28, 28] });
+      }, 120);
       setTimeout(() => {
         if (_commuteMap) {
           _commuteMap.invalidateSize();
@@ -1814,15 +1713,15 @@ function renderTyresOverview() {
   const active = sets.find((s) => s.active) || sets[0] || null;
   if (sumEl) {
     sumEl.textContent = active
-      ? `· ${active.kind === "winter" ? "❄️" : "☀️"} ${active.name} · ${Number(active.km_total || 0).toLocaleString("da-DK")} km${active.wh_per_km ? ` · ${active.wh_per_km} Wh/km` : ""}`
-      : "· Ingen dæksæt";
+      ? `${active.kind === "winter" ? "❄️" : "☀️"} ${active.name} · ${Number(active.km_total || 0).toLocaleString("da-DK")} km${active.wh_per_km ? ` · ${active.wh_per_km} Wh/km` : ""}`
+      : "Ingen dæksæt";
   }
   if (!sets.length) {
-    el.innerHTML = `<div class="muted small">Ingen dæksæt registreret endnu.</div>`;
+    setHtml(el, `<div class="muted small">Ingen dæksæt registreret endnu.</div>`);
     return;
   }
   const colors = { frost: "#60a5fa", cold: "#38bdf8", cool: "#2dd4bf", mild: "#4ade80", warm: "#facc15" };
-  el.innerHTML = sets.map((s) => {
+  setHtml(el, sets.map((s) => {
     const ico = s.kind === "winter" ? "❄️" : (s.kind === "all_season" ? "🌦️" : "☀️");
     const bands = Array.isArray(s.temp_bands) ? s.temp_bands : [];
     const maxWh = Math.max(180, ...bands.map((b) => Number(b.wh_per_km) || 0));
@@ -1853,7 +1752,7 @@ function renderTyresOverview() {
         ${s.note ? `<div class="muted small" style="margin-top:6px">📝 ${escapeHtml(s.note)}</div>` : ""}
       </div>
     `;
-  }).join("");
+  }).join(""));
 }
 
 const CAR_COLORS = [
@@ -1884,53 +1783,6 @@ function applyHaMode(ha) {
   document.querySelectorAll(".ha-only").forEach((el) => {
     el.classList.toggle("ha-hidden", !connected);
   });
-}
-
-function renderBatteryVisual(v, soc, isCharging, isPlugged) {
-  const pct = Math.max(0, Math.min(100, Number(soc) || 0));
-  const targetPct = Math.max(0, Math.min(100, Number(v?.effective_target_soc || v?.target_soc || 80)));
-  const fillWidth = Math.round((pct / 100) * 164);
-  const targetX = 18 + Math.round((targetPct / 100) * 164);
-  const tone = isCharging
-    ? ["#10b981", "#34d399", "rgba(16,185,129,0.28)"]
-    : (pct < 20
-      ? ["#f59e0b", "#fbbf24", "rgba(245,158,11,0.22)"]
-      : ["#0284c7", "#38bdf8", "rgba(56,189,248,0.22)"]);
-  const uid = "b" + Math.random().toString(36).slice(2, 7);
-  const statusTxt = isCharging ? "Lader aktivt" : (isPlugged ? "Kabel tilsluttet" : "Ikke tilsluttet");
-
-  return `
-    <div class="batt-visual">
-      <svg class="batt-svg" viewBox="0 0 216 96" xmlns="http://www.w3.org/2000/svg" aria-label="Batteri ${pct}%">
-        <defs>
-          <linearGradient id="${uid}" x1="0%" y1="0%" x2="100%" y2="0%">
-            <stop offset="0%" stop-color="${tone[0]}" />
-            <stop offset="100%" stop-color="${tone[1]}" />
-          </linearGradient>
-        </defs>
-        <rect x="8" y="14" width="184" height="68" rx="14" fill="rgba(var(--rgb-15-23-42), 0.85)" stroke="rgba(148,163,184,0.35)" stroke-width="2" />
-        <rect x="194" y="34" width="10" height="28" rx="4" fill="rgba(148,163,184,0.45)" />
-        <rect x="18" y="24" width="164" height="48" rx="9" fill="rgba(255,255,255,0.04)" />
-        ${fillWidth > 0 ? `<rect x="18" y="24" width="${fillWidth}" height="48" rx="9" fill="url(#${uid})" class="${isCharging ? "batt-fill-pulse" : ""}" />` : ""}
-        <line x1="${targetX}" y1="20" x2="${targetX}" y2="76" stroke="rgba(248,250,252,0.75)" stroke-width="2" stroke-dasharray="3 3" />
-        ${isCharging
-          ? `<path d="M 106 31 L 94 50 L 103 50 L 99 66 L 113 46 L 104 46 Z" fill="#f8fafc" opacity="0.95" />`
-          : `<text x="100" y="54" text-anchor="middle" fill="#f8fafc" font-size="18" font-weight="700">${pct}%</text>`}
-      </svg>
-      <div class="batt-meta">
-        <div class="batt-soc-big">${pct}%</div>
-        <div class="muted small">${statusTxt}</div>
-        <div class="muted small">Mål: <strong>${Math.round(targetPct)}%</strong>${v?.range_km ? ` · ${Math.round(v.range_km)} km` : ""}</div>
-      </div>
-    </div>
-  `;
-}
-
-function fmtDuration(mins) {
-  if (mins == null || mins <= 0) return "";
-  const h = Math.floor(mins / 60);
-  const m = mins % 60;
-  return h > 0 ? `om ${h}t ${m}m` : `om ${m} min`;
 }
 
 function renderSocGuide(v) {
@@ -1974,72 +1826,6 @@ function renderSocGuide(v) {
     <div class="soc-guide nmc">
       <div><strong>🔋 ${chem.toUpperCase()}-batteri (anbefaling):</strong> Brug <strong>80 %</strong> i hverdagen for længst mulig batterilevetid. Gem <strong>90–100 %</strong> til langture lige inden afgang.</div>
       ${highNote}
-    </div>
-  `;
-}
-
-function renderBatteryBar(ch, v, soc, isCharging, isPlugged) {
-  const pct = Math.max(0, Math.min(100, Math.round(soc || 0)));
-  const tgt = Math.max(0, Math.min(100, Math.round(v.effective_target_soc || 80)));
-  const cap = Number(v.capacity_kwh || 60);
-  const storedKwh = (pct / 100) * cap;
-  const sessionKwh = Number(ch.energy_kwh || 0);
-  const remBatt = Number(ch.remaining_battery_kwh ?? Math.max(0, ((tgt - pct) / 100) * cap));
-  const remGrid = Number(ch.remaining_grid_kwh ?? remBatt / 0.9);
-  const finishTxt = ch.estimated_finish_at ? `kl. ${fmtTime(ch.estimated_finish_at)}` : (v.ready_by ? `klar ${readyTime(v)}` : "–");
-  const etaSub = ch.eta_minutes ? fmtDuration(ch.eta_minutes) : (remBatt <= 0.1 ? "Mål nået" : "Afventer start");
-  const powerKw = (Number(ch.power_w || 0) / 1000).toFixed(2).replace(".", ",");
-  const solarKw = (Number(ch.solar_power_w || 0) / 1000).toFixed(1).replace(".", ",");
-  const gridKw = (Number(ch.grid_power_w || 0) / 1000).toFixed(1).replace(".", ",");
-  const effPct = ch.efficiency_pct != null ? `${ch.efficiency_pct} %` : "90 %";
-  const lossW = ch.charging_loss_w ? `${Math.round(ch.charging_loss_w)} W tab` : "standby";
-
-  return `
-    <div class="batt-bar-panel ${isCharging ? "is-charging" : ""}">
-      <div class="batt-bar-top">
-        <div>
-          <span class="batt-soc-big">${pct} %</span>
-          <span class="muted small" style="margin-left:6px">${storedKwh.toFixed(1).replace(".", ",")} / ${cap.toFixed(0)} kWh${v.range_km ? ` · ${Math.round(v.range_km)} km` : ""}</span>
-        </div>
-        <span class="muted small">${isCharging ? "⚡ Lader aktivt" : (isPlugged ? "🔌 Tilsluttet" : "Ikke tilsluttet")} · Mål <strong style="color:var(--tx-facc15)">${tgt} %</strong></span>
-      </div>
-      <div class="batt-bar-track">
-        <div class="batt-bar-fill ${isCharging ? "is-charging" : ""}" style="width:${pct}%"></div>
-        <div class="batt-bar-target" style="left:${tgt}%" title="Mål: ${tgt} %"></div>
-        <span class="batt-bar-target-lbl">Mål ${tgt}%</span>
-      </div>
-      <div class="charge-telemetry-grid">
-        <div class="ct-cell">
-          <span>Ladet på nu</span>
-          <strong style="color:var(--tx-4ade80)">${sessionKwh.toFixed(2).replace(".", ",")} kWh</strong>
-          <small>Denne session</small>
-        </div>
-        <div class="ct-cell">
-          <span>Mangler til ${tgt}%</span>
-          <strong>${remBatt.toFixed(1).replace(".", ",")} kWh</strong>
-          <small>~${remGrid.toFixed(1).replace(".", ",")} kWh inkl. tab</small>
-        </div>
-        <div class="ct-cell">
-          <span>Forventet færdig</span>
-          <strong style="color:var(--tx-38bdf8)">${finishTxt}</strong>
-          <small>${etaSub}</small>
-        </div>
-        <div class="ct-cell">
-          <span>Ladeeffekt nu</span>
-          <strong>${isCharging ? `${powerKw} kW` : "0,00 kW"}</strong>
-          <small>${ch.current_a} A · ${ch.active_phases || ch.phases} faser</small>
-        </div>
-        <div class="ct-cell">
-          <span>Effektivitet &amp; tab</span>
-          <strong>${effPct}</strong>
-          <small>${lossW}</small>
-        </div>
-        <div class="ct-cell">
-          <span>${isCharging ? "Kilde (Sol / Net)" : (isPlugged ? "Næste ladning" : "Hvis sat til")}</span>
-          <strong>${isCharging ? `☀️ ${solarKw} / 🔌 ${gridKw} kW` : (!isPlugged && v.next_start ? `${fmtTime(v.next_start)}–${fmtTime(v.next_end)}` : fmtTime(v.next_start))}</strong>
-          <small>${v.planned_cost != null ? `Plan pris: ${v.planned_cost.toFixed(2).replace(".", ",")} kr` : "Ingen aktiv plan"}</small>
-        </div>
-      </div>
     </div>
   `;
 }
@@ -2356,26 +2142,21 @@ function renderPriceChart() {
 
   const firstCh = Object.values(state?.chargers || {})[0];
   const isPlugged = Boolean(firstVehicle?.plugged || (firstCh && firstCh.state && firstCh.state !== "disconnected" && firstCh.state !== "unknown"));
-  const curSocDisp = firstVehicle?.soc != null ? Math.round(Number(firstVehicle.soc)) : null;
-  const planBannerHtml = isPlugged
-    ? `<div style="margin:0 0 8px;padding:7px 11px;border-radius:10px;background:rgba(34,197,94,.12);border:1px solid rgba(74,222,128,.35);font-size:12px;color:var(--tx-bbf7d0);display:flex;align-items:center;gap:8px"><span>🔌 <strong>Tilsluttet</strong> — aktiv ladeplan${blocks.length ? ` (${blocks.length} blokke · klar kl. ${readyTime(firstVehicle)})` : ""}</span></div>`
-    : `<div style="margin:0 0 8px;padding:7px 11px;border-radius:10px;background:rgba(245,158,11,.12);border:1px solid rgba(251,191,36,.38);font-size:12px;color:var(--tx-fde68a);display:flex;align-items:center;gap:8px"><span>🔌 <strong>Ikke sat til</strong> — ${blocks.length ? `sæt den til – så lader den kl. ${fmtTime(firstVehicle?.next_start)}–${fmtTime(firstVehicle?.next_end)} (billigst) og er klar kl. ${readyTime(firstVehicle)}. Planen herunder er kun det, der sker, hvis den bliver sat til.` : (curSocDisp != null && curSocDisp >= targetSoc ? `batteriet (${curSocDisp} %) er allerede over målet (${Math.round(targetSoc)} %) — ingen ladning nødvendig i nat` : `viser elpriser og forventet ladevindue hvis du sætter bilen i i dag`)}</span></div>`;
-
   el.innerHTML = `
-    ${planBannerHtml}
     <div class="chart-shell" id="chart-shell">
       <canvas id="plan-canvas" class="chart-canvas-svg"></canvas>
       <div id="chart-tooltip" class="chart-tooltip hidden"></div>
     </div>
-    <div class="plan-legend">
+  `;
+
+  setHtml(document.getElementById("price-legend"), `<div class="plan-legend">
       <span><i class="leg-dot" style="background:#22c55e"></i>⚡ Fuld ladning (16 A)</span>
       <span><i class="leg-dot" style="background:#f59e0b"></i>🔽 Reduceret styrke</span>
       <span><i class="leg-dot" style="background:#a78bfa"></i>⏸️ Venter (pause)</span>
       <span><i class="leg-dot" style="background:#7dd3fc"></i>🛡️ Tryg ladning</span>
       <span><i class="leg-dot" style="background:#86efac"></i>⭐ Absolut billigst</span>
       <span><i class="leg-dot" style="background:#a5b4fc"></i>Forventet batteri (%)</span>
-    </div>
-  `;
+    </div>`);
 
   const shell = document.getElementById("chart-shell");
   const canvas = document.getElementById("plan-canvas");
@@ -2392,7 +2173,7 @@ function renderPriceChart() {
   renderPriceChart._retry = 0;
   const cssW = Math.max(280, measured);
   const isNarrow = cssW < 460;
-  const cssH = isNarrow ? 210 : 260;
+  const cssH = isNarrow ? 165 : 230;
   const dpr = Math.min(window.devicePixelRatio || 1, 2);
   canvas.width = Math.round(cssW * dpr);
   canvas.height = Math.round(cssH * dpr);
@@ -2636,52 +2417,19 @@ function renderPriceChart() {
   };
 
   if (headEl && firstVehicle) {
-    headEl.textContent = !isPlugged
-      ? `${firstVehicle.name}: Ikke sat til — viser elpriser og hvad der sker, hvis den bliver sat til`
-      : (blocks.length
-        ? `${firstVehicle.name}: ${blocks.length === 1 ? "1 planlagt ladeperiode" : `${blocks.length} planlagte ladeperioder`} · ${fmtNum(firstVehicle.planned_kwh || 0, 1)} kWh · forventet pris ${firstVehicle.planned_cost != null ? fmtKr(firstVehicle.planned_cost) : "–"} · klar kl. ${readyTime(firstVehicle)}`
-        : `${firstVehicle.name}: Ingen net-ladeblokke planlagt lige nu (mål ${Math.round(targetSoc)} % · tilstand: ${modeLabelDa(firstVehicle.charge_mode)})`);
+    const who = Object.keys(state?.vehicles || {}).length > 1 ? `${firstVehicle.name}: ` : "";
+    const sum = `${fmtNum(firstVehicle.planned_kwh || 0, 1)} kWh${firstVehicle.planned_cost != null ? ` · ca. ${Math.round(firstVehicle.planned_cost)} kr` : ""}`;
+    headEl.textContent = who + (!isPlugged ? "Bilen er ikke sat til"
+      : blocks.length === 1 ? `Lader ${fmtTime(blocks[0].start)}–${fmtTime(blocks[0].end)} · ${sum}`
+      : blocks.length ? `Lader ${blocks.length} gange · ${sum}` : (firstVehicle.ready_text || "Ingen ladning planlagt"));
   }
   if (blocksEl) {
-    blocksEl.classList.toggle("hidden", !isPlugged);
+    blocksEl.classList.toggle("hidden", !isPlugged || blocks.length < 2);  // one period is already in the line above
     blocksEl.innerHTML = isPlugged ? blocks.map((b) =>
       `<span class="plan-block-chip">⚡ ${fmtTime(b.start)}–${fmtTime(b.end)} · ${b.kwh} kWh · ${b.cost} kr</span>`
     ).join("") : "";
   }
 }
-
-let pendingModeConfirm = null; // { vid, mode, timer }
-
-function getVisibleModes(hasSolar) {
-  const all = [
-    ["smart", "🧠", "Smart"],
-    ["solar_cheapest", "🌤️", "Sol + billigst"],
-    ["solar", "☀️", "Kun sol"],
-    ["price_cap", "💸", "Prisloft"],
-    ["now", "⚡", "Lad nu"],
-    ["off", "⏸️", "Fra"],
-    ["manual", "🔧", "Manuel"],
-  ];
-  return hasSolar ? all : all.filter(([k]) => k !== "solar" && k !== "solar_cheapest");
-}
-
-window.armOrSetMode = async (vid, mode, isAlreadyActive) => {
-  if (isAlreadyActive) return;
-  if (pendingModeConfirm && pendingModeConfirm.vid === vid && pendingModeConfirm.mode === mode) {
-    clearTimeout(pendingModeConfirm.timer);
-    pendingModeConfirm = null;
-    await api(`/api/vehicles/${vid}`, { method: "PATCH", body: JSON.stringify({ charge_mode: mode }) });
-    await refreshAll();
-    return;
-  }
-  if (pendingModeConfirm) clearTimeout(pendingModeConfirm.timer);
-  const timer = setTimeout(() => {
-    pendingModeConfirm = null;
-    renderDashboard();
-  }, 5000);
-  pendingModeConfirm = { vid, mode, timer };
-  renderDashboard();
-};
 
 window.setMode = async (vid, mode) => {
   await api(`/api/vehicles/${vid}`, { method: "PATCH", body: JSON.stringify({ charge_mode: mode }) });
@@ -4216,6 +3964,7 @@ window.openDeviceWizard = (kind, tpl) => {
 const WP_DAYS = ["Mandag", "Tirsdag", "Onsdag", "Torsdag", "Fredag", "Lørdag", "Søndag"];
 
 window.openWeekScheduleTab = () => {
+  closePop(true);
   document.querySelector('#nav-tabs .tab[data-tab="settings"]')?.click();
   document.querySelector('#settings-subnav .subtab[data-sub="schedule"]')?.click();
 };

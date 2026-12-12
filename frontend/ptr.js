@@ -17,7 +17,7 @@
 
   const atTop = () => (window.scrollY || document.documentElement.scrollTop || 0) <= 0;
   const blocked = (el) => !!(el && el.closest && el.closest(
-    "input,textarea,select,[contenteditable],.range-slider,.leaflet-container,.maplibregl-map,canvas,.modal.open,dialog[open]"));
+    "input,textarea,select,[contenteditable],.range-slider,.leaflet-container,.maplibregl-map,canvas,.modal.open,dialog[open],.evl-pop,#pop-backdrop"));
   // An inner box that is scrolled down should scroll, not refresh.
   const innerScrolled = (el) => {
     for (let n = el; n && n !== document.body; n = n.parentElement) {

@@ -1,4 +1,4 @@
-# ⚡ EV Ledger Server
+# ⚡ EV Ledger – Smart Charging
 
 **Selvstændig, smart EV-ladeplatform** — kør den enten **direkte i Home Assistant som Add-on** (uden separat server) eller i **Docker / Unraid**.
 

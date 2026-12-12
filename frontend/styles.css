@@ -2044,8 +2044,8 @@ body {
     color: var(--tx-f8fafc);
   }
   .mob-sub-close {
-    width: 30px;
-    height: 30px;
+    width: 40px;
+    height: 40px;
     display: grid;
     place-items: center;
     border: 0;
@@ -2356,3 +2356,24 @@ body { min-height: 100vh; background-repeat: no-repeat !important; background-at
 .sd-day .dep-time-input::-webkit-calendar-picker-indicator { position: absolute; inset: 0; width: 100%; height: 100%; margin: 0; opacity: 0; cursor: pointer; }
 .sd-day .dep-time-input::-webkit-datetime-edit { flex: 1; text-align: center; }
 .sd-day .dep-time-input::-webkit-datetime-edit-fields-wrapper { justify-content: center; }
+
+/* Tap targets: the buttons and fields a thumb uses every day get at least 40 px of hit area on phones. */
+@media (max-width: 640px), (pointer: coarse) {
+  .dep-chip, .body-pill, .btn.small, .btn { min-height: 40px; box-sizing: border-box; display: inline-flex; align-items: center; justify-content: center; }
+  .dep-time-input, select.dep-time-input, .cal-custom-time { min-height: 40px; box-sizing: border-box; }
+  .sd-day .dep-time-input { min-height: 40px; }
+}
+
+/* Short message at the bottom when a save or a command fails. */
+.evl-toast {
+  position: fixed; left: 50%; bottom: calc(76px + env(safe-area-inset-bottom, 0px)); transform: translate(-50%, 12px);
+  max-width: min(92vw, 460px); box-sizing: border-box; padding: 11px 16px; border-radius: 12px;
+  background: #7f1d1d; color: #fff; border: 1px solid rgba(248, 113, 113, .6);
+  font-size: 13.5px; font-weight: 600; line-height: 1.35; text-align: center;
+  box-shadow: 0 8px 24px rgba(0, 0, 0, .35); opacity: 0; pointer-events: none; transition: opacity .2s, transform .2s; z-index: 10000;
+}
+.evl-toast.show { opacity: 1; transform: translate(-50%, 0); pointer-events: auto; cursor: pointer; }
+
+/* Tagline after the name in the top bar: only where there is room for it. */
+.logo-tag { font-weight: 600; font-size: .72em; opacity: .7; letter-spacing: 0; margin-left: 2px; white-space: nowrap; }
+@media (max-width: 900px) { .logo-tag { display: none; } }

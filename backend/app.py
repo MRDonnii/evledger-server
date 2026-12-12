@@ -29,6 +29,7 @@ from .auth import (
     SESSION_COOKIE,
     AuthManager,
     agent_request_allowed,
+    LoginThrottle,
     make_auth_deps,
     request_client_host,
     request_is_external,
@@ -78,6 +79,26 @@ if os.environ.get("EVLEDGER_SEED_DEMO", "0").lower() in ("1", "true", "yes"):
     db.seed_demo_if_empty()
 auth = AuthManager(db)
 current_user, require_admin = make_auth_deps(auth)
+
+# Roles: admin = setup + daily use; family = daily use (charge mode, targets, plans, car commands, own push);
+# guest = read only. Enforced here on the server, not only by hiding buttons in the UI.
+WRITER_ROLES = ("admin", "family")
+
+
+def require_writer(user: dict = Depends(current_user)) -> dict:
+    if user.get("role") not in WRITER_ROLES:
+        raise HTTPException(status_code=403, detail="Kun husstandens brugere kan ændre noget her")
+    return user
+
+
+# The only vehicle fields a family user may change (daily use). Everything else (driver/API setup, name, battery,
+# owner, image, ...) is setup and needs an admin.
+FAMILY_VEHICLE_FIELDS = frozenset({
+    "charge_mode", "default_charge_mode", "target_soc", "min_soc", "ready_by", "price_cap", "nmc_top_up", "top_up_soc",
+    "top_up_window_h", "week_plan_enabled", "week_plan", "smart_days", "one_time_deadline", "one_time_target_soc",
+    "session_target_soc", "bonus_soc", "commute_config", "plan_strategy", "cheap_price_limit",
+    "notify_morning_receipt", "notify_evening_warning", "notify_cheap_fill",
+})
 ocpp_port = int(os.environ.get("EVLEDGER_OCPP_PORT", db.get_settings().get("ocpp_port", "8887")))
 ocpp_server = OcppCentralSystem(port=ocpp_port)
 engine = ChargingEngine(db, ocpp_server)
@@ -100,7 +121,8 @@ async def lifespan(app: FastAPI):
         await ocpp_server.stop()
 
 
-app = FastAPI(title="EV Ledger Server", version="0.25.52", lifespan=lifespan)
+app = FastAPI(title="EV Ledger Server", version="0.25.52", lifespan=lifespan,
+              docs_url=None, redoc_url=None, openapi_url=None)  # served below, behind login
 
 _agent_log = RingLogHandler()
 logging.getLogger().addHandler(_agent_log)
@@ -183,18 +205,22 @@ def auth_me(request: Request) -> dict[str, Any]:
     return out
 
 
+_setup_lock = threading.Lock()
+
+
 @app.post("/api/auth/setup")
-def auth_setup(body: SetupRequest, response: Response) -> dict[str, Any]:
-    if auth.has_users():
-        raise HTTPException(status_code=400, detail="Administrator er allerede oprettet")
-    try:
-        auth.create_user(body.username, body.password, role="admin", display_name=body.display_name or body.username)
-    except ValueError as err:
-        raise HTTPException(status_code=400, detail=str(err)) from err
+def auth_setup(body: SetupRequest, request: Request, response: Response) -> dict[str, Any]:
+    with _setup_lock:  # check + create as one step: only the first setup may succeed
+        if auth.has_users():
+            raise HTTPException(status_code=400, detail="Administrator er allerede oprettet")
+        try:
+            auth.create_user(body.username, body.password, role="admin", display_name=body.display_name or body.username)
+        except ValueError as err:
+            raise HTTPException(status_code=400, detail=str(err)) from err
     res = auth.authenticate(body.username, body.password)
     assert res is not None
     user, token = res
-    _set_session_cookie(response, token)
+    _set_session_cookie(response, token, request)
     return {"user": user}
 
 
@@ -203,9 +229,15 @@ def auth_login(body: LoginRequest, request: Request, response: Response) -> dict
     """Adgangskoden først. Udefra (se twofactor.is_external_request) kræves derefter en tofaktor-kode,
     hvis brugeren har tofaktor: svaret er så {"mfa_required": true, "ticket": ...} uden session, og
     koden sendes til /api/auth/login/code. Hjemmefra spørges der aldrig om en kode."""
+    keys = _login_keys(request, body.username)
+    wait = login_throttle.wait_seconds(keys)
+    if wait > 0:
+        raise HTTPException(status_code=429, detail=_login_wait_text(wait), headers={"Retry-After": str(int(wait) + 1)})
     user = auth.check_password(body.username, body.password)
     if not user:
+        login_throttle.record_failure(keys)
         raise HTTPException(status_code=401, detail="Forkert brugernavn eller adgangskode")
+    login_throttle.reset(keys)
     if request_is_external(request):
         if auth.has_2fa(user["id"]):
             return {"mfa_required": True, "ticket": _new_login_ticket(user["id"])}
@@ -215,7 +247,7 @@ def auth_login(body: LoginRequest, request: Request, response: Response) -> dict
             raise HTTPException(status_code=403, detail={"code": "mfa_setup_required",
                                                          "message": MFA_MESSAGES["mfa_setup_required"]})
     user, token = auth.create_session(user, mfa=False)
-    _set_session_cookie(response, token)
+    _set_session_cookie(response, token, request)
     return {"user": user}
 
 
@@ -246,8 +278,32 @@ class MfaPolicyRequest(BaseModel):
     require_2fa_external: bool
 
 
-def _set_session_cookie(response: Response, token: str) -> None:
-    response.set_cookie(SESSION_COOKIE, token, httponly=True, samesite="lax", max_age=14 * 86400)
+def _request_is_https(request: Request) -> bool:
+    proto = request.headers.get("x-forwarded-proto", "").split(",")[0].strip().lower()
+    return proto == "https" or request.url.scheme == "https"
+
+
+def _set_session_cookie(response: Response, token: str, request: Request) -> None:
+    # Secure only over HTTPS (direct or forwarded as HTTPS), so plain LAN HTTP keeps working.
+    response.set_cookie(SESSION_COOKIE, token, httponly=True, samesite="lax", max_age=14 * 86400,
+                        secure=_request_is_https(request))
+
+
+# Password login throttle: per username and per client address (the address comes from forwarded headers and can be
+# faked, so the username counter is the one that really protects). Waits are capped, so the owner is never locked out
+# for long.
+login_throttle = LoginThrottle()
+
+
+def _login_keys(request: Request, username: str) -> list[str]:
+    return ["u:" + (username or "").strip().lower()[:64], "ip:" + _client_ip(request)]
+
+
+def _login_wait_text(wait: float) -> str:
+    mins = int(wait // 60) + (1 if wait % 60 else 0)
+    if wait < 60:
+        return f"For mange forkerte forsøg. Vent {int(wait) + 1} sekunder, og prøv igen."
+    return f"For mange forkerte forsøg. Vent {mins} minutter, og prøv igen."
 
 
 def _client_ip(request: Request) -> str:
@@ -334,7 +390,7 @@ def auth_login_code(body: LoginCodeRequest, request: Request, response: Response
     if not user:
         raise HTTPException(status_code=401, detail="Login påkrævet")
     user, token = auth.create_session(user, mfa=True)
-    _set_session_cookie(response, token)
+    _set_session_cookie(response, token, request)
     return {"user": user}
 
 
@@ -741,7 +797,7 @@ async def api_ha_solar_entities(_: dict = Depends(require_admin)) -> dict[str, A
 async def upload_vehicle_image(
     vehicle_id: str,
     file: UploadFile = File(...),
-    _: dict = Depends(current_user),
+    _: dict = Depends(require_writer),
 ) -> dict[str, Any]:
     if not db.get_row("vehicles", vehicle_id):
         raise HTTPException(status_code=404, detail="Bil ikke fundet")
@@ -760,7 +816,7 @@ async def upload_vehicle_image(
 
 
 @app.delete("/api/vehicles/{vehicle_id}/image")
-async def delete_vehicle_image(vehicle_id: str, _: dict = Depends(current_user)) -> dict[str, Any]:
+async def delete_vehicle_image(vehicle_id: str, _: dict = Depends(require_writer)) -> dict[str, Any]:
     if not db.get_row("vehicles", vehicle_id):
         raise HTTPException(status_code=404, detail="Bil ikke fundet")
     db.save_vehicle({"image_url": ""}, vehicle_id=vehicle_id)
@@ -772,9 +828,13 @@ async def delete_vehicle_image(vehicle_id: str, _: dict = Depends(current_user))
 def get_upload(filename: str) -> FileResponse:
     safe = Path(filename).name
     target = UPLOADS_DIR / safe
-    if not target.exists():
+    if not target.is_file():
         raise HTTPException(status_code=404, detail="Fil ikke fundet")
-    return FileResponse(target)
+    # Uploads are served from the app's own origin: never let a browser guess a type, and block scripts in SVG.
+    headers = {"X-Content-Type-Options": "nosniff"}
+    if target.suffix.lower() == ".svg":
+        headers["Content-Security-Policy"] = "default-src 'none'; style-src 'unsafe-inline'; sandbox"
+    return FileResponse(target, headers=headers)
 
 
 @app.get("/api/prices")
@@ -805,13 +865,13 @@ async def api_check_fix(check_id: str, user: dict = Depends(current_user)) -> di
 
 
 @app.post("/api/checks/{check_id}/hide")
-def api_check_hide(check_id: str, payload: dict[str, Any], _: dict = Depends(current_user)) -> dict[str, bool]:
+def api_check_hide(check_id: str, payload: dict[str, Any], _: dict = Depends(require_writer)) -> dict[str, bool]:
     setup_checks.hide(db, check_id, str(payload.get("sig") or ""))
     return {"ok": True}
 
 
 @app.post("/api/checks/unhide")
-def api_check_unhide(_: dict = Depends(current_user)) -> dict[str, bool]:
+def api_check_unhide(_: dict = Depends(require_writer)) -> dict[str, bool]:
     setup_checks.unhide_all(db)
     return {"ok": True}
 
@@ -826,7 +886,7 @@ async def api_check_undo(payload: dict[str, Any], user: dict = Depends(current_u
 
 
 @app.post("/api/selftest")
-async def api_selftest(_: dict = Depends(current_user)) -> dict[str, Any]:
+async def api_selftest(_: dict = Depends(require_writer)) -> dict[str, Any]:
     """"Test opsætning": reads only, sends no charge commands."""
     return await setup_checks.self_test(engine)
 
@@ -1019,9 +1079,13 @@ async def create_vehicle(payload: dict[str, Any], _: dict = Depends(require_admi
 
 
 @app.patch("/api/vehicles/{vehicle_id}")
-async def update_vehicle(vehicle_id: str, payload: dict[str, Any], _: dict = Depends(current_user)) -> dict[str, Any]:
+async def update_vehicle(vehicle_id: str, payload: dict[str, Any], user: dict = Depends(require_writer)) -> dict[str, Any]:
     if not db.get_row("vehicles", vehicle_id):
         raise HTTPException(status_code=404, detail="Bil ikke fundet")
+    if user.get("role") != "admin":
+        extra = sorted(k for k in payload if k not in FAMILY_VEHICLE_FIELDS)
+        if extra:
+            raise HTTPException(status_code=403, detail="Kun administrator kan ændre bilens opsætning")
     v = db.save_vehicle(payload, vehicle_id=vehicle_id)
     engine.reload_drivers()
     await engine.tick()
@@ -1040,7 +1104,7 @@ async def _answer_cheap_fill(vehicle_id: str, night: str, answer: str) -> dict[s
 
 
 @app.post("/api/vehicles/{vehicle_id}/cheap-fill")
-async def answer_cheap_fill(vehicle_id: str, payload: dict[str, Any], user: dict = Depends(current_user)) -> dict[str, Any]:
+async def answer_cheap_fill(vehicle_id: str, payload: dict[str, Any], user: dict = Depends(require_writer)) -> dict[str, Any]:
     """"Fyld op når det er billigt": {"night": "YYYY-MM-DD", "answer": "yes" | "no"}. Admin and family only."""
     if user.get("role") not in ("admin", "family"):
         raise HTTPException(status_code=403, detail="Ikke tilladt for din bruger")
@@ -1080,7 +1144,7 @@ register_push_action(PushAction("cheap_fill_no", _cheap_fill_push_handler("no"),
 
 
 @app.post("/api/vehicles/{vehicle_id}/sync")
-async def sync_vehicle(vehicle_id: str, wake: bool = False, _: dict = Depends(current_user)) -> dict[str, Any]:
+async def sync_vehicle(vehicle_id: str, wake: bool = False, _: dict = Depends(require_writer)) -> dict[str, Any]:
     if not db.get_row("vehicles", vehicle_id):
         raise HTTPException(status_code=404, detail="Bil ikke fundet")
     res = await engine.sync_vehicle(vehicle_id, force_wake=wake)
@@ -1089,7 +1153,7 @@ async def sync_vehicle(vehicle_id: str, wake: bool = False, _: dict = Depends(cu
 
 
 @app.post("/api/vehicles/{vehicle_id}/command")
-async def vehicle_command(vehicle_id: str, payload: dict[str, Any], _: dict = Depends(current_user)) -> dict[str, Any]:
+async def vehicle_command(vehicle_id: str, payload: dict[str, Any], _: dict = Depends(require_writer)) -> dict[str, Any]:
     if not db.get_row("vehicles", vehicle_id):
         raise HTTPException(status_code=404, detail="Bil ikke fundet")
     cmd = str(payload.get("command") or "").strip()
@@ -1220,7 +1284,7 @@ async def delete_circuit(circuit_id: str, _: dict = Depends(require_admin)) -> d
 
 # --- Simulator live controls (for easy testing in Web-UI) ---
 @app.post("/api/simulator")
-async def update_simulator(payload: dict[str, Any], _: dict = Depends(current_user)) -> dict[str, Any]:
+async def update_simulator(payload: dict[str, Any], _: dict = Depends(require_admin)) -> dict[str, Any]:
     for drv in engine.solar_drivers.values():
         if isinstance(drv, SimulatorSolarDriver):
             if "pv_w" in payload:
@@ -1242,7 +1306,7 @@ async def update_simulator(payload: dict[str, Any], _: dict = Depends(current_us
 
 # --- Home Assistant Bridge push endpoint ---
 @app.post("/api/ha-bridge/push")
-async def ha_bridge_push(payload: dict[str, Any], _: dict = Depends(current_user)) -> dict[str, Any]:
+async def ha_bridge_push(payload: dict[str, Any], _: dict = Depends(require_writer)) -> dict[str, Any]:
     """Allows the Home Assistant integration to push fresh car SoC, plug status, or price slots."""
     for v_upd in payload.get("vehicles") or []:
         vid = v_upd.get("id")
@@ -1262,7 +1326,7 @@ def list_sessions(limit: int = 500, _: dict = Depends(current_user)) -> list[dic
 
 
 @app.post("/api/sessions/consolidate")
-def consolidate_sessions_endpoint(_: dict = Depends(current_user)) -> dict[str, int]:
+def consolidate_sessions_endpoint(_: dict = Depends(require_writer)) -> dict[str, int]:
     return db.consolidate_sessions()
 
 
@@ -1272,7 +1336,7 @@ def list_trips(limit: int = 1000, _: dict = Depends(current_user)) -> list[dict[
 
 
 @app.post("/api/trips")
-def create_trip(payload: dict[str, Any], _: dict = Depends(current_user)) -> dict[str, Any]:
+def create_trip(payload: dict[str, Any], _: dict = Depends(require_writer)) -> dict[str, Any]:
     """Create a manual trip (e.g. business driving log) with optional reimbursement & electricity cost."""
     s = db.get_settings()
     default_rate = float(s.get("business_rate_kr") or 3.81)
@@ -1293,7 +1357,7 @@ def create_trip(payload: dict[str, Any], _: dict = Depends(current_user)) -> dic
 
 
 @app.patch("/api/trips/{trip_id}")
-def patch_trip(trip_id: str, payload: dict[str, Any], _: dict = Depends(current_user)) -> dict[str, Any]:
+def patch_trip(trip_id: str, payload: dict[str, Any], _: dict = Depends(require_writer)) -> dict[str, Any]:
     res = db.update_trip(trip_id, payload)
     if not res:
         raise HTTPException(404, "Køretur ikke fundet")
@@ -1301,7 +1365,7 @@ def patch_trip(trip_id: str, payload: dict[str, Any], _: dict = Depends(current_
 
 
 @app.delete("/api/trips/{trip_id}")
-def remove_trip(trip_id: str, _: dict = Depends(current_user)) -> dict[str, Any]:
+def remove_trip(trip_id: str, _: dict = Depends(require_writer)) -> dict[str, Any]:
     if not db.delete_trip(trip_id):
         raise HTTPException(404, "Køretur ikke fundet")
     return {"ok": True}
@@ -1313,7 +1377,7 @@ def history_summary(_: dict = Depends(current_user)) -> dict[str, Any]:
 
 
 @app.post("/api/tyres")
-def save_tyres(payload: dict[str, Any], _: dict = Depends(current_user)) -> dict[str, Any]:
+def save_tyres(payload: dict[str, Any], _: dict = Depends(require_writer)) -> dict[str, Any]:
     """Add a tyre set or log a tyre change directly from Web-UI or Home Assistant."""
     cur = db.get_archive("tyres") or {"sets": [], "changes": [], "notified": None}
     action = str(payload.get("action") or "add_set")
@@ -1371,7 +1435,7 @@ def export_trips_csv(_: dict = Depends(current_user)) -> PlainTextResponse:
 
 
 @app.post("/api/sessions")
-def add_session(payload: dict[str, Any], _: dict = Depends(current_user)) -> dict[str, Any]:
+def add_session(payload: dict[str, Any], _: dict = Depends(require_writer)) -> dict[str, Any]:
     return db.add_session(payload)
 
 
@@ -1544,7 +1608,7 @@ def print_business_report(
 
 
 @app.get("/api/backup/list")
-def list_backups(_: dict = Depends(current_user)) -> dict[str, Any]:
+def list_backups(_: dict = Depends(require_admin)) -> dict[str, Any]:
     return {"backups": db.list_backups()}
 
 
@@ -1677,6 +1741,7 @@ async def system_update_apply(_: dict = Depends(require_admin)) -> dict[str, Any
 
     app_root = Path(__file__).resolve().parent.parent
     latest_sha = ""
+    pip_error = ""
     try:
         async with httpx.AsyncClient(timeout=25.0, follow_redirects=True, headers={"User-Agent": "EVLedgerServer"}) as client:
             try:
@@ -1693,7 +1758,7 @@ async def system_update_apply(_: dict = Depends(require_admin)) -> dict[str, Any
             tgz = tmp_path / "main.tar.gz"
             tgz.write_bytes(tar_resp.content)
             with tarfile.open(tgz, "r:gz") as tf:
-                tf.extractall(tmp_path)
+                tf.extractall(tmp_path, filter="data")
             extracted_dirs = [p for p in tmp_path.iterdir() if p.is_dir()]
             if not extracted_dirs:
                 raise RuntimeError("Kunne ikke udpakke opdateringsarkiv")
@@ -1709,11 +1774,21 @@ async def system_update_apply(_: dict = Depends(require_admin)) -> dict[str, Any
                 new_req = (src / "requirements.txt").read_text(encoding="utf-8")
                 shutil.copy2(src / "requirements.txt", app_root / "requirements.txt")
                 if new_req.strip() != old_req.strip():
-                    subprocess.run(
-                        ["pip", "install", "--no-cache-dir", "-q", "-r", str(app_root / "requirements.txt")],
-                        check=False,
-                        timeout=180,
-                    )
+                    try:
+                        pip = subprocess.run(
+                            ["pip", "install", "--no-cache-dir", "-q", "-r", str(app_root / "requirements.txt")],
+                            check=False,
+                            timeout=180,
+                            capture_output=True,
+                            text=True,
+                        )
+                        if pip.returncode != 0:
+                            pip_error = (pip.stderr or pip.stdout or "").strip()[-300:] or f"kode {pip.returncode}"
+                    except Exception as err:
+                        pip_error = str(err)[:300]
+                    if pip_error:
+                        log_event("update", "Opdatering: installation af pakker fejlede", level=logging.WARNING,
+                                  error=pip_error)
 
         if latest_sha and Path("/data").is_dir():
             INSTALLED_COMMIT_FILE.write_text(latest_sha, encoding="utf-8")
@@ -1723,7 +1798,11 @@ async def system_update_apply(_: dict = Depends(require_admin)) -> dict[str, Any
             os._exit(0)
 
         asyncio.create_task(_restart_soon())
-        return {"ok": True, "restarting": True, "commit": latest_sha or "main"}
+        result: dict[str, Any] = {"ok": True, "restarting": True, "commit": latest_sha or "main"}
+        if pip_error:
+            result["warning"] = "Opdateringen er lagt ind, men nye pakker kunne ikke installeres. Se loggen."
+            result["pip_error"] = pip_error
+        return result
     except Exception as err:
         raise HTTPException(status_code=500, detail=f"Opdatering fejlede: {err}") from err
 
@@ -1743,7 +1822,7 @@ async def map_chargers(
 
 
 @app.post("/api/map/chargers/refresh")
-async def map_chargers_refresh(_: dict = Depends(current_user)) -> dict[str, Any]:
+async def map_chargers_refresh(_: dict = Depends(require_writer)) -> dict[str, Any]:
     import asyncio
     if not afir_map.refreshing():
         afir_map._task = asyncio.create_task(afir_map.refresh(force=True), name="evledger_afir_force_refresh")
@@ -1803,6 +1882,18 @@ async def ws_endpoint(ws: WebSocket) -> None:
         engine._ws_clients.discard(ws)
 
 
+# --- API docs (behind login) ---
+@app.get("/openapi.json", include_in_schema=False)
+def openapi_json(_: dict = Depends(current_user)) -> JSONResponse:
+    return JSONResponse(app.openapi())
+
+
+@app.get("/docs", include_in_schema=False)
+def swagger_docs(_: dict = Depends(current_user)):
+    from fastapi.openapi.docs import get_swagger_ui_html
+    return get_swagger_ui_html(openapi_url="openapi.json", title="EV Ledger Server - API")
+
+
 # --- Frontend static serving ---
 if FRONTEND_DIR.exists():
     app.mount("/static", StaticFiles(directory=str(FRONTEND_DIR)), name="static")
@@ -1844,4 +1935,4 @@ if FRONTEND_DIR.exists():
     def serve_spa(full_path: str):
         if full_path.startswith("api/"):
             raise HTTPException(status_code=404)
-        return FileResponse(FRONTEND_DIR / "index.html")
+        return FileResponse(FRONTEND_DIR / "index.html", headers={"Cache-Control": "no-cache"})

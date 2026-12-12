@@ -1,6 +1,7 @@
 """Rich sensor entities for EV Ledger Server (site, prices, chargers, vehicles, and ledger stats)."""
 from __future__ import annotations
 
+from datetime import datetime
 from typing import Any
 
 from homeassistant.components.sensor import (
@@ -14,9 +15,19 @@ from homeassistant.core import HomeAssistant
 from homeassistant.helpers.device_registry import DeviceInfo
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
 from homeassistant.helpers.update_coordinator import CoordinatorEntity
+from homeassistant.util import dt as dt_util
 
 from .const import DOMAIN
 from .coordinator import EvLedgerServerCoordinator
+
+# Every value the server can report as a charger status / car charge status (backend/engine.py: status_text plus the
+# "not_plugged" report). A value outside this list is shown as unknown instead of making Home Assistant raise.
+CHARGE_STATUS_OPTIONS = [
+    "idle", "paused", "manual", "target_reached", "user_started", "fuse_overload_protection", "emergency_min_soc",
+    "charging_now", "cheap_price_override", "solar_charging", "waiting_solar", "scheduled_charging",
+    "waiting_cheap_or_solar", "waiting_cheap", "deadline_guard", "not_plugged",
+]
+WEEKDAY_KEYS = ["monday", "tuesday", "wednesday", "thursday", "friday", "saturday", "sunday"]
 
 
 async def async_setup_entry(
@@ -64,7 +75,7 @@ async def async_setup_entry(
             EvLedgerChargerSensor(coordinator, cid, cname, "power", "Charge power", UnitOfPower.WATT, SensorDeviceClass.POWER, SensorStateClass.MEASUREMENT, "power_w"),
             EvLedgerChargerSensor(coordinator, cid, cname, "session_energy", "Session energy", UnitOfEnergy.KILO_WATT_HOUR, SensorDeviceClass.ENERGY, SensorStateClass.TOTAL_INCREASING, "energy_kwh"),
             EvLedgerChargerSensor(coordinator, cid, cname, "state", "Charger state", None, None, None, "state"),
-            EvLedgerChargerSensor(coordinator, cid, cname, "status", "Charging status", None, None, None, "status"),
+            EvLedgerChargerSensor(coordinator, cid, cname, "status", "Charging status", None, SensorDeviceClass.ENUM, None, "status"),
             EvLedgerChargerSensor(coordinator, cid, cname, "remaining_kwh", "Remaining energy to target", UnitOfEnergy.KILO_WATT_HOUR, SensorDeviceClass.ENERGY, None, "remaining_battery_kwh"),
             EvLedgerChargerSensor(coordinator, cid, cname, "estimated_finish", "Estimated finish", None, None, None, "estimated_finish_at"),
             EvLedgerChargerSensor(coordinator, cid, cname, "efficiency_pct", "Charging efficiency", PERCENTAGE, None, SensorStateClass.MEASUREMENT, "efficiency_pct"),
@@ -75,12 +86,14 @@ async def async_setup_entry(
         entities.extend([
             EvLedgerVehicleSensor(coordinator, vid, name, "soc", "Battery level", PERCENTAGE, SensorDeviceClass.BATTERY, SensorStateClass.MEASUREMENT, "vehicle", "soc"),
             EvLedgerVehicleSensor(coordinator, vid, name, "range_km", "Range", UnitOfLength.KILOMETERS, SensorDeviceClass.DISTANCE, SensorStateClass.MEASUREMENT, "vehicle", "range_km"),
-            EvLedgerVehicleSensor(coordinator, vid, name, "charge_status", "Charge status", None, None, None, "vehicle", "charge_status"),
+            EvLedgerVehicleSensor(coordinator, vid, name, "charge_status", "Charge status", None, SensorDeviceClass.ENUM, None, "vehicle", "charge_status"),
             EvLedgerVehicleSensor(coordinator, vid, name, "plan_target_soc", "Plan target SOC", PERCENTAGE, None, None, "vehicle", "effective_target_soc"),
             EvLedgerVehicleSensor(coordinator, vid, name, "planned_charge_energy", "Planned charge energy", UnitOfEnergy.KILO_WATT_HOUR, SensorDeviceClass.ENERGY, None, "vehicle", "planned_kwh"),
             EvLedgerVehicleSensor(coordinator, vid, name, "planned_charge_cost", "Planned charge cost", "DKK", SensorDeviceClass.MONETARY, None, "vehicle", "planned_cost"),
             EvLedgerVehicleSensor(coordinator, vid, name, "next_charge_start", "Next charge start", None, None, None, "vehicle", "next_start"),
             EvLedgerVehicleSensor(coordinator, vid, name, "next_charge_end", "Next charge end", None, None, None, "vehicle", "next_end"),
+            EvLedgerVehicleSensor(coordinator, vid, name, "next_deadline", "Next deadline", None, SensorDeviceClass.TIMESTAMP, None, "vehicle", "deadline"),
+            EvLedgerVehicleSensor(coordinator, vid, name, "cheap_fill", "Cheap fill saving", "DKK", SensorDeviceClass.MONETARY, None, "vehicle", "cheap_fill"),
             EvLedgerVehicleSensor(coordinator, vid, name, "home_charging_power", "Home charging power", UnitOfPower.WATT, SensorDeviceClass.POWER, SensorStateClass.MEASUREMENT, "vpower", "power_w"),
             EvLedgerVehicleSensor(coordinator, vid, name, "energy_today", "Home charging energy today", UnitOfEnergy.KILO_WATT_HOUR, SensorDeviceClass.ENERGY, SensorStateClass.TOTAL_INCREASING, "vstats", "energy_today_kwh"),
             EvLedgerVehicleSensor(coordinator, vid, name, "energy_month", "Home charging energy this month", UnitOfEnergy.KILO_WATT_HOUR, SensorDeviceClass.ENERGY, SensorStateClass.TOTAL_INCREASING, "vstats", "energy_month_kwh"),
@@ -113,6 +126,16 @@ async def async_setup_entry(
             EvLedgerVehicleSensor(coordinator, vid, name, "evl_charger_power", "EVL Charger power", UnitOfPower.KILO_WATT, SensorDeviceClass.POWER, SensorStateClass.MEASUREMENT, "telemetry", "charger_power_kw"),
         ])
     async_add_entities(entities)
+
+
+def _aware_datetime(raw: Any) -> datetime | None:
+    """Parse the server's ISO time into an aware datetime (None when missing or unparsable)."""
+    if not raw:
+        return None
+    parsed = dt_util.parse_datetime(str(raw))
+    if parsed is None:
+        return None
+    return parsed if parsed.tzinfo is not None else parsed.replace(tzinfo=dt_util.DEFAULT_TIME_ZONE)
 
 
 class EvLedgerSiteSensor(CoordinatorEntity[EvLedgerServerCoordinator], SensorEntity):
@@ -165,6 +188,9 @@ class EvLedgerChargerSensor(CoordinatorEntity[EvLedgerServerCoordinator], Sensor
         self._attr_native_unit_of_measurement = unit
         self._attr_device_class = dev_class
         self._attr_state_class = state_class
+        if dev_class == SensorDeviceClass.ENUM:
+            self._attr_options = CHARGE_STATUS_OPTIONS
+            self._attr_translation_key = "charge_status"  # plain Danish state names (strings.json)
         self._attr_device_info = DeviceInfo(
             identifiers={(DOMAIN, f"charger_{cid}")},
             name=cname,
@@ -175,7 +201,10 @@ class EvLedgerChargerSensor(CoordinatorEntity[EvLedgerServerCoordinator], Sensor
     @property
     def native_value(self) -> Any:
         ch = ((self.coordinator.data or {}).get("chargers") or {}).get(self._cid)
-        return ch.get(self._field) if ch else None
+        val = ch.get(self._field) if ch else None
+        if self._attr_device_class == SensorDeviceClass.ENUM and val not in CHARGE_STATUS_OPTIONS:
+            return None
+        return val
 
     @property
     def extra_state_attributes(self) -> dict[str, Any] | None:
@@ -208,6 +237,8 @@ class EvLedgerVehicleSensor(CoordinatorEntity[EvLedgerServerCoordinator], Sensor
         if key == "charge_status":
             # Plain Danish state names (strings.json); the state value itself stays the raw status.
             self._attr_translation_key = "charge_status"
+        if dev_class == SensorDeviceClass.ENUM:
+            self._attr_options = CHARGE_STATUS_OPTIONS
         self._attr_device_info = DeviceInfo(
             identifiers={(DOMAIN, vid)},
             name=vname,
@@ -252,6 +283,14 @@ class EvLedgerVehicleSensor(CoordinatorEntity[EvLedgerServerCoordinator], Sensor
         if self._field == "commute_advisor":
             adv = v.get("commute_advice")
             return adv.get("action", "wait") if isinstance(adv, dict) and adv.get("enabled") else "disabled"
+        if self._field == "deadline":
+            return _aware_datetime(v.get("deadline"))
+        if self._field == "cheap_fill":
+            cf = v.get("cheap_fill")
+            return cf.get("saving_kr") if isinstance(cf, dict) else None
+        if self._attr_device_class == SensorDeviceClass.ENUM:
+            val = v.get(self._field)
+            return val if val in CHARGE_STATUS_OPTIONS else None
         return v.get(self._field)
 
     @property
@@ -274,6 +313,18 @@ class EvLedgerVehicleSensor(CoordinatorEntity[EvLedgerServerCoordinator], Sensor
         v = (data.get("vehicles") or {}).get(self._vid)
         if not v:
             return None
+        if self._field == "deadline":
+            days = v.get("smart_days") if isinstance(v.get("smart_days"), dict) else {}
+            per_day = {}
+            for key, clock in days.items():
+                try:
+                    per_day[WEEKDAY_KEYS[int(key)]] = clock
+                except (ValueError, IndexError):
+                    continue
+            return {"ready_by": v.get("ready_by"), "smart_days": per_day}
+        if self._field == "cheap_fill":
+            cf = v.get("cheap_fill")
+            return dict(cf) if isinstance(cf, dict) else None
         if self._field == "commute_advisor":
             adv = v.get("commute_advice") if isinstance(v.get("commute_advice"), dict) else {}
             cm = v.get("commute_config") if isinstance(v.get("commute_config"), dict) else {}

@@ -8,6 +8,7 @@ from typing import Any
 
 import aiohttp
 from homeassistant.core import HomeAssistant
+from homeassistant.exceptions import ConfigEntryAuthFailed
 from homeassistant.helpers.aiohttp_client import async_get_clientsession
 from homeassistant.helpers.update_coordinator import DataUpdateCoordinator, UpdateFailed
 
@@ -44,7 +45,7 @@ class EvLedgerServerCoordinator(DataUpdateCoordinator[dict[str, Any]]):
                 timeout=aiohttp.ClientTimeout(total=10),
             ) as resp:
                 if resp.status == 401:
-                    raise UpdateFailed("Invalid API key for EV Ledger Server")
+                    raise ConfigEntryAuthFailed("Invalid API key for EV Ledger Server")
                 resp.raise_for_status()
                 state = await resp.json()
 
@@ -75,7 +76,7 @@ class EvLedgerServerCoordinator(DataUpdateCoordinator[dict[str, Any]]):
                     pass
             state["update_info"] = self._update_cache
             return state
-        except UpdateFailed:
+        except (UpdateFailed, ConfigEntryAuthFailed):
             raise
         except Exception as err:
             raise UpdateFailed(f"Error communicating with EV Ledger Server: {err}") from err

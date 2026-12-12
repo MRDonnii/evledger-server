@@ -114,6 +114,7 @@ class EvLedgerHaIntegrationUpdateEntity(CoordinatorEntity[EvLedgerServerCoordina
     def __init__(self, coordinator: EvLedgerServerCoordinator) -> None:
         super().__init__(coordinator)
         self._attr_unique_id = "evledger_ha_integration_update"
+        self._sha_cache = ""
         self._attr_device_info = DeviceInfo(
             identifiers={(DOMAIN, "evledger_server_host")},
             name="EV Ledger Server",
@@ -124,13 +125,23 @@ class EvLedgerHaIntegrationUpdateEntity(CoordinatorEntity[EvLedgerServerCoordina
     def _info(self) -> dict[str, Any]:
         return (self.coordinator.data or {}).get("update_info") or {}
 
-    def _local_sha(self) -> str:
+    @staticmethod
+    def _read_local_sha() -> str:
         try:
             if LOCAL_COMMIT_FILE.is_file():
                 return LOCAL_COMMIT_FILE.read_text(encoding="utf-8").strip()[:7]
         except Exception:
             pass
         return ""
+
+    def _local_sha(self) -> str:
+        # Cached: the file is read in the executor, never in the event loop.
+        return self._sha_cache
+
+    async def async_added_to_hass(self) -> None:
+        await super().async_added_to_hass()
+        self._sha_cache = await self.hass.async_add_executor_job(self._read_local_sha)
+        self.async_write_ha_state()
 
     @property
     def installed_version(self) -> str | None:
@@ -169,7 +180,7 @@ class EvLedgerHaIntegrationUpdateEntity(CoordinatorEntity[EvLedgerServerCoordina
                 tgz = tmp_path / "main.tar.gz"
                 tgz.write_bytes(tar_bytes)
                 with tarfile.open(tgz, "r:gz") as tf:
-                    tf.extractall(tmp_path)
+                    tf.extractall(tmp_path, filter="data")
                 dirs = [p for p in tmp_path.iterdir() if p.is_dir()]
                 if not dirs:
                     raise RuntimeError("Kunne ikke udpakke GitHub-arkiv")
@@ -181,6 +192,7 @@ class EvLedgerHaIntegrationUpdateEntity(CoordinatorEntity[EvLedgerServerCoordina
                     LOCAL_COMMIT_FILE.write_text(latest_sha, encoding="utf-8")
 
         await self.hass.async_add_executor_job(_extract_and_copy)
+        self._sha_cache = await self.hass.async_add_executor_job(self._read_local_sha)
         self.async_write_ha_state()
         await self.hass.services.async_call(
             "persistent_notification",

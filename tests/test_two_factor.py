@@ -157,6 +157,10 @@ class TwoFactorApiTest(unittest.TestCase):
     def client(self) -> TestClient:
         return TestClient(app_module.app, client=LOCAL)
 
+    def https_client(self) -> TestClient:
+        # Through the tunnel the session cookie is Secure, so the test transport must be HTTPS too.
+        return TestClient(app_module.app, client=LOCAL, base_url="https://testserver")
+
     def login(self, c: TestClient, user: str, pw: str, headers: dict | None = None):
         return c.post("/api/auth/login", json={"username": user, "password": pw}, headers=headers or {})
 
@@ -183,7 +187,7 @@ class TwoFactorApiTest(unittest.TestCase):
 
     def test_external_login_requires_code(self) -> None:
         secret = self.enrol(self.admin["id"])
-        c = self.client()
+        c = self.https_client()
         r = self.login(c, "tfa-admin", "hemmeligt1", CF)
         self.assertEqual(r.status_code, 200)
         body = r.json()
@@ -201,7 +205,7 @@ class TwoFactorApiTest(unittest.TestCase):
         self.assertEqual(again.json()["detail"]["code"], "mfa_ticket_expired")
 
     def test_external_login_without_2fa_when_not_required(self) -> None:
-        c = self.client()
+        c = self.https_client()
         self.assertEqual(self.login(c, "tfa-fam", "hemmeligt2", CF).status_code, 200)
         self.assertEqual(c.get("/api/state", headers=CF).status_code, 200)
 

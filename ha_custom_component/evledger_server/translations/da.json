@@ -8,6 +8,13 @@
           "url": "Server URL",
           "api_key": "API-nøgle"
         }
+      },
+      "reauth_confirm": {
+        "title": "API-nøglen blev afvist",
+        "description": "EV Ledger Server afviste API-nøglen. Indtast en ny nøgle fra Indstillinger & HA i Web-UI'et.",
+        "data": {
+          "api_key": "API-nøgle"
+        }
       }
     },
     "error": {
@@ -15,7 +22,8 @@
       "invalid_auth": "Ugyldig API-nøgle."
     },
     "abort": {
-      "already_configured": "Denne EV Ledger Server er allerede tilføjet."
+      "already_configured": "Denne EV Ledger Server er allerede tilføjet.",
+      "reauth_successful": "API-nøglen er opdateret."
     }
   },
   "entity": {

@@ -20,6 +20,60 @@ SESSION_TTL_DAYS = 14
 API_KEY_ROLES = ("admin", "family", "guest", "agent")
 
 
+class LoginThrottle:
+    """Slows repeated failed password logins (in memory, one server process). The first `free` failures per key are
+    free; after that every failure adds a growing wait (30 s, 1, 2, 4 ... min), capped at `max_wait_s`. Failures are
+    forgotten after `forget_s` without a new one, and a correct login resets the keys, so the real owner is never
+    locked out for long. Keys are a username and a client address."""
+
+    def __init__(self, free: int = 5, max_wait_s: float = 900, forget_s: float = 1800, clock=None) -> None:
+        import threading
+        import time
+        self.free = free
+        self.max_wait_s = max_wait_s
+        self.forget_s = forget_s
+        self.clock = clock or time.monotonic
+        self._state: dict[str, tuple[int, float]] = {}  # key -> (failures, time of last failure)
+        self._lock = threading.Lock()
+
+    def _wait_for(self, count: int, last: float, now: float) -> float:
+        if count <= self.free:
+            return 0.0
+        delay = min(self.max_wait_s, 30.0 * (2 ** (count - self.free - 1)))
+        return max(0.0, last + delay - now)
+
+    def wait_seconds(self, keys) -> float:
+        now = self.clock()
+        wait = 0.0
+        with self._lock:
+            for key in keys:
+                st = self._state.get(key)
+                if not st:
+                    continue
+                if now - st[1] > self.forget_s:
+                    self._state.pop(key, None)
+                    continue
+                wait = max(wait, self._wait_for(st[0], st[1], now))
+        return wait
+
+    def record_failure(self, keys) -> None:
+        now = self.clock()
+        with self._lock:
+            if len(self._state) > 5000:  # forwarded addresses can be faked: keep memory bounded
+                self._state = {k: v for k, v in self._state.items() if now - v[1] <= self.forget_s}
+                if len(self._state) > 5000:
+                    self._state.clear()
+            for key in keys:
+                st = self._state.get(key)
+                count = 0 if not st or now - st[1] > self.forget_s else st[0]
+                self._state[key] = (count + 1, now)
+
+    def reset(self, keys) -> None:
+        with self._lock:
+            for key in keys:
+                self._state.pop(key, None)
+
+
 def agent_request_allowed(method: str, path: str) -> bool:
     """Hvad en agent-nøgle må: kun læsning af agent-endpoints, health og /auth/me."""
     if method.upper() not in ("GET", "HEAD"):

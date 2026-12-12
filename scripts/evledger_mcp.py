@@ -4,7 +4,7 @@
 Kun standardbibliotek. Taler med EV Ledgers skrivebeskyttede agent-endpoints (/api/agent/*).
 
 Miljøvariabler:
-  EVLEDGER_URL      fx http://10.0.0.10:8780
+  EVLEDGER_URL      fx http://192.168.1.50:8780
   EVLEDGER_API_KEY  API-nøgle med rollen "agent" (Indstillinger → API-nøgler)
 
 Brug som MCP-server:   python3 evledger_mcp.py

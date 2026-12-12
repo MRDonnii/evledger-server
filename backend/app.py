@@ -109,7 +109,7 @@ remote_access = RemoteAccess(db)
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
-    log_event("startup", "EV Ledger starter", version="0.25.52")
+    log_event("startup", "EV Ledger starter", version="0.26.0")
     await ocpp_server.start()
     await engine.start()
     await remote_access.autostart()  # opt-in Tailscale; never blocks or touches charging
@@ -121,7 +121,7 @@ async def lifespan(app: FastAPI):
         await ocpp_server.stop()
 
 
-app = FastAPI(title="EV Ledger Server", version="0.25.52", lifespan=lifespan,
+app = FastAPI(title="EV Ledger Server", version="0.26.0", lifespan=lifespan,
               docs_url=None, redoc_url=None, openapi_url=None)  # served below, behind login
 
 _agent_log = RingLogHandler()

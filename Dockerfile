@@ -1,7 +1,7 @@
 # --- Tailscale (opt-in remote access): official static binaries, pinned + checksum-verified ---
 FROM --platform=$BUILDPLATFORM python:3.12-slim AS tailscale
 ARG TARGETARCH
-COPY scripts/fetch_tailscale.py /fetch_tailscale.py
+COPY backend/tailscale_fetch.py /fetch_tailscale.py
 RUN python3 /fetch_tailscale.py "${TARGETARCH:-$(uname -m)}" /out
 
 FROM python:3.12-slim

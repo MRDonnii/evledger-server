@@ -3,7 +3,7 @@ ARG BUILD_FROM=python:3.12-slim
 FROM python:3.12-slim AS tailscale
 ARG TARGETARCH
 ARG BUILD_ARCH
-COPY scripts/fetch_tailscale.py /fetch_tailscale.py
+COPY backend/tailscale_fetch.py /fetch_tailscale.py
 RUN python3 /fetch_tailscale.py "${TARGETARCH:-${BUILD_ARCH:-$(uname -m)}}" /out
 
 FROM ${BUILD_FROM}

@@ -173,11 +173,11 @@ class RemoteAccessTest(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(st["https_ok"])
         self.assertIn("HTTPS Certificates", st["https_hint"])
         self.assertEqual(st["url"], "")
-        self.assertEqual(self.ts.cli("serve"), [])
+        self.assertFalse(self.r.served)
         self.assertNotIn("public_base_url", self.db.s)
         self.ts.status = dict(RUNNING)  # user turned it on in the admin console
         await self.r.refresh()
-        self.assertEqual(len(self.ts.cli("serve")), 1)
+        self.assertTrue(self.r.served)
         self.assertEqual(self.r.status()["https_hint"], "")
 
     async def test_public_base_url_not_overwritten_if_user_set(self) -> None:
@@ -253,35 +253,99 @@ class RemoteAccessTest(unittest.IsolatedAsyncioTestCase):
         await self.r.refresh()
         self.assertEqual(len(self.ts.daemons), 2)
 
-    async def test_missing_binaries(self) -> None:
-        with mock.patch.dict(os.environ, {"EVLEDGER_TAILSCALE_BIN_DIR": str(self.tmp / "nope"), "PATH": ""}):
-            await self.r.enable("evledger")
-            st = self.r.status()
-        self.assertEqual(st["state"], "missing")
-        self.assertEqual(self.ts.calls, [])
+    def _no_image(self):
+        return mock.patch.dict(os.environ, {"EVLEDGER_TAILSCALE_BIN_DIR": str(self.tmp / "nope"), "PATH": ""})
 
-    async def test_missing_binaries_after_in_app_update(self) -> None:
-        """An in-app update copies only backend/frontend: an old image has no tailscale. Nothing starts, no loop,
-        no crash, the setting is not turned on, and the page explains it in plain Danish."""
-        self.assertFalse(self.r.enabled)  # off by default - never clashes with a separate Tailscale container
-        with mock.patch.dict(os.environ, {"EVLEDGER_TAILSCALE_BIN_DIR": str(self.tmp / "nope"), "PATH": ""}):
-            st = self.r.status()
-            self.assertEqual((st["state"], st["available"], st["enabled"]), ("missing", False, False))
-            self.assertIn("Tailscale er ikke med i denne installation", st["message"])
-            self.assertIn("Docker-imaget", st["message"])
+    def _fake_fetch(self, calls: list):
+        def fetch(arch, dest):
+            calls.append(arch)
+            dest.mkdir(parents=True, exist_ok=True)
+            for b in ra.tailscale_fetch.BINARIES:
+                (dest / b).write_text("")
+            (dest / ra.tailscale_fetch.MARKER).write_text(ra.tailscale_fetch.VERSION)
+        return mock.patch.object(ra.tailscale_fetch, "fetch", fetch)
+
+    async def _until(self, cond) -> None:
+        for _ in range(200):
+            if cond():
+                return
+            await asyncio.sleep(0.01)
+        self.fail("timeout")
+
+    async def test_unsupported_machine(self) -> None:
+        with self._no_image(), mock.patch.object(ra.platform, "machine", lambda: "armv7l"):
             st = await self.r.enable("evledger")
-            self.assertFalse(st["enabled"])
-            self.assertEqual(self.db.s.get(ra.K_ENABLED, "0"), "0")
-            # Was on before the update (setting kept): autostart quietly does nothing.
+            self.assertEqual((st["state"], st["available"], st["enabled"]), ("missing", False, False))
             self.db.set_settings({ra.K_ENABLED: "1"})
             await self.r.autostart()
             self.assertIsNone(self.r._loop_task)
-            self.assertEqual(self.r.status()["state"], "missing")
-            # A supervision step that finds no binaries ends the loop instead of polling forever.
-            self.r._loop_task = None
-            await asyncio.wait_for(self.r._run_loop(), 2)
         self.assertEqual(self.ts.calls, [])
-        self.assertEqual(self.ts.daemons, [])
+
+    async def test_old_image_downloads_tailscale_itself(self) -> None:
+        """An in-app update never replaces the image: pressing the button fetches Tailscale and goes on to login."""
+        calls: list = []
+        with self._no_image(), self._fake_fetch(calls), mock.patch.object(ra.platform, "machine", lambda: "x86_64"):
+            st = self.r.status()
+            self.assertEqual((st["state"], st["available"]), ("off", True))
+            self.assertEqual(calls, [])  # nothing is fetched before the button is pressed
+            st = await self.r.enable("evledger")
+            self.assertEqual((st["state"], st["enabled"]), ("installing", True))
+            await self._until(lambda: self.r.status()["login_url"] == LOGIN)
+            self.assertEqual(calls, ["amd64"])
+            self.assertEqual(self.ts.calls[0][0], str(self.tmp / "data" / "tailscale-bin" / "tailscaled"))
+            await self.r.logout()
+            await self.r.enable("evledger")  # kept after "Log ud og glem": no second download
+            self.assertEqual(calls, ["amd64"])
+            await self.r.disable()
+
+    async def test_download_failure_is_shown_and_retried(self) -> None:
+        tries: list = []
+
+        def broken(arch, dest):
+            tries.append(arch)
+            raise OSError("no network")
+        with self._no_image(), mock.patch.object(ra.tailscale_fetch, "fetch", broken), \
+                mock.patch.object(ra.platform, "machine", lambda: "aarch64"):
+            await self.r.enable("evledger")
+            await self._until(lambda: self.r.state == "error")
+            self.assertEqual(self.r.status()["message"], ra.INSTALL_FAILED)
+            await self.r.refresh()
+            self.assertEqual(len(tries), 1)  # waits before the next attempt
+            calls: list = []
+            with self._fake_fetch(calls):
+                self.r._next_install = 0.0
+                await self.r.refresh()
+                self.assertEqual(calls, ["arm64"])
+                self.assertEqual(len(self.ts.daemons), 1)
+            await self.r.disable()
+
+    def test_bad_checksum_installs_nothing(self) -> None:
+        import io
+        dest = self.tmp / "x"
+        with mock.patch.object(ra.tailscale_fetch.urllib.request, "urlopen", lambda *a, **k: io.BytesIO(b"evil")):
+            with self.assertRaises(ValueError):
+                ra.tailscale_fetch.fetch("amd64", dest)
+        self.assertFalse(dest.exists())
+
+    async def test_https_off_shows_one_click_link(self) -> None:
+        link = "https://login.tailscale.com/f/serve?node=abc"
+        orig = self.ts.__class__.__call__
+
+        async def call(ts, *argv, **kw):
+            if "serve" in argv and "reset" not in argv and not ts.status.get("CertDomains"):
+                ts.calls.append(list(argv))
+                return FakeProc(rc=None, lines=["Serve is not enabled on your tailnet.\n", f"\t{link}\n"])
+            return await orig(ts, *argv, **kw)
+        with mock.patch.object(FakeTailscale, "__call__", call):
+            self.ts.status = {**RUNNING, "CertDomains": None}
+            await self.r.enable("evledger")
+            await self._until(lambda: self.r.status()["https_url"] == link)
+            await self.r.refresh()
+            self.assertEqual(len(self.ts.cli("serve")), 1)  # one waiting process, not one per poll
+            self.ts.status = RUNNING
+            await self.r.refresh()
+            st = self.r.status()
+            self.assertEqual((st["https_url"], st["url"], st["served"]), ("", "https://evledger.tail1234.ts.net", True))
 
     def test_hostname_normalize(self) -> None:
         self.assertEqual(ra.normalize_hostname("Min Bil!"), "min-bil")

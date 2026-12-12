@@ -16,6 +16,10 @@ https://<hostname>.<tailnet>.ts.net with a real certificate.
 Nothing here touches charging. The daemon is a supervised child process; if it
 dies it is started again with a growing pause. Login links are never logged at
 INFO (they are one-time secrets until used).
+
+The binaries come with the image; when they are missing (an older image that was
+updated from inside the app) they are downloaded once to <data>/tailscale-bin,
+checksum-verified, the first time remote access is switched on.
 """
 from __future__ import annotations
 
@@ -25,12 +29,15 @@ import ipaddress
 import json
 import logging
 import os
+import platform
 import re
 import shutil
 import signal
 import time
 from pathlib import Path
 from typing import Any
+
+from . import tailscale_fetch
 
 log = logging.getLogger("evledger.remote_access")
 
@@ -52,8 +59,9 @@ HTTPS_HINT = (
     "HTTPS Certificates → Enable. Så får adressen et gyldigt certifikat."
 )
 APPROVAL_HINT = "Enheden venter på at blive godkendt i Tailscale (login.tailscale.com → Machines)."
-MISSING_HINT = ("Tailscale er ikke med i denne installation – kræver en ny version af Docker-imaget "
-                "(eller brug en separat Tailscale-container).")
+HTTPS_LINK_HINT = "Sidste trin: tryk på knappen og slå HTTPS til i Tailscale. Så laver EV Ledger selv adressen færdig."
+MISSING_HINT = "Tailscale findes ikke til denne type computer, så fjernadgang kan ikke bruges her."
+INSTALL_FAILED = "Tailscale kunne ikke hentes. Tjek, at EV Ledger har internet. Den prøver selv igen."
 
 
 def _data_dir() -> Path:
@@ -102,6 +110,13 @@ class RemoteAccess:
                  base_path: str | None = None) -> None:
         self.db = db
         self.dir = (data_dir or _data_dir()) / "tailscale"
+        self.bin_dir = (data_dir or _data_dir()) / "tailscale-bin"  # outside self.dir: "Log ud og glem" keeps it
+        self.https_url = ""
+        self._consent: Any = None
+        self._consent_reader: asyncio.Task | None = None
+        self._next_consent = 0.0
+        self._install_fails = 0
+        self._next_install = 0.0
         self.app_port = int(app_port or os.environ.get("EVLEDGER_PORT", "8780"))
         self.base_path = _base_path() if base_path is None else base_path
         self.state = "off"
@@ -129,17 +144,57 @@ class RemoteAccess:
     def socket(self) -> Path:
         return self.dir / "tailscaled.sock"
 
-    def _bin(self, name: str) -> str | None:
+    def _image_bin(self, name: str) -> str | None:
         d = os.environ.get("EVLEDGER_TAILSCALE_BIN_DIR")
         if d and (Path(d) / name).exists():
             return str(Path(d) / name)
         return shutil.which(name)
 
+    def _bin(self, name: str) -> str | None:
+        found = self._image_bin(name)
+        if found is None and tailscale_fetch.installed_version(self.bin_dir):
+            found = str(self.bin_dir / name)
+        return found
+
+    @property
+    def installed(self) -> bool:
+        return bool(self._bin("tailscaled") and self._bin("tailscale"))
+
     @property
     def available(self) -> bool:
-        """Are the tailscale binaries in this image? An in-app update copies only backend/frontend, so an older
-        image has none until it is rebuilt - then remote access stays off quietly (no loop, no crash)."""
-        return bool(self._bin("tailscaled") and self._bin("tailscale"))
+        """Can remote access run here: the binaries are present, or EV Ledger can download them."""
+        return self.installed or tailscale_fetch.normalize_arch(platform.machine()) is not None
+
+    def _needs_install(self) -> bool:
+        if self._image_bin("tailscaled") and self._image_bin("tailscale"):
+            return False
+        return tailscale_fetch.installed_version(self.bin_dir) != tailscale_fetch.VERSION
+
+    async def _install(self) -> bool:
+        """Download Tailscale when it is missing or outdated. True when there are binaries to run."""
+        arch = tailscale_fetch.normalize_arch(platform.machine())
+        if arch is None:
+            if not self.installed:
+                self.state = "missing"
+            return self.installed
+        now = time.monotonic()
+        if now < self._next_install:
+            return self.installed
+        if not self.installed:
+            self.state = "installing"
+        log.info("Fjernadgang: henter Tailscale %s", tailscale_fetch.VERSION)
+        try:
+            await asyncio.to_thread(tailscale_fetch.fetch, arch, self.bin_dir)
+        except Exception as exc:  # network, disk, checksum: keep EV Ledger running and try again later
+            self._install_fails += 1
+            self._next_install = time.monotonic() + min(600.0, 15.0 * 2 ** min(self._install_fails, 6))
+            log.warning("Fjernadgang: Tailscale kunne ikke hentes: %s: %s", type(exc).__name__, exc)
+            if not self.installed:
+                self.state, self.error = "error", INSTALL_FAILED
+            return self.installed
+        self._install_fails, self._next_install = 0, 0.0
+        log.info("Fjernadgang: Tailscale er hentet")
+        return True
 
     def daemon_argv(self) -> list[str]:
         return [self._bin("tailscaled") or "tailscaled", "--tun=userspace-networking",
@@ -160,7 +215,10 @@ class RemoteAccess:
                                stderr=asyncio.subprocess.STDOUT, stdin=asyncio.subprocess.DEVNULL)
             out, _ = await asyncio.wait_for(proc.communicate(), timeout)
             return proc.returncode or 0, (out or b"").decode("utf-8", "replace")
-        except (asyncio.TimeoutError, OSError) as exc:
+        except asyncio.TimeoutError:
+            await _terminate(proc)
+            return 1, "timeout"
+        except OSError as exc:
             return 1, str(exc)
 
     # --- settings ---
@@ -219,7 +277,9 @@ class RemoteAccess:
             "tailnet": self.tailnet if state == "running" else "",
             "url": self.public_url() if state == "running" and self.https_ok else "",
             "https_ok": self.https_ok,
-            "https_hint": HTTPS_HINT if state == "running" and self.https_ok is False else "",
+            "https_hint": ((HTTPS_LINK_HINT if self.https_url else HTTPS_HINT)
+                           if state == "running" and self.https_ok is False else ""),
+            "https_url": self.https_url if state == "running" and self.https_ok is False else "",
             "served": self.served,
             "message": self._message(state),
         }
@@ -227,6 +287,7 @@ class RemoteAccess:
     def _message(self, state: str) -> str:
         return {
             "off": "Fjernadgang er slået fra.",
+            "installing": "Henter Tailscale. Det tager normalt under et minut …",
             "starting": "Starter Tailscale …",
             "needs_login": "Log på Tailscale for at gøre EV Ledger klar.",
             "needs_approval": APPROVAL_HINT,
@@ -251,8 +312,13 @@ class RemoteAccess:
                 await self._cmd("set", f"--hostname={h}")
             if h != old and self._up is not None:
                 await self._stop_up()
+            self._next_install = 0.0  # pressing the button always tries right away
+            installing = self._needs_install()
+            if installing and not self.installed:
+                self.state = "installing"
             self._ensure_loop()
-        await self.refresh()
+        if not installing:  # a download runs in the background; the page follows it
+            await self.refresh()
         return self.status()
 
     async def disable(self, remember: bool = True) -> dict[str, Any]:
@@ -268,6 +334,7 @@ class RemoteAccess:
             if self._daemon_alive() and self.served:
                 await self._cmd("serve", "reset", timeout=10)
             await self._stop_up()
+            await self._stop_consent()
             await self._stop_daemon()
             self._reset_runtime("off")
         return self.status()
@@ -280,6 +347,7 @@ class RemoteAccess:
                     await self._cmd("serve", "reset", timeout=10)
                 await self._cmd("logout", timeout=20)
             await self._stop_up()
+            await self._stop_consent()
             await self._stop_daemon()
             self.db.set_settings({K_ENABLED: "0"})
             self._clear_public_base_url()
@@ -296,8 +364,7 @@ class RemoteAccess:
             if self.enabled:
                 if not self.available:
                     self.state = "missing"
-                    log.warning("Fjernadgang er slået til, men Tailscale er ikke med i dette Docker-image - "
-                                "starter ikke (kræver et nyt image)")
+                    log.warning("Fjernadgang er slået til, men Tailscale findes ikke til denne computer")
                     return
                 self._ensure_loop()
         except Exception:  # never stop the app from starting
@@ -315,6 +382,7 @@ class RemoteAccess:
         self.dns_name = ""
         self.tailnet = ""
         self.https_ok = None
+        self.https_url = ""
         self.served = False
         self.error = ""
         self._restarts = 0
@@ -351,8 +419,7 @@ class RemoteAccess:
         now = time.monotonic()
         if now < self._next_daemon_start:
             return False
-        if not (self._bin("tailscaled") and self._bin("tailscale")):
-            self.state = "missing"
+        if self._needs_install() and not await self._install():
             return False
         self.dir.mkdir(parents=True, exist_ok=True)
         with contextlib.suppress(OSError):
@@ -374,7 +441,10 @@ class RemoteAccess:
             log.warning("Fjernadgang: tailscaled startet igen (forsøg %d)", self._restarts)
         else:
             log.info("Fjernadgang: tailscaled startet")
-        self.state = "starting"
+        if self._restarts > 3:  # it keeps dying: say so instead of "starter" forever (still retried)
+            self.state, self.error = "error", "Tailscale stopper med det samme, den startes. EV Ledger prøver selv igen."
+        else:
+            self.state = "starting"
         return True
 
     async def _stop_daemon(self) -> None:
@@ -411,6 +481,39 @@ class RemoteAccess:
             with contextlib.suppress(asyncio.CancelledError, Exception):
                 await r
 
+    async def _start_consent(self) -> None:
+        """HTTPS is off on the tailnet: ``tailscale serve`` then prints a one-click link that switches it on. Show
+        that link on the page. The process waits for the click; a retry at most once a minute."""
+        if self._consent is not None and self._consent.returncode is None:
+            return
+        now = time.monotonic()
+        if now < self._next_consent:
+            return
+        self._next_consent = now + 60.0
+        await self._stop_consent()
+        self._consent = await _exec(*self.serve_argv(), stdout=asyncio.subprocess.PIPE,
+                                    stderr=asyncio.subprocess.STDOUT, stdin=asyncio.subprocess.DEVNULL)
+        self._consent_reader = asyncio.create_task(self._read_consent(self._consent))
+
+    async def _read_consent(self, proc: Any) -> None:
+        stream = getattr(proc, "stdout", None)
+        if stream is None:
+            return
+        with contextlib.suppress(Exception):
+            async for raw in stream:
+                m = URL_RE.search(raw.decode("utf-8", "replace"))
+                if m and m.group(0).startswith("https://login.tailscale.com/"):
+                    self.https_url = m.group(0)
+
+    async def _stop_consent(self) -> None:
+        p, self._consent = self._consent, None
+        r, self._consent_reader = self._consent_reader, None
+        await _terminate(p)
+        if r and not r.done():
+            r.cancel()
+            with contextlib.suppress(asyncio.CancelledError, Exception):
+                await r
+
     async def refresh(self) -> None:
         """One supervision step: keep the daemon alive and read its status."""
         async with self._refresh_lock:
@@ -429,7 +532,7 @@ class RemoteAccess:
                 return
         rc, out = await self._cmd("status", "--json", timeout=10)
         if rc != 0 and not out.strip().startswith("{"):
-            if self.state not in ("needs_login",):
+            if self.state != "needs_login" and self._restarts <= 3:
                 self.state = "starting"
             return
         try:
@@ -456,6 +559,11 @@ class RemoteAccess:
                 from .core.eventlog import event as log_event
                 log_event("remote_access", "Fjernadgang: logget på Tailscale", name=self.dns_name)
             self.state = "running"
+            if not self.https_ok:
+                await self._start_consent()
+            elif self._consent is not None:
+                await self._stop_consent()
+                self.https_url = ""
             if self.https_ok and not self.served:
                 rc, out = await self._cmd(*self.serve_argv()[2:], timeout=30)
                 if rc == 0:

@@ -74,8 +74,9 @@
   </div>
 
   <div class="card hidden" id="card-https">
-    <h2>Mangler certifikat</h2>
+    <h2>Sidste trin</h2>
     <p class="hint" id="https-hint"></p>
+    <a class="login hidden" id="https-link" href="#" target="_blank" rel="noopener">Slå HTTPS til →</a>
     <p class="sub" style="margin-top:10px" id="dns-name"></p>
   </div>
 
@@ -123,7 +124,7 @@ async function api(url, opts) {
   return body;
 }
 
-const LABEL = { off: ["Slået fra", "off"], starting: ["Starter …", "wait"], needs_login: ["Venter på login", "wait"],
+const LABEL = { off: ["Slået fra", "off"], installing: ["Henter Tailscale …", "wait"], starting: ["Starter …", "wait"], needs_login: ["Venter på login", "wait"],
   needs_approval: ["Venter på godkendelse", "wait"], running: ["Tændt", "on"], missing: ["Ikke tilgængelig", "err"], error: ["Fejl", "err"] };
 
 function show(id, on) { $(id).classList.toggle("hidden", !on); }
@@ -140,6 +141,7 @@ function render() {
   show("card-addr", !!st.url);
   if (st.url) { $("addr").textContent = st.url.replace(/(\/\/|\.)/g, "$1\u200B"); /* break only after "//" or a dot */ $("addr").href = st.url; $("btn-open").href = st.url; }
   show("card-https", !!st.https_hint);
+  show("https-link", !!st.https_url); if (st.https_url) $("https-link").href = st.https_url;
   $("https-hint").textContent = st.https_hint || "";
   $("dns-name").textContent = st.dns_name ? `Navnet på nettet er ${st.dns_name}.` : "";
 
@@ -160,7 +162,7 @@ async function load() {
   try { st = await api("/api/remote-access/status"); $("err").classList.add("hidden"); render(); }
   catch (e) { $("err").textContent = e.message; $("err").classList.remove("hidden"); }
   clearTimeout(timer);
-  const fast = st && st.enabled && st.state !== "running";
+  const fast = st && st.enabled && (st.state !== "running" || !st.url);
   timer = setTimeout(load, fast ? 3000 : 15000);
 }
 

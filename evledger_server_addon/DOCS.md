@@ -26,9 +26,9 @@ Kør hele **EV Ledger Server** direkte inde i Home Assistant (Supervisor / HAOS)
 EV Ledger kan selv gøres tilgængelig hjemmefra via Tailscale – uden at åbne porte i routeren.
 Kun dine egne enheder på dit Tailscale-net kan nå EV Ledger. Telefonen skal have Tailscale-appen tændt.
 
-1. Indstillinger → 🌐 Fjernadgang → **Log på Tailscale**.
+1. Indstillinger → 🌐 Fjernadgang → **Log på Tailscale**. Mangler Tailscale i installationen, henter EV Ledger det selv.
 2. Tryk på login-linket og log på med din Tailscale-konto.
 3. Kopiér adressen (https://evledger.<dit-net>.ts.net) og åbn den på telefonen.
 
-Får du besked om manglende certifikat: åbn login.tailscale.com → DNS → **HTTPS Certificates** → Enable.
+Er HTTPS ikke slået til på dit Tailscale-net, viser siden en knap, der gør det. Alternativt: login.tailscale.com → DNS → **HTTPS Certificates** → Enable.
 "Slå fra" stopper Tailscale; "Log ud og glem" fjerner også login fra EV Ledger.

@@ -21,7 +21,7 @@ from fastapi.testclient import TestClient  # noqa: E402
 from backend import app as app_module  # noqa: E402
 from backend.auth import LoginThrottle  # noqa: E402
 
-LAN = ("10.0.0.20", 50000)
+LAN = ("192.168.1.20", 50000)
 PW = "pw123456!!"
 
 
@@ -115,7 +115,7 @@ class LoginTest(unittest.TestCase):
         r = c.post("/api/auth/login", json={"username": "thr_t", "password": PW})
         self.assertEqual(r.status_code, 429)
         self.assertIn("Vent", r.json()["detail"])
-        a.login_throttle.reset(["u:thr_t", "ip:10.0.0.20"])
+        a.login_throttle.reset(["u:thr_t", "ip:192.168.1.20"])
         self.assertEqual(c.post("/api/auth/login", json={"username": "thr_t", "password": PW}).status_code, 200)
 
     def test_cookie_secure_only_over_https(self) -> None:

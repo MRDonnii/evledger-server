@@ -1,4 +1,4 @@
-"""Native Home Assistant Update entities for EV Ledger Server (Docker) and HA Integration."""
+"""Native Home Assistant Update entities for EV Ledger – Smart Charge (Docker) and HA Integration."""
 from __future__ import annotations
 
 import asyncio
@@ -49,11 +49,11 @@ def _format_release_notes(info: dict[str, Any]) -> str:
 
 
 class EvLedgerServerUpdateEntity(CoordinatorEntity[EvLedgerServerCoordinator], UpdateEntity):
-    """Update entity for the EV Ledger Server Docker container."""
+    """Update entity for the EV Ledger – Smart Charge Docker container."""
 
     _attr_has_entity_name = True
-    _attr_name = "EV Ledger Server (Docker)"
-    _attr_title = "EV Ledger Server (Docker)"
+    _attr_name = "Server (Docker)"
+    _attr_title = "EV Ledger – Smart Charge (server)"
     _attr_icon = "mdi:docker"
     _attr_supported_features = UpdateEntityFeature.INSTALL | UpdateEntityFeature.RELEASE_NOTES
     _attr_release_url = f"https://github.com/{GITHUB_REPO}/commits/main"
@@ -61,10 +61,12 @@ class EvLedgerServerUpdateEntity(CoordinatorEntity[EvLedgerServerCoordinator], U
     def __init__(self, coordinator: EvLedgerServerCoordinator) -> None:
         super().__init__(coordinator)
         self._attr_unique_id = "evledger_server_docker_update"
+        # The id stays what dashboards already use, whatever the product is called (an existing id is never changed).
+        self.entity_id = "update.ev_ledger_server_ev_ledger_server_docker"
         self._attr_device_info = DeviceInfo(
             identifiers={(DOMAIN, "evledger_server_host")},
-            name="EV Ledger Server",
-            manufacturer="EV Ledger",
+            name="EV Ledger – Smart Charge",
+            manufacturer="EV Ledger – Smart Charge",
             model="Docker Server",
         )
 
@@ -105,8 +107,8 @@ class EvLedgerHaIntegrationUpdateEntity(CoordinatorEntity[EvLedgerServerCoordina
     """Update entity for the EV Ledger Home Assistant custom integration."""
 
     _attr_has_entity_name = True
-    _attr_name = "EV Ledger HA Integration"
-    _attr_title = "EV Ledger Home Assistant Integration"
+    _attr_name = "HA integration"
+    _attr_title = "EV Ledger – Smart Charge (Home Assistant integration)"
     _attr_icon = "mdi:home-assistant"
     _attr_supported_features = UpdateEntityFeature.INSTALL | UpdateEntityFeature.RELEASE_NOTES
     _attr_release_url = f"https://github.com/{GITHUB_REPO}/commits/main"
@@ -114,11 +116,12 @@ class EvLedgerHaIntegrationUpdateEntity(CoordinatorEntity[EvLedgerServerCoordina
     def __init__(self, coordinator: EvLedgerServerCoordinator) -> None:
         super().__init__(coordinator)
         self._attr_unique_id = "evledger_ha_integration_update"
+        self.entity_id = "update.ev_ledger_server_ev_ledger_ha_integration"
         self._sha_cache = ""
         self._attr_device_info = DeviceInfo(
             identifiers={(DOMAIN, "evledger_server_host")},
-            name="EV Ledger Server",
-            manufacturer="EV Ledger",
+            name="EV Ledger – Smart Charge",
+            manufacturer="EV Ledger – Smart Charge",
             model="Docker Server",
         )
 
@@ -198,7 +201,7 @@ class EvLedgerHaIntegrationUpdateEntity(CoordinatorEntity[EvLedgerServerCoordina
             "persistent_notification",
             "create",
             {
-                "title": "EV Ledger HA-integration opdateret",
+                "title": "EV Ledger – Smart Charge: HA-integration opdateret",
                 "message": f"Opdateret til `{latest_sha or 'seneste'}`. Genstart Home Assistant for at aktivere de nye ændringer.",
                 "notification_id": "evledger_ha_update_done",
             },

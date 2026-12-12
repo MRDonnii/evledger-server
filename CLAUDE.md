@@ -1,4 +1,10 @@
-# EV Ledger Server – regler for udvikling
+# EV Ledger – Smart Charge: regler for udvikling
+
+## Navnet
+
+Programmet hedder **EV Ledger – Smart Charge** i titler, overskrifter, beskrivelser og logo ("EV Ledger" med "Smart Charge" nedenunder).
+I løbende tekst og under ikonet på telefonen er "EV Ledger" nok. Tekniske navne skifter ikke: repoet og Docker-imaget
+(`evledger-server`), HA-domænet (`evledger_server`) og sensorernes id'er (`sensor.ev_ledger_server_*`, `update.ev_ledger_server_*`).
 
 ## Ladesikkerhed (kan ikke forhandles)
 

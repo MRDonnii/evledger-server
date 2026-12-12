@@ -1,4 +1,4 @@
-"""Time entities for EV Ledger Server (Ready by HH:MM)."""
+"""Time entities for EV Ledger – Smart Charge (Ready by HH:MM)."""
 from __future__ import annotations
 
 from datetime import time
@@ -34,7 +34,7 @@ class EvLedgerReadyByTime(CoordinatorEntity[EvLedgerServerCoordinator], TimeEnti
         self._attr_device_info = DeviceInfo(
             identifiers={(DOMAIN, vid)},
             name=vname,
-            manufacturer="EV Ledger Server",
+            manufacturer="EV Ledger – Smart Charge",
             model="Smart EV Charging",
         )
 

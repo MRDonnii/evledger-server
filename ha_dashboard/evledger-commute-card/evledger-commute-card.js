@@ -1657,7 +1657,7 @@
     window.customCards.push({
       type: CARD_TAG,
       name: "EV Ledger Pendler- & Lade-rådgiver",
-      description: "7-dages vejr-, rute- og 2-niveaus lade-rådgiver fra EV Ledger Server.",
+      description: "7-dages vejr-, rute- og 2-niveaus lade-rådgiver fra EV Ledger – Smart Charge.",
     });
   }
 })();

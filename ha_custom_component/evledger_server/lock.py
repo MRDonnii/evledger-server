@@ -1,4 +1,4 @@
-"""Lock entities for EV Ledger Server (Tesla Fleet door lock/unlock)."""
+"""Lock entities for EV Ledger – Smart Charge (Tesla Fleet door lock/unlock)."""
 from __future__ import annotations
 
 from typing import Any
@@ -39,7 +39,7 @@ class EvLedgerVehicleLock(CoordinatorEntity[EvLedgerServerCoordinator], LockEnti
         self._attr_device_info = DeviceInfo(
             identifiers={(DOMAIN, vid)},
             name=vname,
-            manufacturer="EV Ledger Server",
+            manufacturer="EV Ledger – Smart Charge",
             model="Smart EV Charging",
         )
 

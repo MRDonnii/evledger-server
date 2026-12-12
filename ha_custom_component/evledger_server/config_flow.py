@@ -1,4 +1,4 @@
-"""Config flow for EV Ledger Server."""
+"""Config flow for EV Ledger – Smart Charge."""
 from __future__ import annotations
 
 from typing import Any
@@ -74,7 +74,7 @@ class EvLedgerServerConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
                 await self.async_set_unique_id(url.lower())
                 self._abort_if_unique_id_configured()
                 return self.async_create_entry(
-                    title=f"EV Ledger Server ({url.replace('http://', '').replace('https://', '')})",
+                    title=f"EV Ledger – Smart Charge ({url.replace('http://', '').replace('https://', '')})",
                     data={CONF_URL: url, CONF_API_KEY: api_key},
                 )
 

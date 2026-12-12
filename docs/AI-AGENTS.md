@@ -1,4 +1,4 @@
-# AI-agenter og EV Ledger (skrivebeskyttet adgang)
+# AI-agenter og EV Ledger – Smart Charge (skrivebeskyttet adgang)
 
 EV Ledger kan give AI-agenter — Antigravity, Codex, Claude Code m.fl. — en **sikker, skrivebeskyttet** vej ind,
 så de kan se status, sessioner, selvtjek og fejllog uden at have Docker-/SSH-adgang og uden at kunne ændre noget.

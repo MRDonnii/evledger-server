@@ -46,9 +46,9 @@ if [ "$AUTO_INSTALL" = "true" ] && [ -d "/homeassistant" ]; then
 
       # Send a friendly Home Assistant persistent notification via Supervisor API
       if [ -n "${SUPERVISOR_TOKEN:-}" ]; then
-        TITLE="EV Ledger-integration installeret"
+        TITLE="EV Ledger – Smart Charge: integration installeret"
         if [ "$FIRST_INSTALL" = "true" ]; then
-          MSG="EV Ledger Server Add-on har automatisk installeret **evledger_server**-integrationen i Home Assistant. Genstart Home Assistant én gang, og gå derefter til **Indstillinger → Enheder og tjenester → Tilføj integration → EV Ledger Server** (URL og API-nøgle er allerede forudfyldt!)."
+          MSG="EV Ledger – Smart Charge Add-on har automatisk installeret **evledger_server**-integrationen i Home Assistant. Genstart Home Assistant én gang, og gå derefter til **Indstillinger → Enheder og tjenester → Tilføj integration → EV Ledger – Smart Charge** (URL og API-nøgle er allerede forudfyldt!)."
         else
           MSG="EV Ledger-integrationen er automatisk opdateret til nyeste version. Genstart Home Assistant for at aktivere opdateringen."
         fi
@@ -93,5 +93,5 @@ if not addon_file.is_file():
 ' || true
 fi
 
-echo "[EV Ledger Add-on] Starter EV Ledger Server på port 8780 (OCPP på $OCPP_PORT_VAL)..."
+echo "[EV Ledger Add-on] Starter EV Ledger – Smart Charge på port 8780 (OCPP på $OCPP_PORT_VAL)..."
 exec uvicorn backend.app:app --host 0.0.0.0 --port 8780

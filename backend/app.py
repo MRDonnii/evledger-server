@@ -1,4 +1,4 @@
-"""FastAPI application for EV Ledger Server: REST API, WebSocket, Auth, OCPP, and Web-UI."""
+"""FastAPI application for EV Ledger – Smart Charge: REST API, WebSocket, Auth, OCPP, and Web-UI."""
 from __future__ import annotations
 
 import csv
@@ -109,7 +109,7 @@ remote_access = RemoteAccess(db)
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
-    log_event("startup", "EV Ledger starter", version="0.26.0")
+    log_event("startup", "EV Ledger – Smart Charge starter", version="0.26.1")
     await ocpp_server.start()
     await engine.start()
     await remote_access.autostart()  # opt-in Tailscale; never blocks or touches charging
@@ -121,7 +121,7 @@ async def lifespan(app: FastAPI):
         await ocpp_server.stop()
 
 
-app = FastAPI(title="EV Ledger Server", version="0.26.0", lifespan=lifespan,
+app = FastAPI(title="EV Ledger – Smart Charge", version="0.26.1", lifespan=lifespan,
               docs_url=None, redoc_url=None, openapi_url=None)  # served below, behind login
 
 _agent_log = RingLogHandler()
@@ -1033,7 +1033,7 @@ async def push_test(user: dict = Depends(current_user)) -> dict[str, Any]:
     uid = _push_user_id(user)
     if not push_service.list_devices(uid):
         raise HTTPException(status_code=400, detail="Slå først beskeder til på en enhed")
-    payload = push_service.build_payload("EV Ledger", "Det virker! Her kommer beskederne fra EV Ledger.", tag="evl-test")
+    payload = push_service.build_payload("EV Ledger – Smart Charge", "Det virker! Her kommer beskederne fra EV Ledger.", tag="evl-test")
     res = await push_service.send_to_users([uid], payload)
     return {"ok": res["accepted"] > 0, **res}
 
@@ -1495,13 +1495,13 @@ def print_monthly_report(month: str | None = None, _: dict = Depends(current_use
         f"<td><strong>{g['net_cost_kr']:.2f} kr</strong></td></tr>"
         for g in rep["groups"]
     ) or "<tr><td colspan='9'>Ingen opladninger i denne måned.</td></tr>"
-    html = f"""<!doctype html><html lang='da'><head><meta charset='utf-8'><title>EV Ledger Afregning {escape(rep['month'])}</title>
+    html = f"""<!doctype html><html lang='da'><head><meta charset='utf-8'><title>EV Ledger – Smart Charge: Afregning {escape(rep['month'])}</title>
     <style>body{{font-family:system-ui,sans-serif;max-width:920px;margin:28px auto;color:#0f172a;padding:0 16px}}
     h1{{margin:0 0 4px}}table{{width:100%;border-collapse:collapse;margin-top:18px}}th,td{{border-bottom:1px solid #cbd5e1;padding:8px;text-align:left;font-size:13px}}
     th{{background:#f1f5f9}}.kpis{{display:grid;grid-template-columns:repeat(4,1fr);gap:12px;margin-top:16px}}
     .kpi{{border:1px solid #cbd5e1;border-radius:10px;padding:12px}}.kpi span{{font-size:12px;color:#475569;display:block}}.kpi strong{{font-size:20px}}
     @media print{{.noprint{{display:none}}}}</style></head><body>
-    <div style='display:flex;justify-content:space-between;align-items:center'><div><h1>⚡ EV Ledger — Månedlig afregning &amp; elrefusion</h1>
+    <div style='display:flex;justify-content:space-between;align-items:center'><div><h1>⚡ EV Ledger – Smart Charge: Månedlig afregning &amp; elrefusion</h1>
     <div style='color:#475569'>Periode: <strong>{escape(rep['month'])}</strong> · Refusionssats: <strong>{f"{rep['refund_rate_kr']:.2f} kr/kWh (elnet-kWh)" if rep.get('refund_enabled') else "Slået fra (suspend. i DK frem til 2028)"}</strong></div></div>
     <button class='noprint' onclick='window.print()' style='padding:8px 14px;border-radius:8px;border:0;background:#0284c7;color:#fff;font-weight:700;cursor:pointer'>🖨️ Udskriv / Gem PDF</button></div>
     <div class='kpis'>
@@ -1582,7 +1582,7 @@ def print_business_report(
         for t in rep["trips"]
     ) or "<tr><td colspan='10'>Ingen firmature registreret i denne periode.</td></tr>"
     cutoff_txt = f" · Skæringsdag: d. {rep['cutoff_day']}." if rep["cutoff_day"] else " · Fuld kalendermåned"
-    html = f"""<!doctype html><html lang='da'><head><meta charset='utf-8'><title>EV Ledger Kørselsrapport {escape(rep['period_from'])} til {escape(rep['period_to'])}</title>
+    html = f"""<!doctype html><html lang='da'><head><meta charset='utf-8'><title>EV Ledger – Smart Charge: Kørselsrapport {escape(rep['period_from'])} til {escape(rep['period_to'])}</title>
     <style>body{{font-family:system-ui,sans-serif;max-width:980px;margin:28px auto;color:#0f172a;padding:0 16px}}
     h1{{margin:0 0 4px}}table{{width:100%;border-collapse:collapse;margin-top:18px}}th,td{{border-bottom:1px solid #cbd5e1;padding:7px 8px;text-align:left;font-size:12px}}
     th{{background:#f1f5f9}}.kpis{{display:grid;grid-template-columns:repeat(5,1fr);gap:10px;margin-top:16px}}
@@ -1590,7 +1590,7 @@ def print_business_report(
     .sign{{display:grid;grid-template-columns:1fr 1fr;gap:32px;margin-top:36px;padding-top:16px}}
     .sign div{{border-top:1px solid #94a3b8;padding-top:6px;font-size:12px;color:#475569}}
     @media print{{.noprint{{display:none}}@page{{size:A4 landscape;margin:12mm}}}}</style></head><body>
-    <div style='display:flex;justify-content:space-between;align-items:center'><div><h1>💼 EV Ledger — Kørselsregnskab &amp; Godtgørelse</h1>
+    <div style='display:flex;justify-content:space-between;align-items:center'><div><h1>💼 EV Ledger – Smart Charge: Kørselsregnskab &amp; Godtgørelse</h1>
     <div style='color:#475569'>Periode: <strong>{escape(rep['period_from'])}</strong> til <strong>{escape(rep['period_to'])}</strong>{escape(cutoff_txt)} · Standardsats: <strong>{rep['default_rate_kr']:.2f} kr/km</strong></div></div>
     <button class='noprint' onclick='window.print()' style='padding:8px 14px;border-radius:8px;border:0;background:#0284c7;color:#fff;font-weight:700;cursor:pointer'>🖨️ Udskriv / Gem PDF</button></div>
     <div class='kpis'>
@@ -1891,7 +1891,7 @@ def openapi_json(_: dict = Depends(current_user)) -> JSONResponse:
 @app.get("/docs", include_in_schema=False)
 def swagger_docs(_: dict = Depends(current_user)):
     from fastapi.openapi.docs import get_swagger_ui_html
-    return get_swagger_ui_html(openapi_url="openapi.json", title="EV Ledger Server - API")
+    return get_swagger_ui_html(openapi_url="openapi.json", title="EV Ledger – Smart Charge - API")
 
 
 # --- Frontend static serving ---

@@ -1,4 +1,4 @@
-"""Climate entities for EV Ledger Server (Tesla Fleet cabin climate)."""
+"""Climate entities for EV Ledger – Smart Charge (Tesla Fleet cabin climate)."""
 from __future__ import annotations
 
 from typing import Any
@@ -46,7 +46,7 @@ class EvLedgerVehicleClimate(CoordinatorEntity[EvLedgerServerCoordinator], Clima
         self._attr_device_info = DeviceInfo(
             identifiers={(DOMAIN, vid)},
             name=vname,
-            manufacturer="EV Ledger Server",
+            manufacturer="EV Ledger – Smart Charge",
             model="Smart EV Charging",
         )
 

@@ -1,4 +1,4 @@
-"""Button entities for EV Ledger Server (Sync vehicle now)."""
+"""Button entities for EV Ledger – Smart Charge (Sync vehicle now)."""
 from __future__ import annotations
 
 from homeassistant.components.button import ButtonEntity
@@ -46,7 +46,7 @@ class EvLedgerSyncVehicleButton(CoordinatorEntity[EvLedgerServerCoordinator], Bu
         self._attr_device_info = DeviceInfo(
             identifiers={(DOMAIN, vid)},
             name=vname,
-            manufacturer="EV Ledger Server",
+            manufacturer="EV Ledger – Smart Charge",
             model="Smart EV Charging",
         )
 
@@ -66,7 +66,7 @@ class EvLedgerCharge100OnceButton(CoordinatorEntity[EvLedgerServerCoordinator], 
         self._attr_device_info = DeviceInfo(
             identifiers={(DOMAIN, vid)},
             name=vname,
-            manufacturer="EV Ledger Server",
+            manufacturer="EV Ledger – Smart Charge",
             model="Smart EV Charging",
         )
 
@@ -89,7 +89,7 @@ class EvLedgerVehicleCommandButton(CoordinatorEntity[EvLedgerServerCoordinator],
         self._attr_device_info = DeviceInfo(
             identifiers={(DOMAIN, vid)},
             name=vname,
-            manufacturer="EV Ledger Server",
+            manufacturer="EV Ledger – Smart Charge",
             model="Smart EV Charging",
         )
 

@@ -116,7 +116,7 @@ class TotpTest(unittest.TestCase):
         s = twofactor.new_totp_secret()
         self.assertEqual(len(s), 32)
         uri = twofactor.otpauth_uri(s, "john")
-        self.assertTrue(uri.startswith("otpauth://totp/EV%20Ledger%3Ajohn?secret=" + s))
+        self.assertTrue(uri.startswith("otpauth://totp/EV%20Ledger%20Smart%20Charge%3Ajohn?secret=" + s))
 
 
 class LimiterTest(unittest.TestCase):

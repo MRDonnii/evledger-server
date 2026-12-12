@@ -1,4 +1,4 @@
-"""Vehicle API & OAuth2 drivers for EV Ledger Server.
+"""Vehicle API & OAuth2 drivers for EV Ledger – Smart Charge.
 
 Supports:
 - Tesla Fleet API (EU/NA, OAuth2 token refresh, auto-discovery, wake-up)

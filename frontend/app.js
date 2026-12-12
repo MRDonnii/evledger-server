@@ -318,8 +318,8 @@ function showAuth(isSetup) {
   document.getElementById("auth-code-form").classList.add("hidden");
   document.getElementById("auth-title").textContent = isSetup ? "Opret administrator" : "Log ind";
   document.getElementById("auth-subtitle").textContent = isSetup
-    ? "Første opstart — vælg brugernavn og adgangskode til EV Ledger Server"
-    : "Log ind på EV Ledger Server";
+    ? "Første opstart — vælg brugernavn og adgangskode til EV Ledger – Smart Charge"
+    : "Log ind for at styre din opladning";
   document.getElementById("auth-btn").textContent = isSetup ? "Opret & fortsæt" : "Log ind";
   document.getElementById("auth-name-wrap").classList.toggle("hidden", !isSetup);
 
@@ -4739,7 +4739,7 @@ window.checkSystemUpdate = async () => {
 };
 
 window.applySystemUpdate = async () => {
-  if (!confirm("Opdatér EV Ledger Server til nyeste version fra GitHub og genstart containeren nu? Alle data og indstillinger bevares.")) return;
+  if (!confirm("Opdatér EV Ledger – Smart Charge til nyeste version fra GitHub og genstart containeren nu? Alle data og indstillinger bevares.")) return;
   const btn = document.getElementById("btn-upd-apply");
   const info = document.getElementById("upd-info-box");
   if (btn) { btn.disabled = true; btn.textContent = "⏳ Henter og installerer…"; }

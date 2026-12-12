@@ -1,4 +1,4 @@
-"""Switch entities for EV Ledger Server (NMC top-up & Charger enable)."""
+"""Switch entities for EV Ledger – Smart Charge (NMC top-up & Charger enable)."""
 from __future__ import annotations
 
 from typing import Any
@@ -44,7 +44,7 @@ class EvLedgerWeekPlanSwitch(CoordinatorEntity[EvLedgerServerCoordinator], Switc
         self._attr_device_info = DeviceInfo(
             identifiers={(DOMAIN, vid)},
             name=vname,
-            manufacturer="EV Ledger Server",
+            manufacturer="EV Ledger – Smart Charge",
             model="Smart EV Charging",
         )
 
@@ -86,7 +86,7 @@ class EvLedgerVehicleCommandSwitch(CoordinatorEntity[EvLedgerServerCoordinator],
         self._attr_device_info = DeviceInfo(
             identifiers={(DOMAIN, vid)},
             name=vname,
-            manufacturer="EV Ledger Server",
+            manufacturer="EV Ledger – Smart Charge",
             model="Smart EV Charging",
         )
 
@@ -116,7 +116,7 @@ class EvLedgerNmcTopUpSwitch(CoordinatorEntity[EvLedgerServerCoordinator], Switc
         self._attr_device_info = DeviceInfo(
             identifiers={(DOMAIN, vid)},
             name=vname,
-            manufacturer="EV Ledger Server",
+            manufacturer="EV Ledger – Smart Charge",
             model="Smart EV Charging",
         )
 
@@ -144,7 +144,7 @@ class EvLedgerChargerEnabledSwitch(CoordinatorEntity[EvLedgerServerCoordinator],
         self._attr_device_info = DeviceInfo(
             identifiers={(DOMAIN, f"charger_{cid}")},
             name=cname,
-            manufacturer="EV Ledger Server",
+            manufacturer="EV Ledger – Smart Charge",
             model="EV Charger",
         )
 

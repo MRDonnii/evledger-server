@@ -1,6 +1,6 @@
-# EV Ledger Server — Home Assistant Add-on
+# EV Ledger – Smart Charge — Home Assistant Add-on
 
-Kør hele **EV Ledger Server** direkte inde i Home Assistant (Supervisor / HAOS) — uden behov for en separat server!
+Kør hele **EV Ledger – Smart Charge** direkte inde i Home Assistant (Supervisor / HAOS) — uden behov for en separat server!
 
 ## Hvad du får
 - **Direkte i Home Assistants sidemenu (Ingress):** Åbn EV Ledger Web-UI direkte i HA uden at skulle åbne porte.
@@ -10,10 +10,10 @@ Kør hele **EV Ledger Server** direkte inde i Home Assistant (Supervisor / HAOS)
 ## Sådan installerer du (3 trin)
 1. Gå til **Indstillinger → Apps / Tilføjelser → Tilføjelsesbutik → ⋮ (øverst til højre) → Arkiver** og tilføj:
    `https://github.com/MRDonnii/evledger-server`
-2. Find **EV Ledger Server**, klik **Installér**, og klik **Start**.
+2. Find **EV Ledger – Smart Charge**, klik **Installér**, og klik **Start**.
 3. Efter første start har add-on'et automatisk installeret HA-integrationen:
    - Genstart Home Assistant én gang.
-   - Gå til **Indstillinger → Enheder og tjenester → Tilføj integration → EV Ledger Server**.
+   - Gå til **Indstillinger → Enheder og tjenester → Tilføj integration → EV Ledger – Smart Charge**.
    - URL og API-nøgle er allerede forudfyldt — klik blot **Indsend**!
 
 ## Indstillinger

@@ -1,8 +1,8 @@
-# ⚡ EV Ledger – Smart Charging
+# ⚡ EV Ledger – Smart Charge
 
 **Selvstændig, smart EV-ladeplatform** — kør den enten **direkte i Home Assistant som Add-on** (uden separat server) eller i **Docker / Unraid**.
 
-> **Status:** Offentlig Beta (`v0.26.0-beta.1`)
+> **Status:** Offentlig Beta (`v0.26.1-beta.1`)
 
 ## ✨ Højdepunkter
 - **Smart beslutningsmotor (EVCC+):**
@@ -26,10 +26,10 @@
    ```
    https://github.com/MRDonnii/evledger-server
    ```
-3. Find **EV Ledger Server**, klik **Installér** og **Start**.
+3. Find **EV Ledger – Smart Charge**, klik **Installér** og **Start**.
 4. **Automatisk HA-integration:** Ved første start kopierer add-on'et automatisk `evledger_server`-integrationen ind i `/config/custom_components/evledger_server` og forudfylder URL + API-nøgle:
    - Genstart Home Assistant én gang.
-   - Gå til **Indstillinger → Enheder og tjenester → Tilføj integration → EV Ledger Server** og klik **Indsend**.
+   - Gå til **Indstillinger → Enheder og tjenester → Tilføj integration → EV Ledger – Smart Charge** og klik **Indsend**.
 5. Åbn **EV Ledger** direkte fra Home Assistants venstre sidemenu (Ingress).
 
 ---
@@ -60,4 +60,4 @@ services:
 - **WebUI:** `http://[IP]:[PORT:8780]/`
 - **Icon:** `https://raw.githubusercontent.com/MRDonnii/evledger-server/main/frontend/icon.png`
 
-For at koble Home Assistant til en ekstern Docker/Unraid-instans kopieres mappen `ha_custom_component/evledger_server/` til `/config/custom_components/evledger_server/` i Home Assistant, hvorefter **EV Ledger Server** tilføjes under *Enheder og tjenester* med server-URL og API-nøgle (oprettes under *Indstillinger* i EV Ledger).
+For at koble Home Assistant til en ekstern Docker/Unraid-instans kopieres mappen `ha_custom_component/evledger_server/` til `/config/custom_components/evledger_server/` i Home Assistant, hvorefter **EV Ledger – Smart Charge** tilføjes under *Enheder og tjenester* med server-URL og API-nøgle (oprettes under *Indstillinger* i EV Ledger).

@@ -1,4 +1,4 @@
-"""Number entities for EV Ledger Server (target SoC, min SoC, price cap, NMC top-up, charger max A)."""
+"""Number entities for EV Ledger – Smart Charge (target SoC, min SoC, price cap, NMC top-up, charger max A)."""
 from __future__ import annotations
 
 from homeassistant.components.number import NumberEntity, NumberMode
@@ -56,7 +56,7 @@ class EvLedgerVehicleNumber(CoordinatorEntity[EvLedgerServerCoordinator], Number
         self._attr_device_info = DeviceInfo(
             identifiers={(DOMAIN, vid)},
             name=vname,
-            manufacturer="EV Ledger Server",
+            manufacturer="EV Ledger – Smart Charge",
             model="Smart EV Charging",
         )
 
@@ -87,7 +87,7 @@ class EvLedgerChargerMaxCurrentNumber(CoordinatorEntity[EvLedgerServerCoordinato
         self._attr_device_info = DeviceInfo(
             identifiers={(DOMAIN, f"charger_{cid}")},
             name=cname,
-            manufacturer="EV Ledger Server",
+            manufacturer="EV Ledger – Smart Charge",
             model="EV Charger",
         )
 
@@ -117,7 +117,7 @@ class EvLedgerCarChargeLimitNumber(CoordinatorEntity[EvLedgerServerCoordinator],
         self._attr_device_info = DeviceInfo(
             identifiers={(DOMAIN, vid)},
             name=vname,
-            manufacturer="EV Ledger Server",
+            manufacturer="EV Ledger – Smart Charge",
             model="Smart EV Charging",
         )
 

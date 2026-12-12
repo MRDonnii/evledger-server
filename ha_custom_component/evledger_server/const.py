@@ -1,4 +1,4 @@
-"""Constants for the EV Ledger Server Home Assistant integration."""
+"""Constants for the EV Ledger – Smart Charge Home Assistant integration."""
 from __future__ import annotations
 
 DOMAIN = "evledger_server"

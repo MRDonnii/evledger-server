@@ -1,4 +1,4 @@
-"""EV Ledger Server Home Assistant integration."""
+"""EV Ledger – Smart Charge Home Assistant integration."""
 from __future__ import annotations
 
 import logging

@@ -1,7 +1,7 @@
 # Komplet Tesla Premium Dashboard (samme opsætning som på Tesla-siden i HA)
 # Udskift `my_ev` med dit eget bil-slug, `my_charger` med din lader, og `my_solar` (hvis du har solceller).
 # Kræver:
-#   1. EV Ledger Server (Docker, port 8780) + HA-integration (ha_custom_component/evledger_server)
+#   1. EV Ledger – Smart Charge (Docker, port 8780) + HA-integration (ha_custom_component/evledger_server)
 #   2. JavaScript-modul: /local/ha-smart-home-cards/ha-smart-home-cards.js
 #   3. JavaScript-modul: /local/evledger-commute-card/evledger-commute-card.js
 

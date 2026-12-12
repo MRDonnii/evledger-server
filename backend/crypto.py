@@ -1,4 +1,4 @@
-"""Encrypted credential and OAuth2 token store for EV Ledger Server.
+"""Encrypted credential and OAuth2 token store for EV Ledger – Smart Charge.
 
 Uses Fernet (AES-128-CBC + HMAC-SHA256) with a locally persisted 256-bit key
 in /data/.secret_key (mode 0600). Sensitive fields are encrypted at rest in SQLite

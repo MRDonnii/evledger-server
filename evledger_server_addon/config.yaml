@@ -1,4 +1,4 @@
-name: EV Ledger Server
+name: EV Ledger – Smart Charge
 version: "0.25.20"
 slug: evledger_server
 image: ghcr.io/mrdonnii/evledger-server-addon-{arch}
@@ -16,7 +16,7 @@ homeassistant_api: true
 ingress: true
 ingress_port: 8780
 panel_icon: mdi:ev-station
-panel_title: EV Ledger
+panel_title: EV Ledger – Smart Charge
 ports:
   8780/tcp: 8780
   8887/tcp: 8887

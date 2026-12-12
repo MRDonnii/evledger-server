@@ -1,4 +1,4 @@
-"""Rich sensor entities for EV Ledger Server (site, prices, chargers, vehicles, and ledger stats)."""
+"""Rich sensor entities for EV Ledger – Smart Charge (site, prices, chargers, vehicles, and ledger stats)."""
 from __future__ import annotations
 
 from datetime import datetime
@@ -15,7 +15,7 @@ from homeassistant.core import HomeAssistant
 from homeassistant.helpers.device_registry import DeviceInfo
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
 from homeassistant.helpers.update_coordinator import CoordinatorEntity
-from homeassistant.util import dt as dt_util
+from homeassistant.util import dt as dt_util, slugify
 
 from .const import DOMAIN
 from .coordinator import EvLedgerServerCoordinator
@@ -147,13 +147,15 @@ class EvLedgerSiteSensor(CoordinatorEntity[EvLedgerServerCoordinator], SensorEnt
         self._field = field
         self._attr_name = name
         self._attr_unique_id = f"{entry_id}_{key}"
+        # The id stays what cards and dashboards already use, whatever the product is called.
+        self.entity_id = f"sensor.ev_ledger_server_{slugify(name)}"
         self._attr_native_unit_of_measurement = unit
         self._attr_device_class = dev_class
         self._attr_state_class = state_class
         self._attr_device_info = DeviceInfo(
             identifiers={(DOMAIN, f"site_{entry_id}")},
-            name="EV Ledger Server",
-            manufacturer="EV Ledger Server",
+            name="EV Ledger – Smart Charge",
+            manufacturer="EV Ledger – Smart Charge",
             model="Docker Hub",
         )
 
@@ -194,7 +196,7 @@ class EvLedgerChargerSensor(CoordinatorEntity[EvLedgerServerCoordinator], Sensor
         self._attr_device_info = DeviceInfo(
             identifiers={(DOMAIN, f"charger_{cid}")},
             name=cname,
-            manufacturer="EV Ledger Server",
+            manufacturer="EV Ledger – Smart Charge",
             model="EV Charger",
         )
 
@@ -242,7 +244,7 @@ class EvLedgerVehicleSensor(CoordinatorEntity[EvLedgerServerCoordinator], Sensor
         self._attr_device_info = DeviceInfo(
             identifiers={(DOMAIN, vid)},
             name=vname,
-            manufacturer="EV Ledger Server",
+            manufacturer="EV Ledger – Smart Charge",
             model="Smart EV Charging",
         )
 

@@ -1,4 +1,4 @@
-"""Charge mode select entities for EV Ledger Server."""
+"""Charge mode select entities for EV Ledger – Smart Charge."""
 from __future__ import annotations
 
 from homeassistant.components.select import SelectEntity
@@ -41,7 +41,7 @@ class EvLedgerModeSelect(CoordinatorEntity[EvLedgerServerCoordinator], SelectEnt
         self._attr_device_info = DeviceInfo(
             identifiers={(DOMAIN, vehicle_id)},
             name=vehicle_name,
-            manufacturer="EV Ledger Server",
+            manufacturer="EV Ledger – Smart Charge",
             model="Smart EV Charging",
         )
 

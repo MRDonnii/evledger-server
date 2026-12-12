@@ -1,6 +1,6 @@
 push_vehicle_state:
   name: Send køretøjstilstand
-  description: Send SoC, tilsluttet/lader-status og rækkevidde fra Home Assistant til EV Ledger Server.
+  description: Send SoC, tilsluttet/lader-status og rækkevidde fra Home Assistant til EV Ledger – Smart Charge.
   fields:
     vehicle_id:
       name: Køretøjs-ID
@@ -100,7 +100,7 @@ save_tyres:
 
 get_price_chart:
   name: Hent elprisgraf
-  description: Returnér elpris-slots og ladeplan fra EV Ledger Server.
+  description: Returnér elpris-slots og ladeplan fra EV Ledger – Smart Charge.
   fields:
     vehicle_id:
       name: Køretøjs-ID

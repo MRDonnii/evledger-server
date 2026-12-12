@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Import evcc MIT-licensed device templates into EV Ledger Server JSON catalogs.
+"""Import evcc MIT-licensed device templates into EV Ledger – Smart Charge JSON catalogs.
 
 Reads /tmp/evcc-ref/evcc/templates/definition/{charger,meter,vehicle}/*.yaml
 and produces normalized JSON files in backend/catalog/:

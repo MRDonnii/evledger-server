@@ -2374,6 +2374,13 @@ body { min-height: 100vh; background-repeat: no-repeat !important; background-at
 }
 .evl-toast.show { opacity: 1; transform: translate(-50%, 0); pointer-events: auto; cursor: pointer; }
 
-/* Tagline after the name in the top bar: only where there is room for it. */
-.logo-tag { font-weight: 600; font-size: .72em; opacity: .7; letter-spacing: 0; margin-left: 2px; white-space: nowrap; }
-@media (max-width: 900px) { .logo-tag { display: none; } }
+/* The logo: icon, "EV Ledger" and "SMART CHARGE" under it, always together (top bar and login page). */
+.brand-txt { display: inline-flex; flex-direction: column; line-height: 1; }
+.brand-name { font-weight: 800; letter-spacing: -.02em; color: var(--accent); white-space: nowrap; }
+.brand-sub { margin-top: .34em; font-size: .53em; font-weight: 800; letter-spacing: .105em; text-transform: uppercase; color: var(--blue); white-space: nowrap; }
+.topbar .logo { font-size: 18px; gap: 9px; }
+.topbar .logo .brand-ico { width: 34px; height: 34px; flex-basis: 34px; border-radius: 9px; }
+.brand-lock { display: flex; align-items: center; gap: 14px; margin-bottom: 1.4rem; font-size: 30px; }
+.brand-lock .brand-ico { width: 56px; height: 56px; flex-basis: 56px; border-radius: 14px; }
+/* Not room for it all on one line: logo and user on the first line, the tabs on their own line below. */
+@media (min-width: 721px) and (max-width: 1500px) { .topbar .tabs { order: 3; flex-basis: 100%; } }

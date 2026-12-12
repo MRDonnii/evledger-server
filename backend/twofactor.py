@@ -181,7 +181,7 @@ def verify_totp(
     return None
 
 
-def otpauth_uri(secret_b32: str, account: str, issuer: str = "EV Ledger") -> str:
+def otpauth_uri(secret_b32: str, account: str, issuer: str = "EV Ledger Smart Charge") -> str:
     label = quote(f"{issuer}:{account}", safe="")
     return (f"otpauth://totp/{label}?secret={secret_b32}&issuer={quote(issuer, safe='')}"
             f"&algorithm=SHA1&digits={TOTP_DIGITS}&period={TOTP_STEP_S}")

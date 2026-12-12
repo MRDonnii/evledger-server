@@ -1,11 +1,11 @@
-# Komplet Home Assistant Dashboard-eksempel til EV Ledger Server
+# Komplet Home Assistant Dashboard-eksempel til EV Ledger – Smart Charge
 # Udskift blot `my_ev` med dit eget bil-slug og `my_charger` med din egen lader.
 # Kræver:
-#   1. EV Ledger Server kørende i Docker (port 8780)
+#   1. EV Ledger – Smart Charge kørende i Docker (port 8780)
 #   2. Home Assistant-integrationen: ha_custom_component/evledger_server
 #   3. Kort-ressourcen: /local/evledger-commute-card/evledger-commute-card.js (type: module)
 
-title: Elbil & EV Ledger
+title: EV Ledger – Smart Charge
 views:
   - title: Elbil
     path: elbil
@@ -94,9 +94,9 @@ views:
 
           # 5) 1-klik Opdateringer (både Docker-server & HA-integration)
           - type: entities
-            title: 🔄 EV Ledger Opdateringer
+            title: 🔄 EV Ledger – Smart Charge: opdateringer
             entities:
               - entity: update.ev_ledger_server_ev_ledger_server_docker
-                name: EV Ledger Server (Docker)
+                name: EV Ledger – Smart Charge (Docker)
               - entity: update.ev_ledger_server_ev_ledger_ha_integration
                 name: EV Ledger HA Integration

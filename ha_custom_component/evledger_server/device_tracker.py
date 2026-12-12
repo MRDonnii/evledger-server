@@ -1,4 +1,4 @@
-"""GPS Device Tracker entities for EV Ledger Server vehicles."""
+"""GPS Device Tracker entities for EV Ledger – Smart Charge vehicles."""
 from __future__ import annotations
 
 from homeassistant.components.device_tracker import SourceType, TrackerEntity
@@ -35,7 +35,7 @@ class EvLedgerVehicleTracker(CoordinatorEntity[EvLedgerServerCoordinator], Track
         self._attr_device_info = DeviceInfo(
             identifiers={(DOMAIN, vid)},
             name=vname,
-            manufacturer="EV Ledger Server",
+            manufacturer="EV Ledger – Smart Charge",
             model="Smart EV Charging",
         )
 

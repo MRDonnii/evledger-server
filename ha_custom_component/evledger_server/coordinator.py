@@ -1,4 +1,4 @@
-"""Coordinator communicating with the standalone EV Ledger Server Docker instance."""
+"""Coordinator communicating with the standalone EV Ledger – Smart Charge Docker instance."""
 from __future__ import annotations
 
 import logging
@@ -45,7 +45,7 @@ class EvLedgerServerCoordinator(DataUpdateCoordinator[dict[str, Any]]):
                 timeout=aiohttp.ClientTimeout(total=10),
             ) as resp:
                 if resp.status == 401:
-                    raise ConfigEntryAuthFailed("Invalid API key for EV Ledger Server")
+                    raise ConfigEntryAuthFailed("Invalid API key for EV Ledger – Smart Charge")
                 resp.raise_for_status()
                 state = await resp.json()
 
@@ -60,7 +60,7 @@ class EvLedgerServerCoordinator(DataUpdateCoordinator[dict[str, Any]]):
                         state["history"] = await hresp.json()
             except Exception:
                 pass
-            # Check GitHub updates via EV Ledger Server at most once every 30 min
+            # Check GitHub updates via EV Ledger – Smart Charge at most once every 30 min
             now_ts = time_mod.monotonic()
             if not self._update_cache or (now_ts - self._update_checked_at) > 1800:
                 try:
@@ -79,7 +79,7 @@ class EvLedgerServerCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         except (UpdateFailed, ConfigEntryAuthFailed):
             raise
         except Exception as err:
-            raise UpdateFailed(f"Error communicating with EV Ledger Server: {err}") from err
+            raise UpdateFailed(f"Error communicating with EV Ledger – Smart Charge: {err}") from err
 
     async def async_patch_vehicle(self, vehicle_id: str, patch: dict[str, Any]) -> None:
         async with self._session.patch(

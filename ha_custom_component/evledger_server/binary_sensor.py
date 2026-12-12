@@ -1,4 +1,4 @@
-"""Binary sensor entities for EV Ledger Server (charge_now, plugged_in, charging)."""
+"""Binary sensor entities for EV Ledger – Smart Charge (charge_now, plugged_in, charging)."""
 from __future__ import annotations
 
 from homeassistant.components.binary_sensor import (
@@ -45,7 +45,7 @@ class EvLedgerVehicleBinarySensor(CoordinatorEntity[EvLedgerServerCoordinator], 
         self._attr_device_info = DeviceInfo(
             identifiers={(DOMAIN, vid)},
             name=vname,
-            manufacturer="EV Ledger Server",
+            manufacturer="EV Ledger – Smart Charge",
             model="Smart EV Charging",
         )
 

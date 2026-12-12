@@ -1,4 +1,4 @@
-"""SQLite persistence (WAL mode) and multi-brand EV catalog for EV Ledger Server."""
+"""SQLite persistence (WAL mode) and multi-brand EV catalog for EV Ledger – Smart Charge."""
 from __future__ import annotations
 
 import json

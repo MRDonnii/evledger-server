@@ -603,3 +603,42 @@ class DeadlineAcrossDaylightSaving(unittest.TestCase):
             d = plan_core.next_deadline(now, dtime(6, 15))
             self.assertEqual((d.hour, d.minute), (6, 15))
             self.assertEqual(d.astimezone(UTC).hour, utc_hour)
+
+
+class ReadyByPerDay(unittest.TestCase):
+    """Smart (billigst) with another ready-by time on single days."""
+
+    def setUp(self) -> None:
+        self.tmp = tempfile.TemporaryDirectory()
+        self.db = Database(Path(self.tmp.name) / "t.db")
+        self.v = self.db.save_vehicle({"name": "Bil", "capacity_kwh": 75, "ready_by": "05:40", "soc": 20, "target_soc": 80,
+                                       "plugged": True, "smart_days": {"6": "08:00", "5": "09:30:00", "9": "01:00", "1": "bad", "2": ""}})
+        self.eng = ChargingEngine(self.db, MagicMock(slots=[]))
+
+    def tearDown(self) -> None:
+        self.tmp.cleanup()
+
+    def plan(self, *at: int) -> datetime:
+        from zoneinfo import ZoneInfo
+        cph = ZoneInfo("Europe/Copenhagen")
+        res = self.eng._plan_vehicle(self.db.get_row("vehicles", self.v["id"]), datetime(*at, tzinfo=cph))
+        return datetime.fromisoformat(res["deadline"]).astimezone(cph)
+
+    def test_only_valid_days_are_kept_and_other_saves_leave_them(self) -> None:
+        self.assertEqual(self.v["smart_days"], {"6": "08:00", "5": "09:30"})
+        self.db.save_vehicle({"charge_mode": "smart"}, self.v["id"])
+        self.assertEqual(self.db.get_row("vehicles", self.v["id"])["smart_days"], {"6": "08:00", "5": "09:30"})
+
+    def test_each_day_uses_its_own_time(self) -> None:
+        self.assertEqual(self.plan(2026, 12, 12, 20, 0).strftime("%a %H:%M"), "Sun 08:00")
+        self.assertEqual(self.plan(2026, 12, 13, 6, 0).strftime("%a %H:%M"), "Sun 08:00")   # past 05:40, before 08:00
+        self.assertEqual(self.plan(2026, 12, 13, 20, 0).strftime("%a %H:%M"), "Mon 05:40")  # no own time: the normal one
+        self.assertEqual(self.plan(2026, 12, 11, 20, 0).strftime("%a %H:%M"), "Sat 09:30")
+
+    def test_week_plan_still_decides_when_it_is_on(self) -> None:
+        self.db.save_vehicle({"week_plan_enabled": True, "week_plan": {"6": {"enabled": True, "ready_by": "10:00", "target_soc": 70}}}, self.v["id"])
+        self.assertEqual(self.plan(2026, 12, 12, 20, 0).strftime("%a %H:%M"), "Sun 10:00")
+
+    def test_without_own_times_nothing_changes(self) -> None:
+        self.db.save_vehicle({"smart_days": {}}, self.v["id"])
+        self.assertEqual(self.plan(2026, 12, 12, 20, 0).strftime("%a %H:%M"), "Sun 05:40")

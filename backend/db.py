@@ -62,6 +62,16 @@ def lookup_ev_model(model_key: str) -> dict[str, Any]:
     return {}
 
 
+def _smart_days(value: Any) -> dict[str, str]:
+    """Own ready-by times per weekday ("0" = Monday): {"5": "08:00"}. Days without one use ready_by; bad entries go."""
+    out: dict[str, str] = {}
+    for day, clock in (value.items() if isinstance(value, dict) else ()):
+        text = _hhmm(clock) if clock else ""
+        if str(day) in "0123456" and len(str(day)) == 1 and len(text) == 5 and text[2] == ":" and (text[:2] + text[3:]).isdigit():
+            out[str(day)] = text
+    return out
+
+
 def _hhmm(value: Any) -> str:
     """A ready-by time stored as HH:MM: Home Assistant's time entities send "05:40:00"."""
     parts = str(value or "").strip().split(":")
@@ -249,6 +259,7 @@ class Database:
                 ("vehicles", "image_url", "TEXT NOT NULL DEFAULT ''"),
                 ("vehicles", "week_plan_enabled", "INTEGER NOT NULL DEFAULT 0"),
                 ("vehicles", "week_plan", "TEXT NOT NULL DEFAULT '{}'"),
+                ("vehicles", "smart_days", "TEXT NOT NULL DEFAULT '{}'"),
                 ("vehicles", "commute_config", "TEXT NOT NULL DEFAULT '{}'"),
                 ("vehicles", "plan_strategy", "TEXT NOT NULL DEFAULT 'daily'"),
                 ("vehicles", "cheap_price_limit", "REAL"),
@@ -388,7 +399,7 @@ class Database:
             return cur.rowcount > 0
 
     def _decode_row(self, row: dict[str, Any]) -> dict[str, Any]:
-        for json_col in ("config", "ha_config", "api_config", "week_plan", "commute_config"):
+        for json_col in ("config", "ha_config", "api_config", "week_plan", "smart_days", "commute_config"):
             if json_col in row and isinstance(row[json_col], str):
                 raw_val = row[json_col]
                 if raw_val.startswith("enc:v1:"):
@@ -467,6 +478,7 @@ class Database:
             "image_url": data.get("image_url", existing.get("image_url", "") if existing else ""),
             "week_plan_enabled": wp_enabled_val,
             "week_plan": json.dumps(data.get("week_plan", existing.get("week_plan", {}) if existing else {})),
+            "smart_days": json.dumps(_smart_days(data.get("smart_days", existing.get("smart_days") if existing else {}))),
             "commute_config": json.dumps(data.get("commute_config", existing.get("commute_config", {}) if existing else {})),
             "plan_strategy": (
                 str(data.get("plan_strategy") or (existing.get("plan_strategy") if existing else "daily"))

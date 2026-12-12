@@ -146,15 +146,35 @@ function fmtW(w) {
   return Math.abs(w) >= 1000 ? `${(w / 1000).toFixed(2)} kW` : `${Math.round(w)} W`;
 }
 
-/** When the car must be ready, as the plan uses it: the week plan's or the one-time trip's time when one is active,
+/** When the car must be ready, as the plan uses it: the day's own time, the week plan's or the one-time trip's time,
  *  else the car's fixed time. With `day`, the weekday is added when it is more than a day away. */
 function readyTime(v, fallback = "07:00", day = false) {
-  const d = v?.active_schedule_label && v.deadline ? new Date(v.deadline) : null;
+  const d = (v?.active_schedule_label || Object.keys(v?.smart_days || {}).length) && v.deadline ? new Date(v.deadline) : null;
   if (!d || Number.isNaN(d.getTime())) return String(v?.ready_by || fallback).slice(0, 5);
   const t = new Intl.DateTimeFormat("da-DK", { hour: "2-digit", minute: "2-digit", hourCycle: "h23", timeZone: "Europe/Copenhagen" }).format(d).replace(".", ":");
   if (!day || d.getTime() - Date.now() < 24 * 3600e3) return t;
   return `${new Intl.DateTimeFormat("da-DK", { weekday: "short", timeZone: "Europe/Copenhagen" }).format(d)} ${t}`;
 }
+
+/** Smart (billigst): one ready-by time for every day, and optionally another one on single days. */
+function smartDaysHtml(v) {
+  const own = v.smart_days || {}, base = String(v.ready_by || "07:00").slice(0, 5);
+  const names = ["Man", "Tirs", "Ons", "Tors", "Fre", "Lør", "Søn"];
+  return `<div class="smart-days">
+    <div class="sd-head"><strong>🕒 Klar senest – dag for dag</strong>${Object.keys(own).length ? `<button type="button" class="dep-chip" onclick="resetSmartDays('${v.id}')">Samme tid alle dage (${escapeHtml(base)})</button>` : ""}</div>
+    <div class="sd-grid">${names.map((n, i) => `<label class="sd-day ${own[i] ? "own" : ""}"><span>${n}</span><input type="time" class="dep-time-input" aria-label="Klar senest ${n}" value="${escapeHtml(own[i] || base)}" onchange="setSmartDay('${v.id}', ${i}, this.value)" /></label>`).join("")}</div>
+    <div class="muted small">Bilen lader i de billigste timer og er klar til den tid, der står på dagen.</div>
+  </div>`;
+}
+window.setSmartDay = async (vid, day, value) => {
+  const v = state?.vehicles?.[vid];
+  if (!v || !value) return;
+  const days = { ...(v.smart_days || {}) };
+  if (value.slice(0, 5) === String(v.ready_by || "07:00").slice(0, 5)) delete days[day]; else days[day] = value.slice(0, 5);
+  v.smart_days = days;  // a quick change on another day must not lose this one
+  await updateVehicleField(vid, { smart_days: days });
+};
+window.resetSmartDays = (vid) => updateVehicleField(vid, { smart_days: {} });
 
 function fmtTime(iso) {
   if (!iso) return "–";
@@ -464,7 +484,7 @@ function renderDashboard() {
   const grid = document.getElementById("chargers-grid");
   const chargers = Object.values(state.chargers || {});
   const vehicles = state.vehicles || {};
-  grid.innerHTML = chargers.map((ch) => {
+  const gridHtml = chargers.map((ch) => {
     const v = vehicles[ch.active_vehicle_id] || Object.values(vehicles)[0];
     const soc = v ? Math.round(v.soc || 0) : 0;
     const isCharging = ch.state === "charging";
@@ -581,6 +601,7 @@ function renderDashboard() {
                     ${["06:30", "07:00", "08:00", "09:00"].map((t) => `<button type="button" class="dep-chip ${v.ready_by === t ? "active" : ""}" onclick="updateVehicleField('${v.id}', {ready_by:'${t}'})">${t}</button>`).join("")}
                     <button type="button" class="dep-chip" onclick="openWeekScheduleTab()">📅 Kalenderskema</button>
                   </div>
+                  ${smartDaysHtml(v)}
                 `}
               </div>
             </div>
@@ -675,6 +696,7 @@ function renderDashboard() {
       </div>
     `;
   }).join("");
+  if (!grid.querySelector('input[type="time"]:focus')) grid.innerHTML = gridHtml;  // never redraw under a time being chosen
 
   renderHeroCockpit();
   renderCommuteAdvisor();
@@ -1197,7 +1219,7 @@ function renderHeroCockpit() {
   const chargeFoldEl = document.getElementById("charge-fold");
   if (chargeFoldEl) chargeFoldEl.classList.toggle("hidden", !(plugged || charging));
 
-  if (modeBarEl) {
+  if (modeBarEl && !modeBarEl.querySelector("input:focus")) {  // never redraw under a time being chosen
     if (!(plugged || charging)) {
       _heroArmedMode = null;
       window._heroOtOpen = false;
@@ -1260,7 +1282,7 @@ function renderHeroCockpit() {
         <span class="m-sub">${isArm ? armTxt : (isAct ? "Aktiv nu" : m.sub)}</span>
         ${isArm ? `<span class="m-prog"></span>` : ""}
       </button>`;
-    }).join("")}</div>${otDrawerHtml}`;
+    }).join("")}</div>${otDrawerHtml}${activeKey === "smart" ? smartDaysHtml(v) : ""}`;
 
     modeBarEl.querySelectorAll("[data-hmode]").forEach((btn) => {
       btn.addEventListener("click", async () => {
@@ -2221,8 +2243,8 @@ function renderPriceChart() {
   const isPlugged = Boolean(firstVehicle?.plugged || (firstCh && firstCh.state && firstCh.state !== "disconnected" && firstCh.state !== "unknown"));
   const curSocDisp = firstVehicle?.soc != null ? Math.round(Number(firstVehicle.soc)) : null;
   const planBannerHtml = isPlugged
-    ? `<div style="margin:0 0 8px;padding:7px 11px;border-radius:10px;background:rgba(34,197,94,.12);border:1px solid rgba(74,222,128,.35);font-size:12px;color:var(--tx-bbf7d0);display:flex;align-items:center;gap:8px"><span>🔌 <strong>Tilsluttet</strong> — aktiv ladeplan${blocks.length ? ` (${blocks.length} blokke · klar kl. ${firstVehicle?.ready_by || "07:00"})` : ""}</span></div>`
-    : `<div style="margin:0 0 8px;padding:7px 11px;border-radius:10px;background:rgba(245,158,11,.12);border:1px solid rgba(251,191,36,.38);font-size:12px;color:var(--tx-fde68a);display:flex;align-items:center;gap:8px"><span>🔌 <strong>Ikke sat til</strong> — ${blocks.length ? `sæt den til – så lader den kl. ${fmtTime(firstVehicle?.next_start)}–${fmtTime(firstVehicle?.next_end)} (billigst) og er klar kl. ${firstVehicle?.ready_by || "07:00"}. Planen herunder er kun det, der sker, hvis den bliver sat til.` : (curSocDisp != null && curSocDisp >= targetSoc ? `batteriet (${curSocDisp} %) er allerede over målet (${Math.round(targetSoc)} %) — ingen ladning nødvendig i nat` : `viser elpriser og forventet ladevindue hvis du sætter bilen i i dag`)}</span></div>`;
+    ? `<div style="margin:0 0 8px;padding:7px 11px;border-radius:10px;background:rgba(34,197,94,.12);border:1px solid rgba(74,222,128,.35);font-size:12px;color:var(--tx-bbf7d0);display:flex;align-items:center;gap:8px"><span>🔌 <strong>Tilsluttet</strong> — aktiv ladeplan${blocks.length ? ` (${blocks.length} blokke · klar kl. ${readyTime(firstVehicle)})` : ""}</span></div>`
+    : `<div style="margin:0 0 8px;padding:7px 11px;border-radius:10px;background:rgba(245,158,11,.12);border:1px solid rgba(251,191,36,.38);font-size:12px;color:var(--tx-fde68a);display:flex;align-items:center;gap:8px"><span>🔌 <strong>Ikke sat til</strong> — ${blocks.length ? `sæt den til – så lader den kl. ${fmtTime(firstVehicle?.next_start)}–${fmtTime(firstVehicle?.next_end)} (billigst) og er klar kl. ${readyTime(firstVehicle)}. Planen herunder er kun det, der sker, hvis den bliver sat til.` : (curSocDisp != null && curSocDisp >= targetSoc ? `batteriet (${curSocDisp} %) er allerede over målet (${Math.round(targetSoc)} %) — ingen ladning nødvendig i nat` : `viser elpriser og forventet ladevindue hvis du sætter bilen i i dag`)}</span></div>`;
 
   el.innerHTML = `
     ${planBannerHtml}
@@ -2502,7 +2524,7 @@ function renderPriceChart() {
     headEl.textContent = !isPlugged
       ? `${firstVehicle.name}: Ikke sat til — viser elpriser og hvad der sker, hvis den bliver sat til`
       : (blocks.length
-        ? `${firstVehicle.name}: ${blocks.length === 1 ? "1 planlagt ladeperiode" : `${blocks.length} planlagte ladeperioder`} · ${fmtNum(firstVehicle.planned_kwh || 0, 1)} kWh · forventet pris ${firstVehicle.planned_cost != null ? fmtKr(firstVehicle.planned_cost) : "–"} · klar kl. ${firstVehicle.ready_by}`
+        ? `${firstVehicle.name}: ${blocks.length === 1 ? "1 planlagt ladeperiode" : `${blocks.length} planlagte ladeperioder`} · ${fmtNum(firstVehicle.planned_kwh || 0, 1)} kWh · forventet pris ${firstVehicle.planned_cost != null ? fmtKr(firstVehicle.planned_cost) : "–"} · klar kl. ${readyTime(firstVehicle)}`
         : `${firstVehicle.name}: Ingen net-ladeblokke planlagt lige nu (mål ${Math.round(targetSoc)} % · tilstand: ${firstVehicle.charge_mode})`);
   }
   if (blocksEl) {

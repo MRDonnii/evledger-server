@@ -233,13 +233,22 @@ def plan_power_kw(soc: float | None, target: float, nominal_kw: float, learned: 
     return round(energy / hours, 2) if hours > 0 else round(powers[0], 2)
 
 
-def next_deadline(now: datetime, ready_by: time, weekend: time | None = None) -> datetime:
+def day_clock(vehicle, weekday: int) -> time:
+    """The ready-by time on a weekday (0 = Monday): the day's own time in Smart mode, else the car's normal one."""
+    own = (vehicle.get("smart_days") or {}).get(str(weekday))
+    normal = parse_clock(vehicle.get("ready_by"))
+    return parse_clock(own, normal) if own else normal
+
+
+def next_deadline(now: datetime, ready_by: time, weekend: time | None = None, clock_for=None) -> datetime:
     """The next occurrence of the ready-by clock time, in now's time zone. With a weekend time, Saturdays and
-    Sundays use that one instead (e.g. later than on workdays)."""
+    Sundays use that one instead (e.g. later than on workdays); clock_for(weekday) gives each day its own time."""
     now_utc = now.astimezone(UTC)
     for days in range(8):
         day = now.date() + timedelta(days=days)
         clock = weekend if weekend is not None and day.weekday() >= 5 else ready_by
+        if clock_for is not None:
+            clock = clock_for(day.weekday())
         for fold in (0, 1):
             candidate = datetime.combine(day, clock, tzinfo=now.tzinfo).replace(fold=fold)
             if candidate.astimezone(UTC) > now_utc:

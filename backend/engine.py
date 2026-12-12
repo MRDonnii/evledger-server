@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import contextvars
 import json
 import logging
@@ -2970,6 +2971,8 @@ class ChargingEngine:
             return "Ladekabel er ikke tilsluttet bilen."
         target = round(float(v_live.get("effective_target_soc") or 80))
         ready = vehicle.get("ready_by", "07:00")
+        with contextlib.suppress(TypeError, ValueError):  # the time the plan uses (the day's own, the week plan's, a trip's)
+            ready = datetime.fromisoformat(str(v_live.get("deadline"))).astimezone(LOCAL_TZ).strftime("%H:%M")
         kw = tel.power_w / 1000.0
         sun_kw = sun_to_car_w / 1000.0
         nxt_s = v_live.get("next_start")
@@ -3061,12 +3064,13 @@ class ChargingEngine:
                     if opt["date"] > today_iso:
                         try:
                             d_obj = datetime.fromisoformat(opt["date"]).date()
-                            ready_clock = plan_core.parse_clock(v.get("ready_by"))
+                            ready_clock = plan_core.day_clock(v, d_obj.weekday())
                             hh, mm = ready_clock.hour, ready_clock.minute
                             # Target ready_by the morning AFTER the chosen cheap night (or same date morning if cheap window is overnight)
                             cand_dt = datetime(d_obj.year, d_obj.month, d_obj.day, hh, mm, tzinfo=LOCAL_TZ)
                             if cand_dt <= now_local + timedelta(hours=6):
-                                cand_dt = cand_dt + timedelta(days=1)
+                                nxt_day = d_obj + timedelta(days=1)
+                                cand_dt = datetime.combine(nxt_day, plan_core.day_clock(v, nxt_day.weekday()), tzinfo=LOCAL_TZ)
                             deadline = cand_dt
                             icon = "🛡️" if strategy == "week_safe" else "⭐"
                             sav = opt.get("savings_kr")
@@ -3099,7 +3103,8 @@ class ChargingEngine:
 
         if deadline is None:
             # "05:40:00" (seconds, from HA's time entity) used to fall back to 07:00 without a word.
-            deadline = plan_core.next_deadline(now_local, plan_core.parse_clock(v.get("ready_by")))
+            deadline = plan_core.next_deadline(now_local, plan_core.parse_clock(v.get("ready_by")),
+                                               clock_for=lambda wd: plan_core.day_clock(v, wd))
 
         # One-session target override (e.g. user skipped expensive/throttled block for tonight only)
         if not one_time_active and v.get("session_target_soc") is not None:

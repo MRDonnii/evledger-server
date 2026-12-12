@@ -68,8 +68,11 @@ def suggest(vehicle: dict[str, Any], days: list[dict[str, Any]], slots: list[Any
     if not days or len(days) < 3:
         return None
     power_kw = max(1.4, float(power_kw or 11.0))
-    ready_by = plan_core.parse_clock(vehicle.get("ready_by"))
     today = now_local.date()
+
+    def ready_on(day: date) -> time:
+        return plan_core.day_clock(vehicle, day.weekday())
+
     drops = [max(0.0, float(d.get("kwh_day") or 0.0)) / cap * 100.0 for d in days]  # % used on day k (k=0 today)
     n_days = len(drops)
     targets = [max(base_t, float(normal_target))] + [base_t] * (n_days - 1)  # night k charges to targets[k]
@@ -82,7 +85,7 @@ def suggest(vehicle: dict[str, Any], days: list[dict[str, Any]], slots: list[Any
     nmc_cap = float(bonus) if bonus not in (None, "") and float(bonus) > base_t else 90.0
 
     def night_slots(k: int, real_only: bool) -> list[Any]:
-        w0, w1 = night_window(today + timedelta(days=k), ready_by, now_local)
+        w0, w1 = night_window(today + timedelta(days=k), ready_on(today + timedelta(days=k + 1)), now_local)
         return [s for s in slots if s.start >= w0 - timedelta(minutes=14) and s.end <= w1 and s.end > now_local
                 and (not real_only or not getattr(s, "estimated", False))]
 
@@ -157,7 +160,7 @@ def suggest(vehicle: dict[str, Any], days: list[dict[str, Any]], slots: list[Any
                     "skip_days": [(today + timedelta(days=k)).isoformat() for k in skipped],
                     "skip_names": [DAYS_DA[(today + timedelta(days=k)).weekday()] for k in skipped],
                     "window_start": min(s.start for s in used).astimezone(now_local.tzinfo).isoformat() if used else None,
-                    "until": datetime.combine(today + timedelta(days=n + 1), ready_by, now_local.tzinfo).isoformat(),
+                    "until": datetime.combine(today + timedelta(days=n + 1), ready_on(today + timedelta(days=n + 1)), now_local.tzinfo).isoformat(),
                 }
     if best is None:
         return None

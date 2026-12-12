@@ -116,12 +116,9 @@ class FindingsTest(unittest.TestCase):
         self.assertEqual(ids(fs), ["notify_target"])
         self.assertNotIn("fix", fs[0])
 
-    def test_week_plan_off_while_smart(self):
+    def test_smart_with_an_unused_week_plan_is_a_choice_not_a_warning(self):
         v = car(week_plan={"0": {"enabled": True, "ready_by": "07:00", "target_soc": 80}})
-        fs = checks.compute_findings(ctx(vehicles=[v]))
-        self.assertEqual(ids(fs), ["week_plan_off:v1"])
-        on = car(week_plan={"0": {"enabled": True}}, week_plan_enabled=True)
-        self.assertEqual(checks.compute_findings(ctx(vehicles=[on])), [])
+        self.assertEqual(checks.compute_findings(ctx(vehicles=[v])), [])
 
     def test_hidden_returns_when_values_change(self):
         f1 = checks.compute_findings(ctx(vehicles=[car(telemetry={"charge_limit_soc": 70})]))
@@ -173,26 +170,17 @@ class FixTest(unittest.TestCase):
     def run_async(self, coro):
         return asyncio.new_event_loop().run_until_complete(coro)
 
-    def test_week_plan_fix_and_undo(self):
-        v = self.db.save_vehicle({"name": "Bil", "charge_mode": "smart", "week_plan": {"0": {"enabled": True}}})
-        res = self.run_async(checks.apply_fix(self.engine, f"week_plan_off:{v['id']}"))
-        self.assertTrue(res["ok"], res)
-        self.assertTrue(self.db.get_row("vehicles", v["id"])["week_plan_enabled"])
-        self.assertEqual(self.engine.commands, [])
-        undo = self.run_async(checks.undo_fix(self.engine, res["undo_token"]))
-        self.assertTrue(undo["ok"])
-        self.assertFalse(self.db.get_row("vehicles", v["id"])["week_plan_enabled"])
-        again = self.run_async(checks.undo_fix(self.engine, res["undo_token"]))
-        self.assertFalse(again["ok"])
-
-    def test_undo_expires_after_two_minutes(self):
-        v = self.db.save_vehicle({"name": "Bil", "charge_mode": "smart", "week_plan": {"0": {"enabled": True}}})
-        res = self.run_async(checks.apply_fix(self.engine, f"week_plan_off:{v['id']}"))
+    def test_undo_works_once_and_expires_after_two_minutes(self):
+        self.db.set_settings({"fuse_protection_enabled": "1", "notify_targets": "x"})
+        res = self.run_async(checks.apply_fix(self.engine, "fuse_no_meter"))
+        self.assertTrue(self.run_async(checks.undo_fix(self.engine, res["undo_token"]))["ok"])
+        self.assertFalse(self.run_async(checks.undo_fix(self.engine, res["undo_token"]))["ok"])
+        res = self.run_async(checks.apply_fix(self.engine, "fuse_no_meter"))
         store = self.db.get_archive(checks.UNDO_KEY)
         store[res["undo_token"]]["until"] = time.time() - 1
         self.db.set_archive(checks.UNDO_KEY, store)
         self.assertFalse(self.run_async(checks.undo_fix(self.engine, res["undo_token"]))["ok"])
-        self.assertTrue(self.db.get_row("vehicles", v["id"])["week_plan_enabled"])
+        self.assertEqual(self.db.get_settings()["fuse_protection_enabled"], "0")
 
     def test_fuse_fix_sends_no_commands(self):
         self.db.set_settings({"fuse_protection_enabled": "1", "notify_targets": "x"})

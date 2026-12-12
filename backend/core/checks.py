@@ -215,15 +215,6 @@ def compute_findings(ctx: dict[str, Any]) -> list[dict[str, Any]]:
                                f"{name}: batteristørrelsen er sat til {cap:g} kWh, men dine ladninger tyder på ca. {new_cap} kWh.",
                                f"{cap:g}/{new_cap}",
                                fix={"action": "set_capacity", "label": f"Sæt til {new_cap} kWh", "undoable": True}))
-
-        # week plan off while smart
-        wp = v.get("week_plan") if isinstance(v.get("week_plan"), dict) else {}
-        wp_days = [d for d in wp.values() if isinstance(d, dict) and d.get("enabled")]
-        if mode == "smart" and not v.get("week_plan_enabled") and wp_days:
-            out.append(finding(f"week_plan_off:{vid}", "warning",
-                               f"{name}: du har lavet en ugeplan, men den er slået fra. Bilen følger kun det faste klokkeslæt.",
-                               f"days={len(wp_days)}",
-                               fix={"action": "enable_week_plan", "label": "Slå ugeplan til", "undoable": True}))
     return out
 
 
@@ -338,10 +329,6 @@ async def apply_fix(engine: Any, fid: str) -> dict[str, Any]:
         text = f"Bilens ladegrænse er sat til {tgt} %."
         if old is not None:
             undo = {"action": "set_car_limit", "vehicle_id": vid, "percent": int(round(old))}
-    elif action == "enable_week_plan" and veh:
-        db.save_vehicle({"week_plan_enabled": True}, vehicle_id=vid)
-        undo = {"action": "set_week_plan", "vehicle_id": vid, "value": False}
-        text = "Ugeplanen er slået til."
     elif action == "set_capacity" and veh:
         implied, _ = implied_capacity_kwh(ctx["sessions"], vid)
         if not implied:
@@ -377,8 +364,6 @@ async def undo_fix(engine: Any, token: str) -> dict[str, Any]:
                                                 source="opsaetningstjek", reason="Fortryd: bilens ladegrænse")
         if not res.get("ok"):
             return {"ok": False, "error": res.get("error") or "Bilen tog ikke imod ændringen."}
-    elif a == "set_week_plan":
-        db.save_vehicle({"week_plan_enabled": bool(entry["value"])}, vehicle_id=entry["vehicle_id"])
     elif a == "set_capacity" and entry.get("value"):
         db.save_vehicle({"capacity_kwh": float(entry["value"])}, vehicle_id=entry["vehicle_id"])
     elif a == "set_setting":

@@ -156,16 +156,19 @@ class NightRehearsal(unittest.TestCase):
 
     # ---- 9 Dec 2026: the Zaptec cloud showed "ready, 0 W" for hours while the car charged at 11 kW. The car's own
     # fresh "charging" is the authority: no start/authorise on top of a charging car, no false "lader ikke".
+    # A disagreement that lasts while the plan wants charging is told once (no commands are sent meanwhile).
+    DISAGREE = "Bil B og Laderen er uenige"
+
     def test_cloud_stuck_at_ready_while_the_car_charges_sends_nothing_more(self) -> None:
         n = nmc_smart(events={"03:20": lambda n: n.cloud.stick("2", 0.0)}).run()
         self.check_normal(n)
-        self.assertEqual(n.notifications, [])
+        self.assertEqual([t for _, t, _ in n.notifications], [self.DISAGREE])
 
     def test_cloud_stuck_at_ready_from_the_window_start(self) -> None:
         # the plan's one start reaches the charger, but the cloud never shows it: one start, no guard start on top
         n = nmc_smart(events={"02:40": lambda n: n.cloud.stick("2", 0.0)}).run()
         self.check_normal(n)
-        self.assertEqual(n.notifications, [])
+        self.assertEqual([t for _, t, _ in n.notifications], [self.DISAGREE])
 
     def test_cloud_stuck_at_ready_far_below_target_no_guard_start(self) -> None:
         # a low car whose deadline guard is armed for most of the night (like Gokarten 9-10 Dec at 31 %)
@@ -178,7 +181,7 @@ class NightRehearsal(unittest.TestCase):
         self.assertGreaterEqual(n.car.displayed_soc, 79.4)
         # the car's own limit (80 %) is below the target for this time (100 %) and EV Ledger cannot change it here: told
         # once, instead of the car silently stopping at 80 %
-        self.assertEqual([t for _, t, _ in n.notifications], ["Bil B: ladegrænsen er for lav"])
+        self.assertEqual([t for _, t, _ in n.notifications], ["Bil B: ladegrænsen er for lav", self.DISAGREE])
 
     def test_502_around_the_window_start_gives_one_start_after_fresh_data(self) -> None:
         n = nmc_smart(events={"02:40": _set("cloud_down", True), "02:50": _set("cloud_down", False)}).run()

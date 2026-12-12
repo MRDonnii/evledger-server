@@ -13,6 +13,7 @@ import logging
 import time
 import urllib.parse
 from dataclasses import dataclass, field
+from datetime import datetime, timezone
 from typing import Any, Callable
 
 import httpx
@@ -32,6 +33,9 @@ class VehicleTelemetry:
     online: bool = False
     error: str = ""
     extra: dict[str, Any] = field(default_factory=dict)
+    # When this reading was really taken from an awake car (epoch seconds). None for a cached/asleep/offline snapshot:
+    # its "charging" is only the last thing the car said and must never decide control (CLAUDE.md, "Ladesikkerhed" 7).
+    read_at: float | None = None
 
 
 def _asleep_telemetry(cached: VehicleTelemetry | None) -> VehicleTelemetry:
@@ -60,6 +64,17 @@ def _asleep_telemetry(cached: VehicleTelemetry | None) -> VehicleTelemetry:
         error="",
         extra=extra,
     )
+
+
+def _ha_time(value: Any) -> float | None:
+    """An HA state timestamp (ISO 8601) as epoch seconds, or None."""
+    if not value:
+        return None
+    try:
+        dt = datetime.fromisoformat(str(value).replace("Z", "+00:00"))
+        return (dt if dt.tzinfo else dt.replace(tzinfo=timezone.utc)).timestamp()
+    except (TypeError, ValueError):
+        return None
 
 
 def _poll_cache_ttl(cached: VehicleTelemetry | None) -> float:
@@ -112,16 +127,23 @@ class HaBridgeVehicleDriver(VehicleDriver):
         self.cfg = cfg
 
     async def _get(self, client: httpx.AsyncClient, entity_id: str | None) -> str | None:
+        return (await self._get_with_time(client, entity_id))[0]
+
+    async def _get_with_time(self, client: httpx.AsyncClient, entity_id: str | None) -> tuple[str | None, float | None]:
+        """The entity's state and when HA last got a report for it (last_reported, else last_updated), epoch s."""
         if not entity_id or not self.ha_url or not self.ha_token:
-            return None
+            return None, None
         r = await client.get(
             f"{self.ha_url}/api/states/{entity_id}",
             headers={"Authorization": f"Bearer {self.ha_token}"},
         )
         if r.status_code != 200:
-            return None
-        val = r.json().get("state")
-        return None if val in (None, "unknown", "unavailable", "") else str(val)
+            return None, None
+        body = r.json()
+        val = body.get("state")
+        if val in (None, "unknown", "unavailable", ""):
+            return None, None
+        return str(val), _ha_time(body.get("last_reported") or body.get("last_updated"))
 
     async def poll(self) -> VehicleTelemetry:
         if not self.ha_url or not self.ha_token:
@@ -131,13 +153,15 @@ class HaBridgeVehicleDriver(VehicleDriver):
                 soc_s = await self._get(client, self.cfg.get("soc_entity"))
                 rng_s = await self._get(client, self.cfg.get("range_entity"))
                 plg_s = await self._get(client, self.cfg.get("plugged_entity"))
-                chg_s = await self._get(client, self.cfg.get("charging_entity"))
+                chg_s, chg_at = await self._get_with_time(client, self.cfg.get("charging_entity"))
             return VehicleTelemetry(
                 soc=float(soc_s) if soc_s is not None else None,
                 range_km=float(rng_s) if rng_s is not None else None,
                 plugged=(plg_s.lower() in ("on", "true", "connected", "charging")) if plg_s else None,
                 charging=(chg_s.lower() in ("on", "true", "charging")) if chg_s else None,
                 online=soc_s is not None,
+                # An entity that stopped updating still reads "on": its "charging" is only as fresh as HA's last report.
+                read_at=chg_at,
             )
         except Exception as err:
             return VehicleTelemetry(online=False, error=str(err))
@@ -495,6 +519,7 @@ class TeslaFleetDriver(VehicleDriver):
                     odometer_km=extra["odometer_km"],
                     awake=True,
                     online=True,
+                    read_at=time.time(),
                     extra={k: v for k, v in extra.items() if v is not None},
                 )
                 self._cached = tel
@@ -587,6 +612,7 @@ class MercedesMeDriver(VehicleDriver):
                     charging=chg_status in ("0", "CHARGING", "true"),
                     plugged=chg_status in ("0", "1", "2", "CHARGING", "CONNECTED"),
                     online=soc is not None,
+                    read_at=time.time() if soc is not None else None,
                 )
                 self._cached = tel
                 self._last_poll = time.time()
@@ -626,6 +652,7 @@ class GenericHttpVehicleDriver(VehicleDriver):
                 plugged=bool(d.get("plugged")) if "plugged" in d else None,
                 charging=bool(d.get("charging")) if "charging" in d else None,
                 online=soc is not None,
+                read_at=time.time() if soc is not None else None,
             )
             self._cached = tel
             self._last_poll = time.time()
@@ -865,6 +892,7 @@ class TeslaOwnerReadOnlyDriver(VehicleDriver):
                     odometer_km=extra["odometer_km"],
                     awake=True,
                     online=True,
+                    read_at=time.time(),
                     extra={k: v for k, v in extra.items() if v is not None},
                 )
                 self._cached = tel

@@ -18,6 +18,7 @@ if isinstance(sys.modules["cryptography.fernet"], MagicMock):
 
 from backend.core.control import Action, ChargerState, Controller
 from backend.drivers.chargers import ChargerTelemetry, ZaptecChargerDriver
+from backend.core import plan as plan_core
 from backend.db import Database
 from backend.engine import ChargingEngine
 
@@ -32,7 +33,8 @@ class WatchdogTests(unittest.TestCase):
                 {
                     "mode": "smart",
                     "target_soc": 100.0,
-                    "deadline": (now + timedelta(hours=4)).isoformat(),
+                    # (the same departure as the plan's: a plan for another departure is never restored)
+                    "deadline": plan_core.next_deadline(now, plan_core.parse_clock("06:15")).isoformat(),
                     "blocks": [
                         {
                             "start": (now - timedelta(minutes=5)).isoformat(),

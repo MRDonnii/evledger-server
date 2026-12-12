@@ -97,6 +97,12 @@ def implied_capacity_kwh(sessions: list[dict[str, Any]], vehicle_id: str) -> tup
 
 
 # ---------------------------------------------------------------------------------------------- the checks
+def _notify_ok(ctx: dict[str, Any]) -> bool:
+    """Does a message reach anyone: the engine's own answer (Home Assistant or a phone with EV Ledger messages on)."""
+    ok = ctx.get("notify_ok")
+    return bool(str((ctx.get("settings") or {}).get("notify_targets") or "").strip()) if ok is None else bool(ok)
+
+
 def compute_findings(ctx: dict[str, Any]) -> list[dict[str, Any]]:
     """ctx: now (UTC), settings, vehicles, chargers (rows merged with live values), site, prices, sessions, state_at."""
     now: datetime = ctx["now"]
@@ -104,10 +110,11 @@ def compute_findings(ctx: dict[str, Any]) -> list[dict[str, Any]]:
     out: list[dict[str, Any]] = []
 
     # --- notify target
-    if not str(settings.get("notify_targets") or "").strip():
+    if not _notify_ok(ctx):
         out.append(finding("notify_target", "warning",
-                           "Ingen modtager til beskeder er sat op – du får ikke besked, hvis ladningen fejler.",
-                           "none", link="settings"))
+                           "Ingen modtager til beskeder er sat op – du får ikke besked, hvis ladningen fejler. "
+                           "Slå dem til på telefonen under Indstillinger → Beskeder.",
+                           "none", link="settings:beskeder"))
 
     # --- prices
     pr = ctx.get("prices") or {}
@@ -245,6 +252,7 @@ def build_context(engine: Any) -> dict[str, Any]:
     return {
         "now": now,
         "settings": db.get_settings(),
+        "notify_ok": engine._notify_configured(),
         "vehicles": vehicles,
         "chargers": chargers,
         "site": live.get("site") or {},
@@ -474,7 +482,7 @@ def self_test_lines(ctx: dict[str, Any], polls: dict[str, Any]) -> list[dict[str
 
     prot = _truthy((ctx.get("settings") or {}).get("fuse_protection_enabled"))
     bad = [f for f in compute_findings({**ctx, "vehicles": [], "prices": {"slots": [{"start": now, "end": now + timedelta(days=2)}],
-                                                                           "last_fetch": now}, "settings": {**(ctx.get("settings") or {}), "notify_targets": "x"}})
+                                                                           "last_fetch": now}, "notify_ok": True})
            if f["id"].startswith("fuse_")]
     if bad:
         for f in bad:
@@ -484,7 +492,7 @@ def self_test_lines(ctx: dict[str, Any], polls: dict[str, Any]) -> list[dict[str
                            "Beskyttelse af hovedsikringen er slået til og ser rigtig ud." if prot
                            else "Sikringsindstillingerne ser rigtige ud (beskyttelsen er slået fra)."))
 
-    if str((ctx.get("settings") or {}).get("notify_targets") or "").strip():
+    if _notify_ok(ctx):
         lines.append(_line("Beskeder", "Modtagere", "ok", "Der er sat modtagere til beskeder."))
     else:
         lines.append(_line("Beskeder", "Modtagere", "warning", "Ingen modtager til beskeder er sat op."))

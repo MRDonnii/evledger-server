@@ -163,6 +163,19 @@ class PushService:
         ch = row["notify_channel"] if row else DEFAULT_CHANNEL
         return ch if ch in CHANNELS else DEFAULT_CHANNEL
 
+    def ha_configured(self) -> bool:
+        """Can messages go through Home Assistant at all: a receiver and a connection are set up."""
+        s = self.db.get_settings()
+        return all(str(s.get(k) or "").strip() for k in ("notify_targets", "ha_url", "ha_token"))
+
+    def effective_channel(self, user_id: str) -> str:
+        """The channel really used. "ha" is only the default until something is chosen: when Home Assistant has no
+        receiver and the user switched messages on for a device, they go to the device (else they went nowhere)."""
+        ch = self.get_channel(user_id)
+        if ch == "ha" and not self.ha_configured() and self.device_count([user_id]):
+            return "push"
+        return ch
+
     def set_channel(self, user_id: str, channel: str) -> str:
         if channel not in CHANNELS:
             raise ValueError("notify_channel skal være ha, push eller both")
@@ -175,10 +188,8 @@ class PushService:
         """Who gets EV Ledger's automatic messages, and how. The HA targets (`notify_targets`) are one shared list,
         so HA is used unless every admin/family user chose "push"; push goes to the users who chose push/both."""
         with self.db.connect() as conn:
-            rows = conn.execute(
-                "SELECT u.id, COALESCE(p.notify_channel, 'ha') AS ch FROM users u "
-                "LEFT JOIN push_user_settings p ON p.user_id = u.id WHERE u.role IN (?, ?)", NOTIFY_ROLES).fetchall()
-        chans = {r["id"]: (r["ch"] if r["ch"] in CHANNELS else DEFAULT_CHANNEL) for r in rows}
+            rows = conn.execute("SELECT id FROM users WHERE role IN (?, ?)", NOTIFY_ROLES).fetchall()
+        chans = {r["id"]: self.effective_channel(r["id"]) for r in rows}
         return {
             "ha": not chans or any(c in ("ha", "both") for c in chans.values()),
             "push_users": [uid for uid, c in chans.items() if c in ("push", "both")],

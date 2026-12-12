@@ -726,7 +726,11 @@ function renderChecks() {
   if (undoIds.length) window._chkTick = setTimeout(renderChecks, 1000);
 }
 
-window.gotoTab = (tab) => document.querySelector(`.tab[data-tab="${tab}"]`)?.click();
+window.gotoTab = (target) => {  // "settings" or "settings:beskeder" (tab:page)
+  const [tab, sub] = String(target).split(":");
+  document.querySelector(`.tab[data-tab="${tab}"]`)?.click();
+  if (sub) document.querySelector(`#settings-subnav .subtab[data-sub="${sub}"]`)?.click();
+};
 
 function _leave(btn, after) {
   const card = btn?.closest(".chk-card");

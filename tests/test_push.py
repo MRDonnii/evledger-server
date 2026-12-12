@@ -173,6 +173,28 @@ class ChannelRoutingTests(Base):
         self.eng._deliver_ha_notification.assert_awaited_once()
         self.assertEqual(self.sent, [])
 
+    def test_device_gets_messages_when_home_assistant_has_no_receiver(self) -> None:
+        """Switching messages on for a phone is enough; the untouched "Home Assistant" default must not swallow them."""
+        self.db.set_settings({"notify_targets": ""})
+        with patch("pywebpush.webpush", side_effect=self.fake_webpush()):
+            self.assertTrue(run(self.eng._send_notification("t", "m", retry=False)))
+        self.eng._deliver_ha_notification.assert_not_awaited()
+        self.assertEqual(sorted(self.sent), ["1", "2"])
+        self.assertEqual(self.push.effective_channel(self.admin["id"]), "push")
+
+    def test_setup_check_knows_every_way_to_get_messages(self) -> None:
+        from backend.core import checks
+
+        def warned() -> bool:
+            return any(f["id"] == "notify_target" for f in checks.list_checks(self.eng)["findings"])
+        self.assertFalse(warned())  # Home Assistant receiver
+        self.db.set_settings({"notify_targets": ""})
+        self.assertFalse(warned())  # phones with EV Ledger messages
+        for u in (self.admin, self.family):
+            for d in self.push.list_devices(u["id"]):
+                self.push.delete_device(u["id"], d["id"])
+        self.assertTrue(warned())  # only a guest's phone is left: nobody is told
+
     def test_push_only_when_everyone_chose_push(self) -> None:
         self.push.set_channel(self.admin["id"], "push")
         self.push.set_channel(self.family["id"], "push")

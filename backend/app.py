@@ -88,7 +88,7 @@ remote_access = RemoteAccess(db)
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
-    log_event("startup", "EV Ledger starter", version="0.25.48")
+    log_event("startup", "EV Ledger starter", version="0.25.49")
     await ocpp_server.start()
     await engine.start()
     await remote_access.autostart()  # opt-in Tailscale; never blocks or touches charging
@@ -100,7 +100,7 @@ async def lifespan(app: FastAPI):
         await ocpp_server.stop()
 
 
-app = FastAPI(title="EV Ledger Server", version="0.25.48", lifespan=lifespan)
+app = FastAPI(title="EV Ledger Server", version="0.25.49", lifespan=lifespan)
 
 _agent_log = RingLogHandler()
 logging.getLogger().addHandler(_agent_log)
@@ -919,9 +919,9 @@ def push_vapid_public_key(_: dict = Depends(current_user)) -> dict[str, str]:
 def push_get_settings(user: dict = Depends(current_user)) -> dict[str, Any]:
     uid = _push_user_id(user)
     s = db.get_settings()
-    return {"notify_channel": push_service.get_channel(uid), "channels": list(PUSH_CHANNELS),
+    return {"notify_channel": push_service.effective_channel(uid), "channels": list(PUSH_CHANNELS),
             "public_base_url": s.get("public_base_url", ""),
-            "ha_configured": bool(str(s.get("notify_targets") or "").strip() and str(s.get("ha_url") or "").strip())}
+            "ha_configured": push_service.ha_configured()}
 
 
 @app.put("/api/push/settings")

@@ -134,6 +134,9 @@ class FindingsTest(unittest.TestCase):
 
 
 class FakeEngine:
+    def _notify_configured(self) -> bool:
+        return True
+
     def __init__(self, db):
         self.db = db
         self.live_state = {}

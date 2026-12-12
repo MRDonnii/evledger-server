@@ -1814,7 +1814,7 @@ function renderTyresOverview() {
   const active = sets.find((s) => s.active) || sets[0] || null;
   if (sumEl) {
     sumEl.textContent = active
-      ? `· ${active.kind === "winter" ? "❄️" : "☀️"} ${escapeHtml(active.name)} · ${Number(active.km_total || 0).toLocaleString("da-DK")} km${active.wh_per_km ? ` · ${active.wh_per_km} Wh/km` : ""}`
+      ? `· ${active.kind === "winter" ? "❄️" : "☀️"} ${active.name} · ${Number(active.km_total || 0).toLocaleString("da-DK")} km${active.wh_per_km ? ` · ${active.wh_per_km} Wh/km` : ""}`
       : "· Ingen dæksæt";
   }
   if (!sets.length) {
@@ -2637,10 +2637,10 @@ function renderPriceChart() {
 
   if (headEl && firstVehicle) {
     headEl.textContent = !isPlugged
-      ? `${escapeHtml(firstVehicle.name)}: Ikke sat til — viser elpriser og hvad der sker, hvis den bliver sat til`
+      ? `${firstVehicle.name}: Ikke sat til — viser elpriser og hvad der sker, hvis den bliver sat til`
       : (blocks.length
-        ? `${escapeHtml(firstVehicle.name)}: ${blocks.length === 1 ? "1 planlagt ladeperiode" : `${blocks.length} planlagte ladeperioder`} · ${fmtNum(firstVehicle.planned_kwh || 0, 1)} kWh · forventet pris ${firstVehicle.planned_cost != null ? fmtKr(firstVehicle.planned_cost) : "–"} · klar kl. ${readyTime(firstVehicle)}`
-        : `${escapeHtml(firstVehicle.name)}: Ingen net-ladeblokke planlagt lige nu (mål ${Math.round(targetSoc)} % · tilstand: ${escapeHtml(modeLabelDa(firstVehicle.charge_mode))})`);
+        ? `${firstVehicle.name}: ${blocks.length === 1 ? "1 planlagt ladeperiode" : `${blocks.length} planlagte ladeperioder`} · ${fmtNum(firstVehicle.planned_kwh || 0, 1)} kWh · forventet pris ${firstVehicle.planned_cost != null ? fmtKr(firstVehicle.planned_cost) : "–"} · klar kl. ${readyTime(firstVehicle)}`
+        : `${firstVehicle.name}: Ingen net-ladeblokke planlagt lige nu (mål ${Math.round(targetSoc)} % · tilstand: ${modeLabelDa(firstVehicle.charge_mode)})`);
   }
   if (blocksEl) {
     blocksEl.classList.toggle("hidden", !isPlugged);

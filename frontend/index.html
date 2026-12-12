@@ -3,7 +3,7 @@
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
-  <title>EV Ledger</title>
+  <title>EV Ledger – Smart Charging</title>
   <meta name="theme-color" content="#0b1120" media="(prefers-color-scheme: dark)" />
   <meta name="theme-color" content="#eef2f7" media="(prefers-color-scheme: light)" />
   <meta name="color-scheme" content="dark light" />
@@ -23,7 +23,7 @@
 <body>
   <div id="auth-screen" class="auth-wrap hidden">
     <div class="auth-card">
-      <div class="brand-badge"><img src="static/icon-192.png?v=20261208-0655" alt="" class="brand-ico" /> EV Ledger</div>
+      <div class="brand-badge"><img src="static/icon-192.png?v=20261208-0655" alt="" class="brand-ico" /> EV Ledger – Smart Charging</div>
       <h1 id="auth-title">Log ind</h1>
       <p id="auth-subtitle" class="muted">Selvstændig elbil-, solcelle- og energistyring</p>
       <form id="auth-form">
@@ -47,7 +47,7 @@
   <div id="app" class="hidden">
     <header class="topbar">
       <div class="topbar-left">
-        <span class="logo"><img src="static/icon-192.png?v=20261208-0655" alt="" class="brand-ico" /> EV Ledger</span>
+        <span class="logo"><img src="static/icon-192.png?v=20261208-0655" alt="" class="brand-ico" /> EV Ledger<span class="logo-tag">Smart Charging</span></span>
         <span class="pill" id="pill-price">– kr/kWh</span>
         <span class="pill green" id="pill-co2">– g CO₂</span>
         <span class="pill standalone" id="pill-ha-mode">🟢 Selvstændig drift</span>
@@ -384,7 +384,7 @@
       <section id="tab-settings" class="tab-panel hidden">
         <div class="settings-subnav" id="settings-subnav">
           <button type="button" class="subtab admin-only active" data-sub="prices">💸 Elpriser &amp; Strømligning</button>
-          <button type="button" class="subtab admin-only" data-sub="schedule">📅 Ugeskema</button>
+          <button type="button" class="subtab admin-only" data-sub="schedule">📅 Ugeplan</button>
           <button type="button" class="subtab admin-only" data-sub="control">⚡ Styring &amp; Sikringer</button>
           <button type="button" class="subtab admin-only" data-sub="users">👥 Brugere &amp; Roller</button>
           <button type="button" class="subtab admin-only" data-sub="ha">🏠 Home Assistant &amp; API</button>
@@ -513,12 +513,12 @@
           </div>
         </form>
 
-        <!-- SUBTAB: UGESKEMA (INTERAKTIVT KALENDERSKEMA) -->
+        <!-- SUBTAB: UGEPLAN -->
         <div class="settings-pane hidden" data-pane="schedule">
           <div class="card">
             <div class="card-head">
               <div>
-                <h2>📅 Interaktivt kalenderskema for opladning</h2>
+                <h2>📅 Ugeplan for opladning</h2>
                 <p class="muted small">Tryk direkte på dage, tidspunkter og batteriprocent — ændringer gemmes automatisk med det samme.</p>
               </div>
               <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap">
@@ -528,7 +528,7 @@
             </div>
             <div style="display:flex;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap;margin-top:10px">
               <label class="inline-check" style="font-size:14px;color:var(--tx-e2e8f0);cursor:pointer">
-                <input type="checkbox" id="wp-enabled" /> <strong>Aktivér kalenderskema for denne bil</strong>
+                <input type="checkbox" id="wp-enabled" /> <strong>Brug ugeplanen for denne bil</strong>
               </label>
               <div class="cal-presets" id="wp-presets">
                 <button type="button" class="dep-chip" data-wpreset="weekdays">🏢 Hverdage 07:00 (80%)</button>

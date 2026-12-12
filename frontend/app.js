@@ -65,10 +65,13 @@ function fmtKr(n, digits = 2) {
 }
 function chargerStateLabel(st) {
   return {
-    charging: "lader", paused: "på pause", idle: "ledig", available: "ledig", connected: "bil tilsluttet",
+    charging: "lader", paused: "på pause", idle: "ledig", disconnected: "ikke tilsluttet", ready: "klar til at lade", starting: "starter", stopping: "stopper", complete: "færdig", completed: "færdig", waiting: "venter", available: "ledig", connected: "bil tilsluttet",
     plugged: "bil tilsluttet", suspended: "venter", finished: "færdig", offline: "ikke forbundet",
     error: "fejl", faulted: "fejl", unavailable: "ikke tilgængelig", unknown: "ukendt",
   }[String(st || "").toLowerCase()] || st || "";
+}
+function modeLabelDa(m) {
+  return { smart: "Smart (billigst)", solar_cheapest: "Sol + billigst", solar: "Kun sol", pv_only: "Kun sol", price_cap: "Prisloft", now: "Lad nu", pause: "Pause", off: "Fra", manual: "Manuel" }[String(m || "").toLowerCase()] || m || "";
 }
 function driverLabel(d) {
   return { simulator: "simulator", ocpp: "OCPP", zaptec: "Zaptec", easee: "Easee", ha_switch: "Home Assistant", manual: "manuel" }[d] || d || "";
@@ -120,16 +123,85 @@ function escapeHtml(str) {
     .replace(/'/g, "&#39;");
 }
 
+/** One short message at the bottom of the screen (used when a save or a command fails). */
+let _toastTimer = null;
+function showToast(text) {
+  let el = document.getElementById("evl-toast");
+  if (!el) {
+    el = document.createElement("div");
+    el.id = "evl-toast";
+    el.className = "evl-toast";
+    el.setAttribute("role", "alert");
+    el.addEventListener("click", () => el.classList.remove("show"));
+    document.body.appendChild(el);
+  }
+  el.textContent = text;
+  el.classList.add("show");
+  clearTimeout(_toastTimer);
+  _toastTimer = setTimeout(() => el.classList.remove("show"), 7000);
+}
+
+/** A save or command failed: tell the user and put every field back to the stored value. */
+function saveFailed(e) {
+  const detail = e && e.hasDetail && e.message ? e.message : "";
+  showToast(detail ? `Kunne ikke gemme – prøv igen. ${detail}` : "Kunne ikke gemme – prøv igen");
+  const a = document.activeElement;
+  if (a && a.blur && /^(INPUT|SELECT|TEXTAREA)$/.test(a.tagName)) a.blur();
+  if (state) { try { renderDashboard(); renderDevices(); } catch (_) { /* the next refresh redraws */ } }
+}
+// Every save/command goes through api(); a failure nobody caught shows the message instead of staying silent.
+window.addEventListener("unhandledrejection", (ev) => {
+  const e = ev.reason;
+  if (e && e.isWrite && !e.handled) { ev.preventDefault(); saveFailed(e); }
+});
+
+// A time field only blocks redrawing while the user is really editing it. On phones the field keeps focus after the
+// time is chosen, so the focus alone must not freeze the cards.
+const EDIT_GRACE_MS = 20000;
+let _editAt = 0;
+let _editBlurTimer = null;
+const _isTimeField = (el) => el && el.tagName === "INPUT" && (el.type === "time" || el.type === "datetime-local");
+function userIsEditing(root, selector) {
+  const a = document.activeElement;
+  return Boolean(root && a && root.contains(a) && a.matches(selector) && Date.now() - _editAt < EDIT_GRACE_MS);
+}
+["focusin", "input", "keydown", "pointerdown"].forEach((t) => document.addEventListener(t, (ev) => {
+  if (_isTimeField(ev.target)) _editAt = Date.now();
+  if (t === "keydown" && ev.key === "Enter" && _isTimeField(ev.target)) ev.target.blur();
+}, true));
+document.addEventListener("change", (ev) => {
+  const el = ev.target;
+  if (!_isTimeField(el)) return;
+  _editAt = Date.now();
+  clearTimeout(_editBlurTimer);  // the saved value is in; let go of the field shortly after the last change
+  _editBlurTimer = setTimeout(() => { if (document.activeElement === el) el.blur(); }, 1200);
+});
+document.addEventListener("focusout", (ev) => {
+  if (_isTimeField(ev.target) && state) setTimeout(() => { try { renderDashboard(); } catch (_) { /* next refresh */ } }, 60);
+});
+
 async function api(path, opts = {}) {
   const url = path.startsWith("/") ? `${BASE_PATH}${path}` : path;
-  const res = await fetch(url, {
-    headers: { "Content-Type": "application/json", ...(opts.headers || {}) },
-    ...opts,
-  });
+  const isWrite = String(opts.method || "GET").toUpperCase() !== "GET";
+  let res;
+  try {
+    res = await fetch(url, {
+      headers: { "Content-Type": "application/json", ...(opts.headers || {}) },
+      ...opts,
+    });
+  } catch (netErr) {
+    const e = new Error("Ingen forbindelse til serveren.");
+    e.isWrite = isWrite;
+    e.hasDetail = true;
+    throw e;
+  }
   if (!res.ok) {
     const err = await res.json().catch(() => ({ detail: res.statusText }));
     const d = err.detail;
-    const e = new Error((d && typeof d === "object" ? d.message : d) || res.statusText);
+    const serverText = d && typeof d === "object" ? d.message : d;
+    const e = new Error((typeof serverText === "string" && serverText) || res.statusText);
+    e.isWrite = isWrite;
+    e.hasDetail = typeof serverText === "string" && Boolean(serverText) && !Array.isArray(d);
     e.status = res.status;
     if (d && typeof d === "object") { e.code = d.code; e.retryAfter = d.retry_after; }
     // Tofaktor udefra: sessionen skal bekræftes med en kode (eller tofaktor mangler helt).
@@ -156,25 +228,68 @@ function readyTime(v, fallback = "07:00", day = false) {
   return `${new Intl.DateTimeFormat("da-DK", { weekday: "short", timeZone: "Europe/Copenhagen" }).format(d)} ${t}`;
 }
 
-/** Smart (billigst): one ready-by time for every day, and optionally another one on single days. */
+/** The ready-by time for tomorrow's weekday, for sentences that say "i morgen". Not the next deadline: that may be
+ *  today (before the morning time) or a later day (week plan, one-time trip). */
+function readyTimeTomorrow(v, fallback = "07:00") {
+  const cph = (d, o) => new Intl.DateTimeFormat("en-CA", { timeZone: "Europe/Copenhagen", ...o }).format(d);
+  const dayOnly = { year: "numeric", month: "2-digit", day: "2-digit" };
+  const tomorrow = new Date(Date.now() + 24 * 3600e3);
+  const dl = v?.deadline ? new Date(v.deadline) : null;
+  if (dl && !Number.isNaN(dl.getTime()) && cph(dl, dayOnly) === cph(tomorrow, dayOnly)) return readyTime(v, fallback);
+  const wd = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"].indexOf(cph(tomorrow, { weekday: "short" }));
+  const plan = v?.week_plan_enabled ? (v.week_plan || {})[String(wd)] : null;
+  const t = (plan && plan.enabled && plan.ready_by) || (v?.smart_days || {})[String(wd)] || v?.ready_by || fallback;
+  return String(t).slice(0, 5);
+}
+
+/** Smart (billigst): one ready-by time for every day, and optionally another one on single days.
+ *  Only shown when it can decide: not under the week plan (it has its own times per day). Under a one-time trip the
+ *  trip decides, so a short line says so. */
 function smartDaysHtml(v) {
+  const mode = String(v.charge_mode || "smart").toLowerCase();
+  if (!v.one_time_active && mode === "smart" && v.week_plan_enabled) return "";
   const own = v.smart_days || {}, base = String(v.ready_by || "07:00").slice(0, 5);
   const names = ["Man", "Tirs", "Ons", "Tors", "Fre", "Lør", "Søn"];
+  const tripNote = v.one_time_active ? `<div class="muted small">Engangsturen bestemmer, indtil den er overstået.</div>` : "";
   return `<div class="smart-days">
     <div class="sd-head"><strong>🕒 Klar senest – dag for dag</strong>${Object.keys(own).length ? `<button type="button" class="dep-chip" onclick="resetSmartDays('${v.id}')">Samme tid alle dage (${escapeHtml(base)})</button>` : ""}</div>
+    ${tripNote}
     <div class="sd-grid">${names.map((n, i) => `<label class="sd-day ${own[i] ? "own" : ""}"><span>${n}</span><input type="time" class="dep-time-input" aria-label="Klar senest ${n}" value="${escapeHtml(own[i] || base)}" onchange="setSmartDay('${v.id}', ${i}, this.value)" /></label>`).join("")}</div>
-    <div class="muted small">Bilen lader i de billigste timer og er klar til den tid, der står på dagen.</div>
+    <div class="muted small">Bilen lader i de billigste timer og er klar til den tid, der står på dagen. Tømmer du en dag, bruges standardtiden.</div>
   </div>`;
 }
-window.setSmartDay = async (vid, day, value) => {
+// Saves of the per-day times go one at a time and always carry the whole current map, so two quick changes
+// cannot overwrite each other.
+const _smartDaySaves = {};
+function saveSmartDays(vid, map) {
+  const job = _smartDaySaves[vid] || (_smartDaySaves[vid] = { map, busy: false });
+  job.map = map;
+  if (job.busy) return Promise.resolve();  // the running save picks up the newest map when it is done
+  job.busy = true;
+  return (async () => {
+    let failure = null;
+    try {
+      let sent;
+      do {
+        sent = job.map;
+        await api(`/api/vehicles/${vid}`, { method: "PATCH", body: JSON.stringify({ smart_days: sent }) });
+      } while (sent !== job.map);
+    } catch (e) { failure = e; }
+    delete _smartDaySaves[vid];
+    try { await refreshAll(); } catch (_) { /* the next refresh redraws */ }
+    if (failure) throw failure;
+  })();
+}
+window.setSmartDay = (vid, day, value) => {
   const v = state?.vehicles?.[vid];
-  if (!v || !value) return;
-  const days = { ...(v.smart_days || {}) };
-  if (value.slice(0, 5) === String(v.ready_by || "07:00").slice(0, 5)) delete days[day]; else days[day] = value.slice(0, 5);
-  v.smart_days = days;  // a quick change on another day must not lose this one
-  await updateVehicleField(vid, { smart_days: days });
+  if (!v) return Promise.resolve();
+  const days = { ...(_smartDaySaves[vid]?.map || v.smart_days || {}) };
+  const t = String(value || "").slice(0, 5);
+  // An empty field or the standard time clears the day's own time (back to the standard time).
+  if (!t || t === String(v.ready_by || "07:00").slice(0, 5)) delete days[day]; else days[day] = t;
+  return saveSmartDays(vid, days);
 };
-window.resetSmartDays = (vid) => updateVehicleField(vid, { smart_days: {} });
+window.resetSmartDays = (vid) => saveSmartDays(vid, {});
 
 function fmtTime(iso) {
   if (!iso) return "–";
@@ -498,24 +613,24 @@ function renderDashboard() {
     return `
       <div class="card">
         <div class="card-head">
-          <h2>⚡ ${ch.name}</h2>
+          <h2>⚡ ${escapeHtml(ch.name)}</h2>
           <div style="display:flex;gap:.35rem;flex-wrap:wrap">${chemBadge}${lfpBadge}${fuseBadge}</div>
         </div>
-        <div class="muted small">Bil: <strong>${v ? v.name : "Ingen"}</strong> · Lader: <strong>${ch.state}</strong> (${fmtW(ch.power_w)} · ${ch.current_a} A · ${ch.active_phases || ch.phases}P)</div>
+        <div class="muted small">Bil: <strong>${v ? escapeHtml(v.name) : "Ingen"}</strong> · Lader: <strong>${escapeHtml(chargerStateLabel(ch.state))}</strong> (${fmtW(ch.power_w)} · ${ch.current_a} A · ${ch.active_phases || ch.phases}P)</div>
 
         <div class="explain-box ${explainCls}">
           ${isCharging ? `<span class="pulse-dot"></span>` : `<span>ℹ️</span>`}
-          <span>${ch.status_explain || ch.status}</span>
+          <span>${escapeHtml(ch.status_explain || ch.status)}</span>
         </div>
 
         ${v ? `
           <div class="car-stage ${isCharging ? "is-charging" : ""}">
-            <img src="${v.resolved_image_url || v.image_url || v.default_image_url || "/static/cars/generic_sedan.svg"}" onerror="this.onerror=null;this.src='${v.default_image_url || "/static/cars/generic_sedan.svg"}'" alt="${v.name}" class="car-photo" />
+            <img src="${escapeHtml(v.resolved_image_url || v.image_url || v.default_image_url || "/static/cars/generic_sedan.svg")}" onerror="this.onerror=null;this.src=this.dataset.fb" data-fb="${escapeHtml(v.default_image_url || "/static/cars/generic_sedan.svg")}" alt="${escapeHtml(v.name)}" class="car-photo" />
           </div>
           ${renderBatteryBar(ch, v, soc, isCharging, isPlugged)}
           <div class="car-customizer" style="margin-top:8px">
             <div class="body-pills">
-              ${v.active_schedule_label ? `<button type="button" class="body-pill active" onclick="openWeekScheduleTab()" title="Klik for at redigere ugeskema">📅 ${v.active_schedule_label}</button>` : `<button type="button" class="body-pill" onclick="openWeekScheduleTab()">📅 Opsæt ugeskema</button>`}
+              ${v.active_schedule_label ? `<button type="button" class="body-pill active" onclick="openWeekScheduleTab()" title="Klik for at redigere ugeplanen">📅 ${escapeHtml(v.active_schedule_label)}</button>` : `<button type="button" class="body-pill" onclick="openWeekScheduleTab()">📅 Opsæt ugeplan</button>`}
               <label class="body-pill ${v.image_url ? "active" : ""}" style="cursor:pointer" title="Upload eget bilbillede (PNG/JPG/WEBP)">📷 ${v.image_url ? "Skift bilfoto" : "Tilføj eget bilfoto"}<input type="file" accept="image/*" style="display:none" onchange="uploadCarPhoto('${v.id}', this)" /></label>
               ${v.image_url ? `<button type="button" class="body-pill" onclick="updateVehicleField('${v.id}', {image_url:''})">✕ Fjern foto</button>` : ""}
             </div>
@@ -546,7 +661,7 @@ function renderDashboard() {
               return `
                 <div style="position:relative;height:26px;border-radius:10px;overflow:hidden;background:rgba(148,163,184,.16);display:flex;border:1px solid rgba(148,163,184,.25)">
                   <div style="width:${minS}%;background:linear-gradient(90deg,#ef4444,#f59e0b);display:flex;align-items:center;justify-content:center;font-size:10px;font-weight:800;color:var(--tx-fff);overflow:hidden" title="0–${minS}%: Nød-ladning straks">🚨 ${minS}%</div>
-                  <div style="width:${Math.max(0, tgtS - minS)}%;background:linear-gradient(90deg,#16a34a,#22c55e);display:flex;align-items:center;justify-content:center;font-size:10px;font-weight:800;color:var(--tx-fff);overflow:hidden" title="${minS}–${tgtS}%: Smart billigst / skema">⚡ ${tgtS}%</div>
+                  <div style="width:${Math.max(0, tgtS - minS)}%;background:linear-gradient(90deg,#16a34a,#22c55e);display:flex;align-items:center;justify-content:center;font-size:10px;font-weight:800;color:var(--tx-fff);overflow:hidden" title="${minS}–${tgtS}%: Smart billigst / ugeplan">⚡ ${tgtS}%</div>
                   ${bonS > tgtS ? `<div style="width:${bonS - tgtS}%;background:linear-gradient(90deg,#0284c7,#38bdf8);display:flex;align-items:center;justify-content:center;font-size:10px;font-weight:800;color:var(--tx-fff);overflow:hidden" title="${tgtS}–${bonS}%: Bonus ved prisloft / sol">💸 ${bonS}%</div>` : ""}
                   <div style="position:absolute;top:0;bottom:0;left:${curS}%;width:3px;background:#ffffff;box-shadow:0 0 8px #fff;transform:translateX(-50%)" title="Nuværende batteri: ${curS} %"></div>
                 </div>
@@ -593,13 +708,13 @@ function renderDashboard() {
                 </div>
                 <div class="dep-help">Tidspunktet bilen skal være færdigladet til — EV Ledger finder de billigste timer inden da.</div>
                 ${v.active_schedule_label ? `
-                  <div class="muted small" style="margin-bottom:8px">📅 Styres af kalenderskema: <strong style="color:var(--tx-e0f2fe)">${v.active_schedule_label}</strong></div>
-                  <div class="dep-presets"><button type="button" class="dep-chip active" onclick="openWeekScheduleTab()">📅 Åbn kalenderskema</button></div>
+                  <div class="muted small" style="margin-bottom:8px">📅 ${v.one_time_active ? "Styres af engangsturen" : "Styres af ugeplanen"}: <strong style="color:var(--tx-e0f2fe)">${escapeHtml(v.active_schedule_label)}</strong></div>
+                  <div class="dep-presets"><button type="button" class="dep-chip active" onclick="openWeekScheduleTab()">📅 Åbn ugeplanen</button></div>
                 ` : `
                   <input type="time" class="dep-time-input" value="${v.ready_by}" onchange="updateVehicleField('${v.id}', {ready_by: this.value})" />
                   <div class="dep-presets">
                     ${["06:30", "07:00", "08:00", "09:00"].map((t) => `<button type="button" class="dep-chip ${v.ready_by === t ? "active" : ""}" onclick="updateVehicleField('${v.id}', {ready_by:'${t}'})">${t}</button>`).join("")}
-                    <button type="button" class="dep-chip" onclick="openWeekScheduleTab()">📅 Kalenderskema</button>
+                    <button type="button" class="dep-chip" onclick="openWeekScheduleTab()">📅 Ugeplan</button>
                   </div>
                   ${smartDaysHtml(v)}
                 `}
@@ -696,7 +811,7 @@ function renderDashboard() {
       </div>
     `;
   }).join("");
-  if (!grid.querySelector('input[type="time"]:focus')) grid.innerHTML = gridHtml;  // never redraw under a time being chosen
+  if (!userIsEditing(grid, 'input[type="time"]')) grid.innerHTML = gridHtml;  // never redraw under a time being chosen
 
   renderHeroCockpit();
   renderCommuteAdvisor();
@@ -1093,7 +1208,7 @@ function renderHeroCockpit() {
     <div class="hc-grid">
       <div class="hc-info-col">
         <div class="hc-title-row">
-          <h2 class="hc-name">${v.name}</h2>
+          <h2 class="hc-name">${escapeHtml(v.name)}</h2>
           <span class="hc-pill ${statusCls}"><i class="hc-dot"></i>${statusLabel}</span>
         </div>
         <div class="hc-model-sub">${escapeHtml(modelLabel(v))} · ${fmtNum(v.capacity_kwh, 1)} kWh</div>
@@ -1109,7 +1224,7 @@ function renderHeroCockpit() {
 
       <div class="hc-car-stage">
         <div class="hc-car-wrap">
-          <img src="${carImg}" onerror="this.onerror=null;this.src='${fallbackImg}'" alt="${escapeHtml(v.name || "")}" class="hc-car-img ${charging ? "is-charging" : ""}" />
+          <img src="${escapeHtml(carImg)}" data-fb="${escapeHtml(fallbackImg)}" onerror="this.onerror=null;this.src=this.dataset.fb" alt="${escapeHtml(v.name || "")}" class="hc-car-img ${charging ? "is-charging" : ""}" />
           ${(charging || plugged) && rawCarImg.includes("_charging.webp") ? `
             <svg class="hc-car-cable-overlay ${charging ? "" : "wait"}" viewBox="0 0 1376 768" aria-hidden="true">
               <path class="hc-cable-base" pathLength="1" d="${carCablePath}"/>
@@ -1219,7 +1334,7 @@ function renderHeroCockpit() {
   const chargeFoldEl = document.getElementById("charge-fold");
   if (chargeFoldEl) chargeFoldEl.classList.toggle("hidden", !(plugged || charging));
 
-  if (modeBarEl && !modeBarEl.querySelector("input:focus")) {  // never redraw under a time being chosen
+  if (modeBarEl && !userIsEditing(modeBarEl, "input")) {  // never redraw under a time being chosen
     if (!(plugged || charging)) {
       _heroArmedMode = null;
       window._heroOtOpen = false;
@@ -1233,7 +1348,7 @@ function renderHeroCockpit() {
     const activeKey = otAct ? "onetime" : (curMode === "smart" && wpOn ? "schedule" : curMode);
     const modes = [
       { id: "smart", ico: "⚡", lbl: "Smart (billigst)", sub: "Automatisk elpris" },
-      { id: "schedule", ico: "📅", lbl: "Skema", sub: wpOn ? "Kalenderskema aktivt" : "Brug kalenderskema" },
+      { id: "schedule", ico: "📅", lbl: "Ugeplan", sub: wpOn ? "Ugeplanen er aktiv" : "Brug ugeplanen" },
       { id: "onetime", ico: "🗺️", lbl: "Engangstur", sub: otAct ? `${Math.round(v.one_time_target_soc || 100)} % planlagt` : "Sæt enkelt tur" },
       ...(hasSolar ? [{ id: "pv_only", ico: "☀️", lbl: "Kun sol", sub: "100 % soloverskud" }] : []),
       { id: "now", ico: "🚀", lbl: "Lad nu", sub: "Fuld styrke straks" },
@@ -1282,7 +1397,7 @@ function renderHeroCockpit() {
         <span class="m-sub">${isArm ? armTxt : (isAct ? "Aktiv nu" : m.sub)}</span>
         ${isArm ? `<span class="m-prog"></span>` : ""}
       </button>`;
-    }).join("")}</div>${otDrawerHtml}${activeKey === "smart" ? smartDaysHtml(v) : ""}`;
+    }).join("")}</div>${otDrawerHtml}${activeKey === "smart" || activeKey === "onetime" ? smartDaysHtml(v) : ""}`;
 
     modeBarEl.querySelectorAll("[data-hmode]").forEach((btn) => {
       btn.addEventListener("click", async () => {
@@ -1510,10 +1625,10 @@ function renderCommuteAdvisor() {
     const askSkipHtml = showAskSkip ? `
       <div style="padding:10px 12px;border-radius:11px;background:rgba(var(--rgb-15-23-42), .65);border:1px solid rgba(56,189,248,.45);display:grid;gap:7px">
         <div style="font-size:12.5px;color:var(--tx-f8fafc)"><strong>💬 Vil du springe i nat over og vente til ${escapeHtml(cheapOpt.day_name.toLowerCase())} kl. ${escapeHtml(cheapOpt.hour || "")}?</strong></div>
-        <div class="muted small">Standardplanen gør bilen klar i morgen kl. <strong>${escapeHtml(readyTime(v, "06:15"))}</strong> i de billigste timer. Venter du til ${escapeHtml(cheapOpt.day_name.toLowerCase())} (${cheapOpt.price != null ? cheapOpt.price.toFixed(2).replace(".", ",") : "?"} kr/kWh), sparer du ca. <strong>${Math.round(cheapOpt.savings_vs_today_dkk || adv.savings_dkk || 0)} kr</strong>.</div>
+        <div class="muted small">Standardplanen gør bilen klar i morgen kl. <strong>${escapeHtml(readyTimeTomorrow(v, "06:15"))}</strong> i de billigste timer. Venter du til ${escapeHtml(cheapOpt.day_name.toLowerCase())} (${cheapOpt.price != null ? cheapOpt.price.toFixed(2).replace(".", ",") : "?"} kr/kWh), sparer du ca. <strong>${Math.round(cheapOpt.savings_vs_today_dkk || adv.savings_dkk || 0)} kr</strong>.</div>
         <div style="display:flex;gap:7px;flex-wrap:wrap">
           <button type="button" class="dep-chip active" onclick="updateVehicleField('${v.id}', {plan_strategy:'week_cheapest'})">✅ Ja, vent til ${escapeHtml(cheapOpt.day_name.toLowerCase())}</button>
-          <button type="button" class="dep-chip" onclick="localStorage.setItem('evl_skip_prompt_dismissed','${todayKey}'); renderCommuteAdvisor();">⚡ Nej, gør klar til i morgen kl. ${escapeHtml(readyTime(v, "06:15"))}</button>
+          <button type="button" class="dep-chip" onclick="localStorage.setItem('evl_skip_prompt_dismissed','${todayKey}'); renderCommuteAdvisor();">⚡ Nej, gør klar til i morgen kl. ${escapeHtml(readyTimeTomorrow(v, "06:15"))}</button>
         </div>
       </div>
     ` : "";
@@ -1521,7 +1636,7 @@ function renderCommuteAdvisor() {
       (Math.round(v.session_target_soc || 0) !== 100 && Math.round(v.target_soc || 80) < 100) ? `<button type="button" class="dep-chip active" onclick="updateVehicleField('${v.id}', {session_target_soc:100, plan_strategy:'daily'})">💯 Lad til 100 % denne gang (billigst til kl. ${escapeHtml(readyTime(v, "06:15"))})</button>` : "",
       bridgeOpt ? `<button type="button" class="dep-chip active" onclick="updateVehicleField('${v.id}', {target_soc:${bridgeOpt.bridge_target_soc}})">🔋 Lad kun til ${bridgeOpt.bridge_target_soc} % (midlertidigt)</button>` : "",
       (stretchAdv && stretchAdv.recommended && Math.round(v.target_soc || 80) !== stretchAdv.suggested_soc) ? `<button type="button" class="dep-chip active" onclick="updateVehicleField('${v.id}', {target_soc:${stretchAdv.suggested_soc}})">🔋 Sæt mål til ${stretchAdv.suggested_soc} %</button>` : "",
-      stratNow !== "daily" ? `<button type="button" class="dep-chip active" onclick="updateVehicleField('${v.id}', {plan_strategy:'daily'})">⚡ Skift tilbage til i morgen kl. ${escapeHtml(readyTime(v, "06:15"))}</button>` : "",
+      stratNow !== "daily" ? `<button type="button" class="dep-chip active" onclick="updateVehicleField('${v.id}', {plan_strategy:'daily'})">⚡ Skift tilbage til i morgen kl. ${escapeHtml(readyTimeTomorrow(v, "06:15"))}</button>` : "",
       `<button type="button" class="dep-chip" onclick="openWeekScheduleTab(); setTimeout(()=>document.getElementById('cm-profiles-bar')?.scrollIntoView({behavior:'smooth'}),120)">⚙️ Opsæt Skema 1 / 2 (lige/ulige uger)</button>`,
     ].filter(Boolean).join("") : "";
     const profs = Array.isArray(adv.profiles) ? adv.profiles : [];
@@ -1554,7 +1669,7 @@ function renderCommuteAdvisor() {
       <div style="margin-bottom:10px;padding:12px 14px;border-radius:14px;background:linear-gradient(135deg,rgba(14,165,233,.14),rgba(34,197,94,.10));border:1px solid rgba(56,189,248,.34);display:grid;gap:7px">
         <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap">
           <strong style="font-size:13px;color:var(--tx-f8fafc)">🧭 Din Lade-assistent${profs.length > 1 && adv.active_profile_name ? ` · <span style="color:var(--tx-7dd3fc)">${escapeHtml(adv.active_profile_name)}</span>` : ""}</strong>
-          <span class="muted small">${!isPlugged ? "Ikke tilsluttet" : (stratNow === "daily" ? `Standard: klar i morgen kl. ${escapeHtml(readyTime(v, "06:15"))}` : `Aktiv strategi: ${stratNow === "week_cheapest" ? "⭐ Uge-Billigst" : "🛡️ Uge-Tryg"}`)} · Kan vente ${adv.can_wait_days} dage</span>
+          <span class="muted small">${!isPlugged ? "Ikke tilsluttet" : (stratNow === "daily" ? `Standard: klar i morgen kl. ${escapeHtml(readyTimeTomorrow(v, "06:15"))}` : `Aktiv strategi: ${stratNow === "week_cheapest" ? "⭐ Uge-Billigst" : "🛡️ Uge-Tryg"}`)} · Kan vente ${adv.can_wait_days} dage</span>
         </div>
         ${isPlugged ? profBarHtml : ""}
         <div style="font-size:13px;color:var(--tx-e2e8f0);line-height:1.45">${escapeHtml(adv.headline)}</div>
@@ -1699,7 +1814,7 @@ function renderTyresOverview() {
   const active = sets.find((s) => s.active) || sets[0] || null;
   if (sumEl) {
     sumEl.textContent = active
-      ? `· ${active.kind === "winter" ? "❄️" : "☀️"} ${active.name} · ${Number(active.km_total || 0).toLocaleString("da-DK")} km${active.wh_per_km ? ` · ${active.wh_per_km} Wh/km` : ""}`
+      ? `· ${active.kind === "winter" ? "❄️" : "☀️"} ${escapeHtml(active.name)} · ${Number(active.km_total || 0).toLocaleString("da-DK")} km${active.wh_per_km ? ` · ${active.wh_per_km} Wh/km` : ""}`
       : "· Ingen dæksæt";
   }
   if (!sets.length) {
@@ -1728,14 +1843,14 @@ function renderTyresOverview() {
     return `
       <div class="cm-tier-card ${s.active ? "safe" : ""}" style="margin-bottom:10px">
         <div class="cm-tier-top">
-          <strong>${ico} ${s.name}${s.rim_inch ? ` · ${s.rim_inch}"` : ""}</strong>
+          <strong>${ico} ${escapeHtml(s.name)}${s.rim_inch ? ` · ${s.rim_inch}"` : ""}</strong>
           <span>${s.active ? `<span class="cm-tier-badge cheapest">Aktiv</span>` : ""}</span>
         </div>
         <div class="muted small" style="margin-top:4px">
           Kørt: <strong>${Number(s.km_total || 0).toLocaleString("da-DK")} km</strong> · Forbrug: <strong style="color:var(--tx-38bdf8)">${s.wh_per_km ? `${s.wh_per_km} Wh/km` : "–"}</strong> · Ture: <strong>${s.trips || 0}</strong>${s.avg_temp_c != null ? ` · Gns. temp: <strong>${s.avg_temp_c} °C</strong>` : ""}
         </div>
         ${bandsHtml}
-        ${s.note ? `<div class="muted small" style="margin-top:6px">📝 ${s.note}</div>` : ""}
+        ${s.note ? `<div class="muted small" style="margin-top:6px">📝 ${escapeHtml(s.note)}</div>` : ""}
       </div>
     `;
   }).join("");
@@ -2522,10 +2637,10 @@ function renderPriceChart() {
 
   if (headEl && firstVehicle) {
     headEl.textContent = !isPlugged
-      ? `${firstVehicle.name}: Ikke sat til — viser elpriser og hvad der sker, hvis den bliver sat til`
+      ? `${escapeHtml(firstVehicle.name)}: Ikke sat til — viser elpriser og hvad der sker, hvis den bliver sat til`
       : (blocks.length
-        ? `${firstVehicle.name}: ${blocks.length === 1 ? "1 planlagt ladeperiode" : `${blocks.length} planlagte ladeperioder`} · ${fmtNum(firstVehicle.planned_kwh || 0, 1)} kWh · forventet pris ${firstVehicle.planned_cost != null ? fmtKr(firstVehicle.planned_cost) : "–"} · klar kl. ${readyTime(firstVehicle)}`
-        : `${firstVehicle.name}: Ingen net-ladeblokke planlagt lige nu (mål ${Math.round(targetSoc)} % · tilstand: ${firstVehicle.charge_mode})`);
+        ? `${escapeHtml(firstVehicle.name)}: ${blocks.length === 1 ? "1 planlagt ladeperiode" : `${blocks.length} planlagte ladeperioder`} · ${fmtNum(firstVehicle.planned_kwh || 0, 1)} kWh · forventet pris ${firstVehicle.planned_cost != null ? fmtKr(firstVehicle.planned_cost) : "–"} · klar kl. ${readyTime(firstVehicle)}`
+        : `${escapeHtml(firstVehicle.name)}: Ingen net-ladeblokke planlagt lige nu (mål ${Math.round(targetSoc)} % · tilstand: ${escapeHtml(modeLabelDa(firstVehicle.charge_mode))})`);
   }
   if (blocksEl) {
     blocksEl.classList.toggle("hidden", !isPlugged);
@@ -2596,7 +2711,7 @@ function renderDevices() {
   const vList = document.getElementById("vehicles-list");
   vList.innerHTML = Object.values(state.vehicles || {}).map((v) => `
     <div class="list-item" style="flex-wrap:wrap;gap:8px">
-      <div><strong>${v.name}</strong> <span class="pill">${v.chemistry.toUpperCase()}</span> ${v.api_driver && v.api_driver !== "manual" ? `<span class="badge-native">${v.api_driver}</span>` : ""}<div class="muted small">${fmtNum(v.capacity_kwh, 1)} kWh · batteri ${Math.round(v.soc || 0)} % ${v.range_km ? "· " + Math.round(v.range_km) + " km" : ""} ${v.rfid_tag ? "· ladebrik " + escapeHtml(v.rfid_tag) : ""}</div></div>
+      <div><strong>${escapeHtml(v.name)}</strong> <span class="pill">${escapeHtml(v.chemistry.toUpperCase())}</span> ${v.api_driver && v.api_driver !== "manual" ? `<span class="badge-native">${escapeHtml(v.api_driver)}</span>` : ""}<div class="muted small">${fmtNum(v.capacity_kwh, 1)} kWh · batteri ${Math.round(v.soc || 0)} % ${v.range_km ? "· " + Math.round(v.range_km) + " km" : ""} ${v.rfid_tag ? "· ladebrik " + escapeHtml(v.rfid_tag) : ""}</div></div>
       <div style="display:flex;gap:6px;flex-wrap:wrap">
         ${currentUser.role === "admin" ? `<button class="btn ghost small" onclick="openEditVehicle('${v.id}')">✏️ Redigér model</button>` : ""}
         ${v.api_driver && v.api_driver !== "manual" ? `<button class="btn ghost small" onclick="syncVehicle('${v.id}', false)">🔄 Sync</button>` : ""}
@@ -2609,7 +2724,7 @@ function renderDevices() {
   const cList = document.getElementById("chargers-list");
   cList.innerHTML = Object.values(state.chargers || {}).map((c) => `
     <div class="list-item">
-      <div><strong>${c.name}</strong> <span class="pill">${escapeHtml(driverLabel(c.driver))}</span><div class="muted small">Maks ${c.max_current} A · ${c.phases} faser · Sikring ${c.main_fuse_a} A · ${chargerStateLabel(c.state)}</div></div>
+      <div><strong>${escapeHtml(c.name)}</strong> <span class="pill">${escapeHtml(driverLabel(c.driver))}</span><div class="muted small">Maks ${c.max_current} A · ${c.phases} faser · Sikring ${c.main_fuse_a} A · ${chargerStateLabel(c.state)}</div></div>
       ${c.driver === "zaptec" ? `<a class="btn ghost small" href="zaptec?c=${encodeURIComponent(c.id)}">⚡ Zaptec</a>` : ""}
       ${currentUser.role === "admin" ? `<button class="btn danger small" onclick="delCharger('${c.id}')">Slet</button>` : ""}
     </div>
@@ -2626,11 +2741,11 @@ window.openEditVehicle = async (vid) => {
   const models = await api("/api/catalog/ev-models");
   box.innerHTML = `
     <div class="card-head">
-      <strong>✏️ Redigér bilmodel &amp; batterikemi for ${v.name}</strong>
+      <strong>✏️ Redigér bilmodel &amp; batterikemi for ${escapeHtml(v.name)}</strong>
       <button type="button" class="btn ghost small" onclick="document.getElementById('edit-veh-${vid}').classList.add('hidden')">Luk</button>
     </div>
     <div class="wizard-grid mt-sm">
-      <label>Bilnavn<input id="ev-name-${vid}" value="${v.name}" /></label>
+      <label>Bilnavn<input id="ev-name-${vid}" value="${escapeHtml(v.name)}" /></label>
       <label>Vælg nøjagtig model fra kartotek (120 modeller)
         <select id="ev-model-${vid}" onchange="applyEditModelPreset('${vid}', this.value)">
           <option value="">-- Behold / brugerdefineret --</option>
@@ -2811,7 +2926,7 @@ async function loadBusinessReport(keepSel = true) {
     const tripRows = (rep.trips || []).map((t) => `
       <tr>
         <td>${new Date(t.started_at).toLocaleString("da-DK")}</td>
-        <td>${t.vehicle_name || "Elbil"}</td>
+        <td>${escapeHtml(t.vehicle_name || "Elbil")}</td>
         <td>${t.employer || "–"}</td>
         <td>${t.business_purpose || "–"}</td>
         <td><strong>${Number(t.distance_km).toFixed(1).replace(".", ",")} km</strong></td>
@@ -2859,7 +2974,7 @@ function openBizModal(tripId = "", defaultBiz = true) {
   const vSel = document.getElementById("bm-vehicle");
   const vehicles = state?.vehicles || [];
   if (vSel) {
-    vSel.innerHTML = vehicles.map((v) => `<option value="${v.id}">${v.name}</option>`).join("") || `<option value="">Elbil</option>`;
+    vSel.innerHTML = vehicles.map((v) => `<option value="${v.id}">${escapeHtml(v.name)}</option>`).join("") || `<option value="">Elbil</option>`;
   }
   const defRate = Number(state?.settings?.business_rate_kr || 3.81);
   const t = tripId ? (histCache.trips || []).find((x) => x.id === tripId) : null;
@@ -3206,7 +3321,7 @@ function renderHistoryView() {
     return `
       <tr>
         <td>${new Date(t.started_at).toLocaleString("da-DK")}</td>
-        <td>${t.vehicle_name || "Elbil"}</td>
+        <td>${escapeHtml(t.vehicle_name || "Elbil")}</td>
         <td><strong>${Number(t.distance_km).toFixed(1).replace(".", ",")} km</strong></td>
         <td>${odoTxt}</td>
         <td>${socTxt}</td>
@@ -3412,21 +3527,21 @@ async function loadSettings() {
 
   document.getElementById("circuits-list").innerHTML = (circuits || []).map((c) => `
     <div class="list-item">
-      <div><strong>${c.name}</strong> <span class="pill">${c.max_current_a} A</span></div>
+      <div><strong>${escapeHtml(c.name)}</strong> <span class="pill">${c.max_current_a} A</span></div>
       <button class="btn danger small" onclick="delCircuit('${c.id}')">Slet</button>
     </div>
   `).join("") || `<div class="muted small">Ingen sikringsgrupper oprettet endnu.</div>`;
 
   document.getElementById("apikeys-list").innerHTML = keys.map((k) => `
     <div class="list-item">
-      <div><strong>${k.name}</strong> <span class="pill ${k.role === "agent" ? "blue" : ""}">${k.role === "agent" ? "agent · kun læsning" : roleLabel(k.role)}</span> <span class="muted small">(${k.prefix}…)</span></div>
+      <div><strong>${escapeHtml(k.name)}</strong> <span class="pill ${k.role === "agent" ? "blue" : ""}">${k.role === "agent" ? "agent · kun læsning" : roleLabel(k.role)}</span> <span class="muted small">(${escapeHtml(k.prefix)}…)</span></div>
       <button class="btn danger small" onclick="delKey('${k.id}')">Fjern</button>
     </div>
   `).join("") || `<div class="muted small">Ingen API-nøgler oprettet endnu.</div>`;
 
   document.getElementById("users-list").innerHTML = users.map((u) => `
     <div class="list-item">
-      <div><strong>${u.display_name || u.username}</strong> <span class="pill">${roleLabel(u.role)}</span> ${u.rfid_tag ? `<span class="muted small">RFID: ${u.rfid_tag}</span>` : ""}</div>
+      <div><strong>${escapeHtml(u.display_name || u.username)}</strong> <span class="pill">${roleLabel(u.role)}</span> ${u.rfid_tag ? `<span class="muted small">RFID: ${escapeHtml(u.rfid_tag)}</span>` : ""}</div>
       ${u.id !== currentUser.id ? `<button class="btn danger small" onclick="delUser('${u.id}')">Slet</button>` : `<span class="muted small">Dig</span>`}
     </div>
   `).join("");
@@ -3928,7 +4043,7 @@ window.openEvWizard = (model) => {
       try {
         const res = await api("/api/discover/tesla", { method: "POST", body: JSON.stringify(cfg) });
         document.getElementById("wiz-discover-out").innerHTML = (res.vehicles || []).map((v) =>
-          `<button type="button" class="btn small" onclick="document.getElementById('wiz-vin').value='${v.vin}';document.getElementById('wiz-name').value='${v.name}'">${v.name} (${v.vin})</button>`
+          `<button type="button" class="btn small" data-vin="${escapeHtml(v.vin)}" data-name="${escapeHtml(v.name)}" onclick="document.getElementById('wiz-vin').value=this.dataset.vin;document.getElementById('wiz-name').value=this.dataset.name">${escapeHtml(v.name)} (${escapeHtml(v.vin)})</button>`
         ).join("") || `<span class="muted small">Ingen biler fundet på kontoen.</span>`;
       } catch (err) {
         alert(err.message);
@@ -4053,7 +4168,7 @@ window.openDeviceWizard = (kind, tpl) => {
       try {
         const res = await api("/api/discover/chargers", { method: "POST", body: JSON.stringify(cfg) });
         document.getElementById("wiz-discover-out").innerHTML = (res.chargers || []).map((c) =>
-          `<button type="button" class="btn small" onclick="const el=document.querySelector('[data-param=id],[data-param=charger]');if(el)el.value='${c.id}';document.getElementById('wiz-dname').value='${c.name}'">${c.name} (${c.serial || c.id})</button>`
+          `<button type="button" class="btn small" onclick="const el=document.querySelector('[data-param=id],[data-param=charger]');if(el)el.value=this.dataset.cid;document.getElementById('wiz-dname').value=this.dataset.name" data-cid="${escapeHtml(c.id)}" data-name="${escapeHtml(c.name)}">${escapeHtml(c.name)} (${escapeHtml(c.serial || c.id)})</button>`
         ).join("") || `<span class="muted small">Ingen ladere fundet på kontoen.</span>`;
       } catch (err) {
         alert(err.message);
@@ -4162,7 +4277,7 @@ function renderWeekPlanCards() {
 
 function scheduleWeekPlanAutoSave() {
   const st = document.getElementById("wp-status");
-  if (st) st.textContent = "⏳ Gemmer kalenderskema...";
+  if (st) st.textContent = "⏳ Gemmer ugeplanen...";
   clearTimeout(wpAutoSaveTimer);
   wpAutoSaveTimer = setTimeout(() => saveWeekPlanNow(true), 450);
 }
@@ -4204,7 +4319,7 @@ async function saveWeekPlanNow(silent = false) {
   });
   await refreshAll();
   const st = document.getElementById("wp-status");
-  if (st) st.textContent = enabled ? "✅ Kalenderskema gemt og aktivt i ladeplanen!" : "✅ Gemt (kalenderskema er sat på pause).";
+  if (st) st.textContent = enabled ? "✅ Ugeplanen er gemt og bruges i ladeplanen!" : "✅ Gemt (ugeplanen er sat på pause).";
   if (!silent) loadWeekPlanEditor();
 }
 
@@ -4218,7 +4333,7 @@ function loadWeekPlanEditor() {
     return;
   }
   const curId = sel.value && state.vehicles[sel.value] ? sel.value : vehs[0].id;
-  sel.innerHTML = vehs.map((v) => `<option value="${v.id}" ${v.id === curId ? "selected" : ""}>${v.name}</option>`).join("");
+  sel.innerHTML = vehs.map((v) => `<option value="${v.id}" ${v.id === curId ? "selected" : ""}>${escapeHtml(v.name)}</option>`).join("");
   const v = state.vehicles[curId];
   const isSmartAuto = String(v.charge_mode || "smart") === "smart" && !v.week_plan_enabled;
   const wpChk = document.getElementById("wp-enabled");
@@ -4235,8 +4350,8 @@ function loadWeekPlanEditor() {
   renderWeekPlanCards();
   const st = document.getElementById("wp-status");
   if (st) st.textContent = isSmartAuto
-    ? "🔒 Kalenderskema er slået fra, fordi bilen står i ⚡ Smart (billigst) / Auto-tilstand. Vælg 📅 Skema øverst på Overblik for at bruge kalenderskemaet."
-    : (v.active_schedule_label ? `Næste planlagte afgang fra kalenderskemaet: ${v.active_schedule_label}` : "Kalenderskemaet er inaktivt.");
+    ? "🔒 Ugeplanen er slået fra, fordi bilen står i ⚡ Smart (billigst). Vælg 📅 Ugeplan øverst på Overblik for at bruge den."
+    : (v.active_schedule_label ? `Næste planlagte afgang fra ugeplanen: ${v.active_schedule_label}` : "Ugeplanen er ikke i brug.");
 
   // Also populate Commute Advisor fields (multi-profile aware) for the selected vehicle
   const cm = (v.commute_config && typeof v.commute_config === "object") ? v.commute_config : {};
@@ -4381,9 +4496,9 @@ function bindPlaceAutocomplete(inputId, boxId, autoRoute = false) {
         const items = await api(`/api/commute/suggest?q=${encodeURIComponent(q)}`);
         if (!items || !items.length) { box.classList.add("hidden"); return; }
         box.innerHTML = items.map((it) => `
-          <div class="place-opt" data-label="${it.label.replace(/"/g, "&quot;")}">
-            <strong>📍 ${it.name}</strong>
-            <span>${it.subtitle || it.label}</span>
+          <div class="place-opt" data-label="${escapeHtml(it.label)}">
+            <strong>📍 ${escapeHtml(it.name)}</strong>
+            <span>${escapeHtml(it.subtitle || it.label)}</span>
           </div>
         `).join("");
         box.classList.remove("hidden");
@@ -4631,7 +4746,9 @@ window.applySystemUpdate = async () => {
   try {
     const res = await api("/api/system/update/apply", { method: "POST" });
     if (info) info.innerHTML = `<div class="alert" style="border-color:rgba(74,222,128,.5);color:var(--tx-bbf7d0)">✅ Opdateret til <code>${escapeHtml(res.commit || "main")}</code>! Genstarter serveren — siden genindlæses automatisk om 6 sekunder…</div>`;
-    setTimeout(() => window.location.reload(), 6500);
+    // A package that could not be installed must be seen: the new version may miss something it needs.
+    if (res.warning && info) info.insertAdjacentHTML("beforeend", `<div class="alert" style="margin-top:8px;border-color:rgba(251,191,36,.6)">⚠️ ${escapeHtml(res.warning)}</div>`);
+    setTimeout(() => window.location.reload(), res.warning ? 20000 : 6500);
   } catch (err) {
     if (btn) { btn.disabled = false; btn.textContent = "⬇️ Opdatér og genstart nu"; }
     alert(`Opdatering fejlede: ${err.message}`);

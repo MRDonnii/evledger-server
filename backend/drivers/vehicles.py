@@ -9,6 +9,7 @@ Supports:
 """
 from __future__ import annotations
 
+import asyncio
 import logging
 import time
 import urllib.parse
@@ -93,6 +94,34 @@ FAST_POLL_FOR_S = 600.0      # ... for ten minutes, then back to the normal inte
 class VehicleDriver:
     supports_commands: bool = False
     fast_poll_until: float = 0.0
+    _backoff_until: float = 0.0
+    _fail_count: int = 0
+    _last_error: str = ""
+    _refresh_lock: asyncio.Lock | None = None
+
+    def _get_refresh_lock(self) -> asyncio.Lock:
+        if self._refresh_lock is None:
+            self._refresh_lock = asyncio.Lock()
+        return self._refresh_lock
+
+    def _note_poll_success(self) -> None:
+        self._fail_count = 0
+        self._backoff_until = 0.0
+        self._last_error = ""
+
+    def _note_poll_failure(self, err: Exception) -> VehicleTelemetry:
+        self._fail_count += 1
+        wait_s = min(900.0, 60.0 * (2 ** min(self._fail_count - 1, 4)))
+        if isinstance(err, httpx.HTTPStatusError) and err.response is not None and err.response.status_code == 429:
+            ra = err.response.headers.get("Retry-After")
+            if ra:
+                try:
+                    wait_s = max(60.0, min(900.0, float(ra)))
+                except ValueError:
+                    pass
+        self._backoff_until = time.time() + wait_s
+        self._last_error = str(err)
+        return VehicleTelemetry(online=False, error=self._last_error)
 
     def poll_fast(self, seconds: float = FAST_POLL_FOR_S) -> None:
         """We just sent the car (or its charger) a command: see the result quickly, for a while."""
@@ -244,32 +273,33 @@ class TeslaFleetDriver(VehicleDriver):
             }
 
     async def _refresh_if_needed(self, client: httpx.AsyncClient, force: bool = False) -> str:
-        access = str(self.cfg.get("accessToken") or "")
-        refresh = str(self.cfg.get("refreshToken") or "")
-        client_id = str(self.cfg.get("clientId") or "")
-        expires_at = float(self.cfg.get("expires_at") or 0)
-        if not force and access and (expires_at == 0 or time.time() < expires_at - 120):
+        async with self._get_refresh_lock():
+            access = str(self.cfg.get("accessToken") or "")
+            refresh = str(self.cfg.get("refreshToken") or "")
+            client_id = str(self.cfg.get("clientId") or "")
+            expires_at = float(self.cfg.get("expires_at") or 0)
+            if not force and access and (expires_at == 0 or time.time() < expires_at - 120):
+                return access
+            if not refresh or not client_id:
+                return access
+            r = await client.post(
+                self.TOKEN_URL,
+                data={
+                    "grant_type": "refresh_token",
+                    "client_id": client_id,
+                    "refresh_token": refresh,
+                },
+            )
+            if r.status_code == 200:
+                d = r.json()
+                self.cfg["accessToken"] = d.get("access_token", access)
+                if d.get("refresh_token"):
+                    self.cfg["refreshToken"] = d["refresh_token"]
+                self.cfg["expires_at"] = int(time.time()) + int(d.get("expires_in", 28800))
+                if self.on_token_refresh:
+                    self.on_token_refresh(self.cfg)
+                return str(self.cfg["accessToken"])
             return access
-        if not refresh or not client_id:
-            return access
-        r = await client.post(
-            self.TOKEN_URL,
-            data={
-                "grant_type": "refresh_token",
-                "client_id": client_id,
-                "refresh_token": refresh,
-            },
-        )
-        if r.status_code == 200:
-            d = r.json()
-            self.cfg["accessToken"] = d.get("access_token", access)
-            if d.get("refresh_token"):
-                self.cfg["refreshToken"] = d["refresh_token"]
-            self.cfg["expires_at"] = int(time.time()) + int(d.get("expires_in", 28800))
-            if self.on_token_refresh:
-                self.on_token_refresh(self.cfg)
-            return str(self.cfg["accessToken"])
-        return access
 
     async def discover_vehicles(self) -> list[dict[str, Any]]:
         async with httpx.AsyncClient(timeout=15.0) as client:
@@ -346,7 +376,7 @@ class TeslaFleetDriver(VehicleDriver):
         from tesla_fleet_api import TeslaFleetApi
 
         region = str(self.cfg.get("region") or "EU").lower()
-        async with aiohttp.ClientSession() as aio_sess:
+        async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=20)) as aio_sess:
             api = TeslaFleetApi(session=aio_sess, access_token=token, region=region)
             await api.get_private_key(key_path)
             veh = api.vehicles.createSigned(vin)
@@ -448,9 +478,11 @@ class TeslaFleetDriver(VehicleDriver):
             return {"ok": False, "command": cmd, "error": str(err)}
 
     async def poll(self) -> VehicleTelemetry:
-        # Respect Tesla Fleet API quota & sleep: keep 5 min cache
+        # Respect Tesla Fleet API quota & sleep: keep 5 min cache (and backoff on errors/429)
         if self._cached and (time.time() - self._last_poll) < self._ttl(300.0):
             return self._cached
+        if time.time() < self._backoff_until:
+            return VehicleTelemetry(online=False, error=self._last_error)
         vin = str(self.cfg.get("vin") or "")
         if not vin or not self.cfg.get("accessToken"):
             return VehicleTelemetry(online=False, error="VIN eller accessToken mangler")
@@ -474,6 +506,7 @@ class TeslaFleetDriver(VehicleDriver):
                     res = _asleep_telemetry(self._cached)
                     self._cached = res
                     self._last_poll = time.time()
+                    self._note_poll_success()
                     return res
                 r.raise_for_status()
                 resp = r.json().get("response") or {}
@@ -524,9 +557,10 @@ class TeslaFleetDriver(VehicleDriver):
                 )
                 self._cached = tel
                 self._last_poll = time.time()
+                self._note_poll_success()
                 return tel
         except Exception as err:
-            return VehicleTelemetry(online=False, error=str(err))
+            return self._note_poll_failure(err)
 
 
 class MercedesMeDriver(VehicleDriver):
@@ -555,31 +589,34 @@ class MercedesMeDriver(VehicleDriver):
         return self.REGION_BASES.get(reg, self.REGION_BASES["EMEA"])
 
     async def _refresh_if_needed(self, client: httpx.AsyncClient, force: bool = False) -> str:
-        access = str(self.cfg.get("accessToken") or "")
-        refresh = str(self.cfg.get("refreshToken") or "")
-        expires_at = float(self.cfg.get("expires_at") or 0)
-        if not force and access and (expires_at == 0 or time.time() < expires_at - 120):
+        async with self._get_refresh_lock():
+            access = str(self.cfg.get("accessToken") or "")
+            refresh = str(self.cfg.get("refreshToken") or "")
+            expires_at = float(self.cfg.get("expires_at") or 0)
+            if not force and access and (expires_at == 0 or time.time() < expires_at - 120):
+                return access
+            if not refresh:
+                return access
+            r = await client.post(
+                self.TOKEN_URL,
+                data={"grant_type": "refresh_token", "refresh_token": refresh},
+            )
+            if r.status_code == 200:
+                d = r.json()
+                self.cfg["accessToken"] = d.get("access_token", access)
+                if d.get("refresh_token"):
+                    self.cfg["refreshToken"] = d["refresh_token"]
+                self.cfg["expires_at"] = int(time.time()) + int(d.get("expires_in", 3600))
+                if self.on_token_refresh:
+                    self.on_token_refresh(self.cfg)
+                return str(self.cfg["accessToken"])
             return access
-        if not refresh:
-            return access
-        r = await client.post(
-            self.TOKEN_URL,
-            data={"grant_type": "refresh_token", "refresh_token": refresh},
-        )
-        if r.status_code == 200:
-            d = r.json()
-            self.cfg["accessToken"] = d.get("access_token", access)
-            if d.get("refresh_token"):
-                self.cfg["refreshToken"] = d["refresh_token"]
-            self.cfg["expires_at"] = int(time.time()) + int(d.get("expires_in", 3600))
-            if self.on_token_refresh:
-                self.on_token_refresh(self.cfg)
-            return str(self.cfg["accessToken"])
-        return access
 
     async def poll(self) -> VehicleTelemetry:
         if self._cached and (time.time() - self._last_poll) < self._ttl(_poll_cache_ttl(self._cached)):
             return self._cached
+        if time.time() < self._backoff_until:
+            return VehicleTelemetry(online=False, error=self._last_error)
         vin = str(self.cfg.get("vin") or "")
         if not vin or not self.cfg.get("accessToken"):
             return VehicleTelemetry(online=False, error="VIN eller accessToken mangler")
@@ -616,9 +653,10 @@ class MercedesMeDriver(VehicleDriver):
                 )
                 self._cached = tel
                 self._last_poll = time.time()
+                self._note_poll_success()
                 return tel
         except Exception as err:
-            return VehicleTelemetry(online=False, error=str(err))
+            return self._note_poll_failure(err)
 
 
 class GenericHttpVehicleDriver(VehicleDriver):
@@ -727,33 +765,34 @@ class TeslaOwnerReadOnlyDriver(VehicleDriver):
         return {**self.HEADERS, "Authorization": f"Bearer {token}"}
 
     async def _refresh_if_needed(self, client: httpx.AsyncClient, force: bool = False) -> str:
-        access = str(self.cfg.get("accessToken") or self.cfg.get("access_token") or "")
-        refresh = str(self.cfg.get("refreshToken") or self.cfg.get("refresh_token") or "")
-        expires_at = float(self.cfg.get("expires_at") or self.cfg.get("expiration") or 0)
-        if not force and access and (expires_at == 0 or time.time() < expires_at - 120):
+        async with self._get_refresh_lock():
+            access = str(self.cfg.get("accessToken") or self.cfg.get("access_token") or "")
+            refresh = str(self.cfg.get("refreshToken") or self.cfg.get("refresh_token") or "")
+            expires_at = float(self.cfg.get("expires_at") or self.cfg.get("expiration") or 0)
+            if not force and access and (expires_at == 0 or time.time() < expires_at - 120):
+                return access
+            if not refresh:
+                return access
+            r = await client.post(
+                self.TOKEN_URL,
+                json={
+                    "grant_type": "refresh_token",
+                    "client_id": self.CLIENT_ID,
+                    "refresh_token": refresh,
+                    "scope": "openid email offline_access",
+                },
+                headers=self.HEADERS,
+            )
+            if r.status_code == 200:
+                d = r.json()
+                self.cfg["accessToken"] = d.get("access_token", access)
+                if d.get("refresh_token"):
+                    self.cfg["refreshToken"] = d["refresh_token"]
+                self.cfg["expires_at"] = int(time.time()) + int(d.get("expires_in", 28800))
+                if self.on_token_refresh:
+                    self.on_token_refresh(self.cfg)
+                return str(self.cfg["accessToken"])
             return access
-        if not refresh:
-            return access
-        r = await client.post(
-            self.TOKEN_URL,
-            json={
-                "grant_type": "refresh_token",
-                "client_id": self.CLIENT_ID,
-                "refresh_token": refresh,
-                "scope": "openid email offline_access",
-            },
-            headers=self.HEADERS,
-        )
-        if r.status_code == 200:
-            d = r.json()
-            self.cfg["accessToken"] = d.get("access_token", access)
-            if d.get("refresh_token"):
-                self.cfg["refreshToken"] = d["refresh_token"]
-            self.cfg["expires_at"] = int(time.time()) + int(d.get("expires_in", 28800))
-            if self.on_token_refresh:
-                self.on_token_refresh(self.cfg)
-            return str(self.cfg["accessToken"])
-        return access
 
     async def _fetch_products(self, client: httpx.AsyncClient, token: str) -> tuple[str, list[dict[str, Any]]]:
         r = await client.get(
@@ -790,6 +829,8 @@ class TeslaOwnerReadOnlyDriver(VehicleDriver):
     async def poll(self) -> VehicleTelemetry:
         if self._cached and (time.time() - self._last_poll) < self._ttl(_poll_cache_ttl(self._cached)):
             return self._cached
+        if time.time() < self._backoff_until:
+            return VehicleTelemetry(online=False, error=self._last_error)
         if not (self.cfg.get("accessToken") or self.cfg.get("refreshToken")):
             return VehicleTelemetry(online=False, error="Token mangler")
         try:
@@ -829,6 +870,7 @@ class TeslaOwnerReadOnlyDriver(VehicleDriver):
                     res = _asleep_telemetry(self._cached)
                     self._cached = res
                     self._last_poll = time.time()
+                    self._note_poll_success()
                     return res
 
                 r = await client.get(
@@ -840,6 +882,7 @@ class TeslaOwnerReadOnlyDriver(VehicleDriver):
                     res = _asleep_telemetry(self._cached)
                     self._cached = res
                     self._last_poll = time.time()
+                    self._note_poll_success()
                     return res
                 if r.status_code == 401:
                     token = await self._refresh_if_needed(client, force=True)
@@ -897,9 +940,10 @@ class TeslaOwnerReadOnlyDriver(VehicleDriver):
                 )
                 self._cached = tel
                 self._last_poll = time.time()
+                self._note_poll_success()
                 return tel
         except Exception as err:
-            return VehicleTelemetry(online=False, error=str(err))
+            return self._note_poll_failure(err)
 
 
 def build_vehicle_driver(

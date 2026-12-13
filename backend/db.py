@@ -94,6 +94,16 @@ def utcnow_iso() -> str:
 LOCAL_TZ = ZoneInfo("Europe/Copenhagen")  # the household's day: "today" and "this month" are Danish local time (with DST)
 
 
+class _ClosingConnection(sqlite3.Connection):
+    """Close the SQLite connection when leaving a ``with db.connect():`` block so FDs never leak."""
+
+    def __exit__(self, exc_type, exc_val, exc_tb):
+        try:
+            return super().__exit__(exc_type, exc_val, exc_tb)
+        finally:
+            self.close()
+
+
 class Database:
     def __init__(self, path: Path | str | None = None) -> None:
         self.path = Path(path or DEFAULT_DB_PATH)
@@ -102,14 +112,14 @@ class Database:
         self._init_schema()
 
     def connect(self) -> sqlite3.Connection:
-        conn = sqlite3.connect(self.path, timeout=15.0)
+        conn = sqlite3.connect(self.path, timeout=15.0, factory=_ClosingConnection)
         conn.row_factory = sqlite3.Row
-        conn.execute("PRAGMA journal_mode=WAL;")
         conn.execute("PRAGMA foreign_keys=ON;")
         return conn
 
     def _init_schema(self) -> None:
         with self.connect() as conn:
+            conn.execute("PRAGMA journal_mode=WAL;")
             conn.executescript("""
                 CREATE TABLE IF NOT EXISTS users (
                     id TEXT PRIMARY KEY,
@@ -245,6 +255,10 @@ class Database:
                     key TEXT PRIMARY KEY,
                     value TEXT NOT NULL
                 );
+                CREATE INDEX IF NOT EXISTS idx_charge_sessions_started ON charge_sessions(started_at DESC);
+                CREATE INDEX IF NOT EXISTS idx_charge_sessions_vehicle ON charge_sessions(vehicle_id, started_at DESC);
+                CREATE INDEX IF NOT EXISTS idx_trips_started ON trips(started_at DESC);
+                CREATE INDEX IF NOT EXISTS idx_auth_sessions_expires ON auth_sessions(expires_at);
             """)
             # Lightweight idempotent column migrations for v0.2.0 - v0.7.0
             migrations = [
@@ -744,7 +758,7 @@ class Database:
             for s in sessions:
                 kwh_val = float(s.get("kwh") or 0.0)
                 cost_val = float(s.get("cost") or 0.0)
-                if kwh_val <= 0.02 and cost_val <= 0.02:
+                if kwh_val <= 0.02 and cost_val <= 0.02 and s.get("ended_at"):
                     # Drop finished 0-kWh noise rows (keep only if started within last 5 minutes)
                     st_dt = self._parse_iso_dt(s.get("started_at"))
                     if not st_dt or (datetime.now(UTC) - st_dt).total_seconds() > 300:
@@ -832,16 +846,6 @@ class Database:
                             row["id"],
                         ),
                     )
-            # Backfill Dec 8 2026 consolidated night session SoC from verified HA recorder history
-            # and clear false night-time solar_share_pct when no PV sensor is active
-            conn.execute(
-                """UPDATE charge_sessions
-                   SET start_soc = COALESCE(start_soc, 73.0),
-                       end_soc = COALESCE(end_soc, 100.0),
-                       solar_share_pct = 0.0
-                   WHERE started_at LIKE '2026-12-08T00:37%'
-                     AND vehicle_name = 'EnerGitte'"""
-            )
         return {
             "before": len(sessions),
             "after": len(keep),
@@ -899,9 +903,9 @@ class Database:
         bat_kwh = 75.0
         with self.connect() as conn:
             if trip.get("vehicle_id"):
-                vrow = conn.execute("SELECT battery_kwh FROM vehicles WHERE id = ?", (trip["vehicle_id"],)).fetchone()
-                if vrow and vrow["battery_kwh"]:
-                    bat_kwh = float(vrow["battery_kwh"])
+                vrow = conn.execute("SELECT capacity_kwh FROM vehicles WHERE id = ?", (trip["vehicle_id"],)).fetchone()
+                if vrow and vrow["capacity_kwh"]:
+                    bat_kwh = float(vrow["capacity_kwh"])
             avg_row = conn.execute(
                 "SELECT COALESCE(SUM(cost),0) AS c, COALESCE(SUM(kwh),0) AS k FROM charge_sessions WHERE kwh > 0"
             ).fetchone()

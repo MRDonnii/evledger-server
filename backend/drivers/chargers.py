@@ -432,7 +432,7 @@ class ZaptecChargerDriver(ChargerDriver):
             self._online = online_flag not in ("0", "false")
             if not self._online:
                 self._cached_tel = None
-                self._next_regular_poll = 0.0
+                self._next_regular_poll = time.time() + 120.0
                 self.last_error = "Laderen er offline i Zaptec-skyen; data er gamle"
                 return ChargerTelemetry(state=ChargerState.UNKNOWN, online=False, raw_mode=f"{mode}/offline",
                                         setpoint_a=self._setpoint)

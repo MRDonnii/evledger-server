@@ -60,7 +60,7 @@ class EvLedgerVehicleBinarySensor(CoordinatorEntity[EvLedgerServerCoordinator], 
             # Also infer plugged from linked charger state
             for ch in (data.get("chargers") or {}).values():
                 if ch.get("active_vehicle_id") == self._vid:
-                    return ch.get("state") not in ("disconnected", "unknown", None)
+                    return ch.get("state") not in ("disconnected", "offline", "unknown", None)
         if self._field == "charging":
             for ch in (data.get("chargers") or {}).values():
                 if ch.get("active_vehicle_id") == self._vid:

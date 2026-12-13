@@ -297,7 +297,7 @@ def _vid(fid: str) -> str:
     return fid.split(":", 1)[1] if ":" in fid else ""
 
 
-async def apply_fix(engine: Any, fid: str) -> dict[str, Any]:
+async def apply_fix(engine: Any, fid: str, *, is_admin: bool = True) -> dict[str, Any]:
     """Run the one-tap fix of finding `fid`. Settings only, except raising the car's own limit (one vehicle command)."""
     db = engine.db
     found = next((f for f in compute_findings(build_context(engine)) if f["id"] == fid), None)
@@ -307,6 +307,8 @@ async def apply_fix(engine: Any, fid: str) -> dict[str, Any]:
     if not fix:
         return {"ok": False, "error": "Det kan ikke rettes med ét tryk."}
     action = fix["action"]
+    if action in ("set_capacity", "fuse_protection_off") and not is_admin:
+        return {"ok": False, "error": "Kun administrator kan ændre denne indstilling."}
     ctx = build_context(engine)
     vid = _vid(fid)
     veh = next((v for v in ctx["vehicles"] if v["id"] == vid), None)

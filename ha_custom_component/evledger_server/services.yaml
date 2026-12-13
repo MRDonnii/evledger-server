@@ -33,7 +33,7 @@ commute_suggest:
   name: Søg adresse til pendling
   description: Søg efter adresser til pendlerprofil.
   fields:
-    q:
+    query:
       name: Søgetekst
       required: true
       selector:
@@ -43,30 +43,16 @@ commute_route:
   name: Beregn pendlerrute
   description: Beregn distance og køretid mellem hjem og arbejde.
   fields:
-    home_lat:
-      name: Hjem breddegrad
+    home_address:
+      name: Hjemmeadresse
       required: true
       selector:
-        number:
-          mode: box
-    home_lon:
-      name: Hjem længdegrad
+        text:
+    dest_address:
+      name: Arbejds-/destinationsadresse
       required: true
       selector:
-        number:
-          mode: box
-    work_lat:
-      name: Arbejde breddegrad
-      required: true
-      selector:
-        number:
-          mode: box
-    work_lon:
-      name: Arbejde længdegrad
-      required: true
-      selector:
-        number:
-          mode: box
+        text:
 
 save_commute:
   name: Gem pendleropsætning
@@ -87,16 +73,40 @@ save_tyres:
   name: Gem dæksæt
   description: Gem sommer-/vinterdæk på en bil i EV Ledger.
   fields:
+    action:
+      name: Handling
+      required: true
+      selector:
+        text:
+    vehicle_id:
+      name: Køretøjs-ID
+      selector:
+        text:
+
+save_vehicle_plan:
+  name: Gem ladeplan for bil
+  description: Opdatér ladetilstand, mål, ugeplan eller engangstur på en bil i EV Ledger.
+  fields:
     vehicle_id:
       name: Køretøjs-ID
       required: true
       selector:
         text:
-    tyres:
-      name: Dækdata
+    plan:
+      name: Planfelter
       required: true
       selector:
         object:
+
+set_dry_run:
+  name: Slå prøvekørsel (Dry-Run) til eller fra
+  description: Aktivér eller deaktivér global prøvekørsel i EV Ledger.
+  fields:
+    enabled:
+      name: Aktiv
+      required: true
+      selector:
+        boolean:
 
 get_price_chart:
   name: Hent elprisgraf

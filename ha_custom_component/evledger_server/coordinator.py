@@ -170,6 +170,19 @@ class EvLedgerServerCoordinator(DataUpdateCoordinator[dict[str, Any]]):
     async def async_save_commute(self, vehicle_id: str, commute_config: dict[str, Any]) -> None:
         await self.async_patch_vehicle(vehicle_id, {"commute_config": commute_config})
 
+    async def async_save_vehicle_plan(self, vehicle_id: str, plan: dict[str, Any]) -> None:
+        await self.async_patch_vehicle(vehicle_id, dict(plan))
+
+    async def async_set_dry_run(self, enabled: bool) -> None:
+        async with self._session.put(
+            f"{self.base_url}/api/settings",
+            headers=self._headers(),
+            json={"dry_run": "1" if enabled else "0"},
+            timeout=aiohttp.ClientTimeout(total=10),
+        ) as resp:
+            resp.raise_for_status()
+        await self.async_request_refresh()
+
     async def async_save_tyres(self, payload: dict[str, Any]) -> None:
         async with self._session.post(
             f"{self.base_url}/api/tyres",

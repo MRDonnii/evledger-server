@@ -1677,8 +1677,8 @@ function renderCommuteAdvisor() {
     const headSub = document.getElementById("cm-adv-sub");
     const box = document.getElementById("cm-adv-headline");
     const tiers = document.getElementById("cm-adv-tiers");
-    if (headSub) headSub.innerHTML = `${adv.dest_label ? `Destination: ${adv.dest_label} · ` : ""}Kan vente op til <strong>${adv.can_wait_days} dage</strong> (reserve rammes: ${adv.must_charge_day})`;
-    if (box) { box.className = `explain-box ${cls}`; box.innerHTML = `<span>${adv.headline}</span>`; }
+    if (headSub) headSub.innerHTML = `${adv.dest_label ? `Destination: ${escapeHtml(adv.dest_label)} · ` : ""}Kan vente op til <strong>${adv.can_wait_days} dage</strong> (reserve rammes: ${escapeHtml(adv.must_charge_day)})`;
+    if (box) { box.className = `explain-box ${cls}`; box.innerHTML = `<span>${escapeHtml(adv.headline)}</span>`; }
     if (tiers && optionsHtml) tiers.outerHTML = optionsHtml;
     return;
   }
@@ -1687,12 +1687,12 @@ function renderCommuteAdvisor() {
     <div class="card-head">
       <div>
         <h2>🧭 Pendler- &amp; Lade-rådgiver (${adv.round_trip_km} km/dag · ~${adv.kwh_per_day} kWh${adv.duration_min ? ` · ${adv.duration_min} min hver vej` : ""})</h2>
-        <p class="muted small" id="cm-adv-sub">${adv.dest_label ? `Destination: ${adv.dest_label} · ` : ""}Kan vente op til <strong>${adv.can_wait_days} dage</strong> (reserve rammes: ${adv.must_charge_day})</p>
+        <p class="muted small" id="cm-adv-sub">${adv.dest_label ? `Destination: ${escapeHtml(adv.dest_label)} · ` : ""}Kan vente op til <strong>${adv.can_wait_days} dage</strong> (reserve rammes: ${escapeHtml(adv.must_charge_day)})</p>
       </div>
       <button type="button" class="btn ghost small" onclick="openWeekScheduleTab()">⚙️ Redigér</button>
     </div>
     <div id="cm-adv-headline" class="explain-box ${cls}" style="margin-top:8px">
-      <span>${adv.headline}</span>
+      <span>${escapeHtml(adv.headline)}</span>
     </div>
     ${optionsHtml}
     ${smartTipsHtml}
@@ -2750,8 +2750,8 @@ async function loadBusinessReport(keepSel = true) {
       <tr>
         <td>${new Date(t.started_at).toLocaleString("da-DK")}</td>
         <td>${escapeHtml(t.vehicle_name || "Elbil")}</td>
-        <td>${t.employer || "–"}</td>
-        <td>${t.business_purpose || "–"}</td>
+        <td>${escapeHtml(t.employer || "–")}</td>
+        <td>${escapeHtml(t.business_purpose || "–")}</td>
         <td><strong>${Number(t.distance_km).toFixed(1).replace(".", ",")} km</strong></td>
         <td>${fmt(t.reimbursement_rate_kr)} kr/km</td>
         <td style="color:var(--tx-f87171)">-${fmt(t.trip_cost_kr)} kr</td>
@@ -2795,17 +2795,18 @@ function openBizModal(tripId = "", defaultBiz = true) {
   const modal = document.getElementById("biz-trip-modal");
   if (!modal) return;
   const vSel = document.getElementById("bm-vehicle");
-  const vehicles = state?.vehicles || [];
+  const vehicles = Object.values(state?.vehicles || {});
   if (vSel) {
-    vSel.innerHTML = vehicles.map((v) => `<option value="${v.id}">${escapeHtml(v.name)}</option>`).join("") || `<option value="">Elbil</option>`;
+    vSel.innerHTML = vehicles.map((v) => `<option value="${escapeHtml(v.id)}">${escapeHtml(v.name)}</option>`).join("") || `<option value="">Elbil</option>`;
   }
   const defRate = Number(state?.settings?.business_rate_kr || 3.81);
-  const t = tripId ? (histCache.trips || []).find((x) => x.id === tripId) : null;
+  const t = tripId ? (cachedTrips || []).find((x) => x.id === tripId) : null;
   document.getElementById("biz-modal-title").textContent = t ? "✏️ Redigér køretur" : (defaultBiz ? "💼 Tilføj firmakørsel" : "🛣️ Tilføj manuel køretur");
   document.getElementById("bm-id").value = t ? t.id : "";
   document.getElementById("bm-is-biz").checked = t ? Boolean(t.is_business) : Boolean(defaultBiz);
   if (t && t.vehicle_id && vSel) vSel.value = t.vehicle_id;
-  const dtStr = t?.started_at ? new Date(t.started_at).toISOString().slice(0, 16) : new Date(Date.now() - new Date().getTimezoneOffset() * 60000).toISOString().slice(0, 16);
+  const dtObj = t?.started_at ? new Date(t.started_at) : new Date();
+  const dtStr = new Date(dtObj.getTime() - dtObj.getTimezoneOffset() * 60000).toISOString().slice(0, 16);
   document.getElementById("bm-date").value = dtStr;
   document.getElementById("bm-km").value = t ? Number(t.distance_km || 0) : "";
   document.getElementById("bm-rate").value = t?.reimbursement_rate_kr != null ? t.reimbursement_rate_kr : defRate;
@@ -2837,7 +2838,7 @@ async function deleteBizModalTrip() {
   if (!id || !confirm("Vil du slette denne tur?")) return;
   await api(`/api/trips/${id}`, { method: "DELETE" });
   closeBizModal();
-  await loadHistory();
+  await loadSessions();
   if (!document.getElementById("history-pane-business")?.classList.contains("hidden")) loadBusinessReport(true);
 }
 
@@ -2866,7 +2867,7 @@ document.getElementById("biz-modal-form")?.addEventListener("submit", async (e) 
     await api("/api/trips", { method: "POST", body: JSON.stringify(payload) });
   }
   closeBizModal();
-  await loadHistory();
+  await loadSessions();
   if (!document.getElementById("history-pane-business")?.classList.contains("hidden")) loadBusinessReport(true);
 });
 
@@ -2934,7 +2935,7 @@ async function loadSessions() {
           msgEl.classList.remove("hidden");
           msgEl.textContent = `✅ Sessioner gennemgået: ${res.before} → ${res.after} samlede (${res.merged} lagt sammen, ${res.dropped} tomme fjernet).`;
         }
-        await loadHistory();
+        await loadSessions();
       } catch (e) {
         if (msgEl) {
           msgEl.classList.remove("hidden");
@@ -3139,7 +3140,7 @@ function renderHistoryView() {
     const odoTxt = t.end_odometer_km != null ? `${Math.round(t.end_odometer_km).toLocaleString("da-DK")} km` : "–";
     const tempTxt = t.outside_temp_c != null ? `${Number(t.outside_temp_c).toFixed(1).replace(".", ",")} °C` : "–";
     const bizBtn = t.is_business
-      ? `<button type="button" class="btn primary small" onclick="openBizModal('${t.id}')" title="${t.business_purpose || 'Firmakørsel'}">💼 +${Number(t.reimbursement_kr || 0).toFixed(0)} kr</button>`
+      ? `<button type="button" class="btn primary small" onclick="openBizModal('${escapeHtml(t.id)}')" title="${escapeHtml(t.business_purpose || 'Firmakørsel')}">💼 +${Number(t.reimbursement_kr || 0).toFixed(0)} kr</button>`
       : `<button type="button" class="btn ghost small" onclick="openBizModal('${t.id}')">💼 Markér</button>`;
     return `
       <tr>
@@ -4628,9 +4629,9 @@ window.showTripOnMap = (idx) => {
   }
   const line = L.polyline(pts, { color: "#38bdf8", weight: 4.5, opacity: 0.92 }).addTo(evlMapTripLayer);
   L.circleMarker(pts[0], { radius: 7, color: "#fff", weight: 2, fillColor: "#22c55e", fillOpacity: 1 })
-    .bindPopup(`<strong>Start</strong><br>${t.start_label || ""}<br>${t.start_soc != null ? `${Math.round(t.start_soc)} %` : ""}`).addTo(evlMapTripLayer);
+    .bindPopup(`<strong>Start</strong><br>${escapeHtml(t.start_label || "")}<br>${t.start_soc != null ? `${Math.round(t.start_soc)} %` : ""}`).addTo(evlMapTripLayer);
   L.circleMarker(pts[pts.length - 1], { radius: 7, color: "#fff", weight: 2, fillColor: "#ef4444", fillOpacity: 1 })
-    .bindPopup(`<strong>Slut</strong><br>${t.end_label || ""}<br>${Number(t.distance_km || 0).toFixed(1).replace(".", ",")} km${t.end_soc != null ? ` · ${Math.round(t.end_soc)} %` : ""}`).addTo(evlMapTripLayer);
+    .bindPopup(`<strong>Slut</strong><br>${escapeHtml(t.end_label || "")}<br>${Number(t.distance_km || 0).toFixed(1).replace(".", ",")} km${t.end_soc != null ? ` · ${Math.round(t.end_soc)} %` : ""}`).addTo(evlMapTripLayer);
   evlMap.fitBounds(line.getBounds(), { padding: [36, 36] });
 };
 

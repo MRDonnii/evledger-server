@@ -73,15 +73,17 @@ except Exception as e:
 import json, os, socket
 from pathlib import Path
 from backend.db import Database
+from backend.auth import AuthManager
 
 db = Database("/data/evledger.db")
+auth = AuthManager(db)
 addon_file = Path("/homeassistant/.evledger_addon.json")
 if not addon_file.is_file():
-    existing_keys = db.list_api_keys() if hasattr(db, "list_api_keys") else []
+    existing_keys = auth.list_api_keys()
     raw_key = None
-    if not existing_keys and hasattr(db, "create_api_key"):
-        created = db.create_api_key("Home Assistant Add-on (auto)")
-        raw_key = created.get("raw_key") or created.get("key")
+    if not existing_keys:
+        created = auth.create_api_key("Home Assistant Add-on (auto)", role="admin")
+        raw_key = created.get("api_key") or created.get("raw_key") or created.get("key")
     if raw_key:
         # Inside HA Supervisor Docker network, hostname is the addon hostname
         host = socket.gethostname()

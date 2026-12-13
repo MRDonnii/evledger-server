@@ -458,8 +458,15 @@ def mfa_disable(body: Disable2faRequest, request: Request, user: dict = Depends(
     _personal_user(user)
     if not auth.has_2fa(user["id"]):
         return {"enabled": False}
+    keys = (f"user:{user['id']}", f"ip:{_client_ip(request)}")
+    wait = mfa_limiter.wait_seconds(keys)
+    if wait > 0:
+        raise HTTPException(
+            status_code=429,
+            detail={"code": "rate_limited", "retry_after": wait, "message": f"For mange forsøg – vent {wait} sek."},
+        )
     if not auth.check_password(user["username"], body.password):
-        mfa_limiter.record_failure((f"user:{user['id']}", f"ip:{_client_ip(request)}"))
+        mfa_limiter.record_failure(keys)
         raise HTTPException(status_code=401, detail={"code": "bad_password", "message": "Forkert adgangskode"})
     _check_code(request, user["id"], body.code)
     auth.disable_2fa(user["id"])
@@ -859,7 +866,7 @@ def api_checks(_: dict = Depends(current_user)) -> dict[str, Any]:
 async def api_check_fix(check_id: str, user: dict = Depends(current_user)) -> dict[str, Any]:
     if user.get("role") not in ("admin", "family"):
         raise HTTPException(status_code=403, detail="Kun husstandens brugere kan rette opsætningen")
-    res = await setup_checks.apply_fix(engine, check_id)
+    res = await setup_checks.apply_fix(engine, check_id, is_admin=user.get("role") == "admin")
     await engine.tick()
     return res
 

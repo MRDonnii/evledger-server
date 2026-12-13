@@ -300,6 +300,7 @@ class ModbusSunSpecDriver(SolarMeterDriver):
         self.pv_reg = int(cfg.get("pv_register") or 40083)     # SunSpec Model 101/103 W
         self.pv_sf_reg = int(cfg.get("pv_sf_register") or 40084)
         self.grid_reg = int(cfg.get("grid_register") or 40206) # SunSpec Meter Model 203 W
+        self.grid_sf_reg = int(cfg.get("grid_sf_register") or 40210) # SunSpec Meter Model 203 W_SF
 
     async def poll(self, charger_power_w: float = 0.0) -> SiteTelemetry:
         if not AsyncModbusTcpClient or not self.host:
@@ -315,15 +316,16 @@ class ModbusSunSpecDriver(SolarMeterDriver):
                 sf = _regs_to_i16(pv_r.registers[1])
                 if -5 <= sf <= 5:
                     pv_w = max(0.0, float(val) * (10 ** sf))
-            grid_r = await client.read_holding_registers(self.grid_reg, count=2, slave=self.unit_id)
+            grid_r = await client.read_holding_registers(self.grid_reg, count=1, slave=self.unit_id)
+            grid_sf_r = await client.read_holding_registers(self.grid_sf_reg, count=1, slave=self.unit_id)
             grid_w = None
-            if not grid_r.isError() and len(grid_r.registers) >= 2:
+            if not grid_r.isError() and not grid_sf_r.isError() and grid_r.registers and grid_sf_r.registers:
                 val = _regs_to_i16(grid_r.registers[0])
-                sf = _regs_to_i16(grid_r.registers[1])
+                sf = _regs_to_i16(grid_sf_r.registers[0])
                 if -5 <= sf <= 5:
                     grid_w = float(val) * (10 ** sf)
             house_w = max(0.0, (grid_w or 0.0) + pv_w - charger_power_w)
-            return SiteTelemetry(grid_w=grid_w, pv_w=round(pv_w, 1), house_w=round(house_w, 1), online=True)
+            return SiteTelemetry(grid_w=grid_w, pv_w=round(pv_w, 1), house_w=round(house_w, 1), online=grid_w is not None)
         except Exception as err:
             _LOGGER.debug("SunSpec Modbus poll failed: %s", err)
             return SiteTelemetry(online=False)
@@ -360,7 +362,7 @@ class SolaXCloudDriver(SolarMeterDriver):
             house_w = max(0.0, (grid_w or 0.0) + pv_w - charger_power_w - (batt_w or 0.0))
             return SiteTelemetry(grid_w=grid_w, pv_w=round(pv_w, 1), house_w=round(house_w, 1), battery_w=batt_w, battery_soc=batt_soc, online=True)
         except Exception as err:
-            _LOGGER.debug("SolaX Cloud poll failed: %s", err)
+            _LOGGER.debug("SolaX Cloud poll failed: %s", type(err).__name__)
             return SiteTelemetry(online=False)
 
 
@@ -386,7 +388,7 @@ class SolarEdgeCloudDriver(SolarMeterDriver):
             pv_w = float((flow.get("PV") or {}).get("currentPower") or 0.0) * mult
             grid_p = float((flow.get("GRID") or {}).get("currentPower") or 0.0) * mult
             conns = flow.get("connections") or []
-            exporting = any(c.get("from") == "LOAD" and c.get("to") == "GRID" for c in conns)
+            exporting = any(str(c.get("to") or "").upper() == "GRID" for c in conns)
             grid_w = -grid_p if exporting else grid_p
             st_obj = flow.get("STORAGE") or {}
             batt_soc = float(st_obj["chargeLevel"]) if st_obj.get("chargeLevel") is not None else None
@@ -396,7 +398,7 @@ class SolarEdgeCloudDriver(SolarMeterDriver):
             house_w = float((flow.get("LOAD") or {}).get("currentPower") or 0.0) * mult
             return SiteTelemetry(grid_w=round(grid_w, 1), pv_w=round(pv_w, 1), house_w=round(max(0.0, house_w - charger_power_w), 1), battery_w=batt_p, battery_soc=batt_soc, online=True)
         except Exception as err:
-            _LOGGER.debug("SolarEdge Cloud poll failed: %s", err)
+            _LOGGER.debug("SolarEdge Cloud poll failed: %s", type(err).__name__)
             return SiteTelemetry(online=False)
 
 

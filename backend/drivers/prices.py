@@ -205,10 +205,16 @@ class PriceProvider:
             return self._ha_slots
         if not force and self.last_fetch and (now - self.last_fetch) < timedelta(minutes=30) and self.slots:
             return self.slots
+        last_try = getattr(self, "_last_attempt", None)
+        if not force and last_try and (now - last_try) < timedelta(minutes=2):
+            return self.slots
+        self._last_attempt = now
 
         area = settings.get("price_area", "DK1")
-        vat = float(settings.get("vat_rate", "0.25") or 0.25)
-        tariff = float(settings.get("tariff_dkk", "0.90") or 0.90)
+        vat_raw = settings.get("vat_rate")
+        vat = float(vat_raw) if vat_raw not in (None, "") else 0.25
+        tariff_raw = settings.get("tariff_dkk")
+        tariff = float(tariff_raw) if tariff_raw not in (None, "") else 0.90
 
         # 1. Try Strømligning (full Danish spot + grid tariff + levy + supplier margin + VAT)
         if (
@@ -303,8 +309,9 @@ class PriceProvider:
     ) -> list[dict[str, Any]]:
         for url in (EDS_DAYAHEAD_URL, EDS_SPOT_URL):
             try:
+                sort_col = "HourUTC ASC" if url == EDS_SPOT_URL else "TimeUTC ASC"
                 r = await client.get(
-                    url, params={"start": start_utc, "end": end_utc, "filter": filt, "sort": "TimeUTC ASC"}
+                    url, params={"start": start_utc, "end": end_utc, "filter": filt, "sort": sort_col}
                 )
                 r.raise_for_status()
                 records = r.json().get("records") or []
@@ -336,10 +343,11 @@ class PriceProvider:
                 continue
 
         parsed.sort(key=lambda x: x[0])
+        tail_step = SLOT if (len(parsed) >= 2 and parsed[-1][0] - parsed[-2][0] == SLOT) else timedelta(hours=1)
         slots: dict[datetime, PriceSlot] = {}
         for idx, (start, price) in enumerate(parsed):
-            nxt = parsed[idx + 1][0] if idx + 1 < len(parsed) else start + timedelta(hours=1)
-            step = nxt - start if timedelta(0) < (nxt - start) <= timedelta(hours=1) else timedelta(hours=1)
+            nxt = parsed[idx + 1][0] if idx + 1 < len(parsed) else start + tail_step
+            step = nxt - start if timedelta(0) < (nxt - start) <= timedelta(hours=1) else tail_step
             cursor = start
             end = start + step
             while cursor + SLOT <= end:

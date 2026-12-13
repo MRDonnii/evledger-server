@@ -16,6 +16,7 @@ from __future__ import annotations
 import asyncio
 import base64
 import hashlib
+import ipaddress
 import json
 import logging
 import os
@@ -202,6 +203,16 @@ class PushService:
         p256dh, auth = str(keys.get("p256dh") or "").strip(), str(keys.get("auth") or "").strip()
         if not endpoint.startswith("https://") or len(endpoint) > 2048:
             raise ValueError("Ugyldig enhed")
+        host = (urlparse(endpoint).hostname or "").strip().lower()
+        if not host or host in ("localhost", "localhost.localdomain") or host.endswith((".local", ".internal")):
+            raise ValueError("Ugyldig enhed")
+        try:
+            ip = ipaddress.ip_address(host)
+            if ip.is_private or ip.is_loopback or ip.is_link_local or ip.is_multicast or ip.is_reserved:
+                raise ValueError("Ugyldig enhed")
+        except ValueError as exc:
+            if str(exc) == "Ugyldig enhed":
+                raise
         if not p256dh or not auth or len(p256dh) > 200 or len(auth) > 100:
             raise ValueError("Ugyldig enhed")
         label = str(label or "").strip()[:80] or "Enhed"

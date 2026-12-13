@@ -68,9 +68,10 @@
 <main><table><colgroup><col class="c-t"><col class="c-k"><col><col class="c-d"></colgroup><tbody id="rows"></tbody></table></main>
 <script>
 const $ = (id) => document.getElementById(id);
+const BASE = location.pathname.replace(/\/log\/?$/, '');
 function qs(extra) {
   const p = new URLSearchParams({ limit: $('limit').value, kind: $('kind').value, q: $('q').value, ...extra });
-  return '/api/events?' + p.toString();
+  return BASE + '/api/events?' + p.toString();
 }
 const KIND_DA = { command: 'Kommando', decision: 'Beslutning', plan: 'Plan', charger_state: 'Lader', vehicle_state: 'Bil', watchdog: 'Vagt', fault: 'Fejl', notify: 'Besked', session: 'Ladesession', startup: 'Opstart', governor: 'Holdt tilbage', error: 'Fejl' };
 const pad = (n) => String(n).padStart(2, '0');

@@ -49,6 +49,15 @@ VEHICLE_CMD_SCHEMA = vol.Schema({
     vol.Optional("params"): dict,
 })
 
+SAVE_PLAN_SCHEMA = vol.Schema({
+    vol.Required("vehicle_id"): cv.string,
+    vol.Required("plan"): dict,
+})
+
+SET_DRY_RUN_SCHEMA = vol.Schema({
+    vol.Required("enabled"): cv.boolean,
+})
+
 
 def _first_coordinator(hass: HomeAssistant) -> EvLedgerServerCoordinator | None:
     coords = list(hass.data.get(DOMAIN, {}).values())
@@ -162,6 +171,22 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
             schema=VEHICLE_CMD_SCHEMA,
             supports_response=SupportsResponse.OPTIONAL,
         )
+
+    if not hass.services.has_service(DOMAIN, "save_vehicle_plan"):
+        async def _handle_save_plan(call: ServiceCall) -> None:
+            coord = _first_coordinator(hass)
+            if coord:
+                await coord.async_save_vehicle_plan(call.data["vehicle_id"], dict(call.data["plan"]))
+
+        hass.services.async_register(DOMAIN, "save_vehicle_plan", _handle_save_plan, schema=SAVE_PLAN_SCHEMA)
+
+    if not hass.services.has_service(DOMAIN, "set_dry_run"):
+        async def _handle_set_dry_run(call: ServiceCall) -> None:
+            coord = _first_coordinator(hass)
+            if coord:
+                await coord.async_set_dry_run(bool(call.data["enabled"]))
+
+        hass.services.async_register(DOMAIN, "set_dry_run", _handle_set_dry_run, schema=SET_DRY_RUN_SCHEMA)
 
     return True
 

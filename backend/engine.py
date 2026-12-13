@@ -1603,7 +1603,7 @@ class ChargingEngine:
                 ended = now >= datetime.fromisoformat(st["deadline"]).astimezone(UTC)
             except Exception:
                 ended = True
-            if ended or status_text in ("target_reached", "paused", "manual") or mode not in DEADLINE_MODES:
+            if ended or status_text in ("target_reached", "paused", "manual", "fuse_overload_protection") or mode not in DEADLINE_MODES:
                 self._set_deadline_state(cid, hold=False)
                 event("deadline", f"{vehicle.get('name')}: sikringen af afgangstiden er slut ({'afgang' if ended else status_text})",
                       charger_id=cid, vehicle_id=vehicle["id"])
@@ -1980,7 +1980,8 @@ class ChargingEngine:
         self._user_cmd_at[charger_id] = time_mod.time()
         ok = await self._charger_cmd(ch, spec[0], func, *args, reason="brugeren", source="user", user=user)
         if ok and spec[0] in RESTART_COMMANDS:
-            self._set_restart_state(charger_id, at=now_ts, by="user", cause="user", follow_start=None, result=None)
+            self._set_restart_state(charger_id, at=now_ts, by="user", cause="user", follow_start=None, result=None,
+                                    cur_stuck=False)
             self._after_restart(charger_id)
         if not ok:
             return {"ok": False, "error": getattr(drv, "last_error", "") or "Laderen tog ikke imod kommandoen"}
@@ -2330,7 +2331,10 @@ class ChargingEngine:
             except Exception as exc:
                 _LOGGER.warning("Daily backup failed: %s", exc)
         settings = self.db.get_settings()
-        await self.prices.refresh_if_due(settings)
+        try:
+            await self.prices.refresh_if_due(settings)
+        except Exception as exc:
+            _LOGGER.warning("Price refresh failed: %s", exc)
         ha_info = await self.check_ha_connection()
 
         vehicles_list = self.db.list_rows("vehicles")
@@ -2409,7 +2413,11 @@ class ChargingEngine:
         site_tel = SiteTelemetry()
         active_site = next((s for s in solar_list if s.get("enabled")), None)
         if active_site and active_site["id"] in self.solar_drivers:
-            site_tel = await self.solar_drivers[active_site["id"]].poll(total_charger_w)
+            try:
+                site_tel = await self.solar_drivers[active_site["id"]].poll(total_charger_w)
+            except Exception as exc:
+                _LOGGER.warning("Solar meter poll failed: %s", exc)
+                site_tel = SiteTelemetry()
 
         surplus_res = solar_core.surplus(site_tel.grid_w, total_charger_w, site_tel.battery_w)
         has_pv_prod = active_site is not None and bool(getattr(site_tel, "pv_w", 0.0) and float(site_tel.pv_w) > 20.0)
@@ -2576,8 +2584,8 @@ class ChargingEngine:
             remaining_a = avail_a
             for idx_m, m in enumerate(ordered):
                 rem_others = len(ordered) - idx_m - 1
-                min_reserve = rem_others * float(m.get("min_current_a") or 6.0)
-                max_m = float(m.get("max_current_a") or 16.0)
+                min_reserve = rem_others * float(m.get("min_current") or m.get("min_current_a") or 6.0)
+                max_m = float(m.get("max_current") or m.get("max_current_a") or 16.0)
                 alloc = max(0.0, min(max_m, remaining_a - min_reserve)) if rem_others > 0 else max(0.0, min(max_m, remaining_a))
                 circuit_budgets[m["id"]] = round(alloc, 1)
                 remaining_a = max(0.0, remaining_a - alloc)
@@ -2653,8 +2661,15 @@ class ChargingEngine:
 
                 # Automatic 1P<->3P phase switching with hysteresis (evcc-style)
                 phase_switched = False
+                phase_data_ok = (
+                    not dry_run
+                    and tel.online
+                    and tel.state != ChargerState.UNKNOWN
+                    and (cid in self._online_since and time_mod.time() - self._online_since[cid] >= FRESH_DATA_HOLD_S)
+                )
                 if (
-                    phase_switch_enabled
+                    phase_data_ok
+                    and phase_switch_enabled
                     and ch.get("supports_phase_switch")
                     and drv
                     and vehicle
@@ -2692,6 +2707,7 @@ class ChargingEngine:
                 if vehicle:
                     v_live = live_vehicles[vehicle["id"]]
                     mode = vehicle["charge_mode"]
+                    soc_known = vehicle.get("soc") is not None
                     soc = float(vehicle.get("soc") or 0.0)
                     eff_target = float(v_live["effective_target_soc"])
 
@@ -2751,14 +2767,14 @@ class ChargingEngine:
                         if self._changed(f"carfull:{cid}", True):
                             event("decision", f"{vehicle.get('name')}: bilen har stoppet ved sin egen ladegrænse ({car_lim_now:.0f} %)",
                                   charger_id=cid, vehicle_id=vehicle["id"], soc=soc, car_limit=car_lim_now)
+                    elif fuse_limit_a < min_ch_a:
+                        desired = False
+                        status_text = "fuse_overload_protection"
                     elif manual_hold:
                         desired = True
                         any_grid_charging = True
                         status_text = "user_started"
-                    elif fuse_limit_a < min_ch_a:
-                        desired = False
-                        status_text = "fuse_overload_protection"
-                    elif min_soc > 0 and soc < min_soc - 0.5:
+                    elif soc_known and min_soc > 0 and soc < min_soc - 0.5:
                         desired = True
                         any_grid_charging = True
                         status_text = "emergency_min_soc"
@@ -3037,7 +3053,15 @@ class ChargingEngine:
                                 self._last_stop_cmd[cid] = now_ts
                                 self._poll_car_soon((vehicle or {}).get("id"))
                                 if ok_stop:
-                                    self._set_edge(cid, stopped=stop_tok, failed=None, drv_last_cmd=self._drv_last_cmd(drv))
+                                    edge_upd: dict[str, Any] = {
+                                        "stopped": stop_tok,
+                                        "failed": None,
+                                        "drv_last_cmd": self._drv_last_cmd(drv),
+                                    }
+                                    cur_start = str(edge.get("start") or "")
+                                    if cur_start and not cur_start.startswith(("blk:", "deadline:")):
+                                        edge_upd["start"] = None
+                                    self._set_edge(cid, **edge_upd)
                                 else:
                                     await self._edge_failed(ch, vehicle, "stop", stop_tok, status_text, now_ts,
                                                             stopped=stop_tok)
@@ -3157,9 +3181,12 @@ class ChargingEngine:
             and active_site.get("battery_grid_lock", True)
             and settings.get("battery_grid_lock", "1") == "1"
         )
-        if active_site and active_site["id"] in self.solar_drivers and want_batt_lock != self._battery_locked:
-            await self.solar_drivers[active_site["id"]].set_battery_grid_lock(want_batt_lock)
-            self._battery_locked = want_batt_lock
+        if not dry_run and active_site and active_site["id"] in self.solar_drivers and want_batt_lock != self._battery_locked:
+            try:
+                await self.solar_drivers[active_site["id"]].set_battery_grid_lock(want_batt_lock)
+                self._battery_locked = want_batt_lock
+            except Exception as exc:
+                _LOGGER.warning("Battery grid lock command failed: %s", exc)
 
         active_drv_name = (active_site or {}).get("driver", "")
         has_solar = bool(
@@ -3464,7 +3491,7 @@ class ChargingEngine:
                 solar_target_soc = min(eff_target, top_up_soc)
 
         mode = v.get("charge_mode", "smart")
-        plan_mode = plan_core.MODE_SMART if mode == "solar_cheapest" else mode
+        plan_mode = plan_core.MODE_OFF if mode == "solar" else (plan_core.MODE_SMART if mode == "solar_cheapest" else mode)
         if plan_mode not in (plan_core.MODE_SMART, plan_core.MODE_NOW, plan_core.MODE_PRICE_CAP, plan_core.MODE_FIXED, plan_core.MODE_OFF, plan_core.MODE_MANUAL):
             plan_mode = plan_core.MODE_SMART
 

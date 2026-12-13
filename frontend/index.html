@@ -11,12 +11,12 @@
   <meta name="apple-mobile-web-app-capable" content="yes" />
   <meta name="apple-mobile-web-app-status-bar-style" content="black" />
   <meta name="apple-mobile-web-app-title" content="EV Ledger" />
-  <link rel="manifest" href="manifest.json?v=20261213-c2" />
+  <link rel="manifest" href="manifest.json?v=20261213-report" />
   <link rel="icon" type="image/png" sizes="32x32" href="static/favicon-32.png?v=20261208-0655" />
   <link rel="icon" type="image/png" sizes="512x512" href="static/icon.png?v=20261208-0655" />
   <link rel="apple-touch-icon" sizes="180x180" href="static/apple-touch-icon.png?v=20261208-0655" />
   <link rel="stylesheet" href="static/vendor/leaflet.css" />
-  <link rel="stylesheet" href="static/styles.css?v=20261213-c2" />
+  <link rel="stylesheet" href="static/styles.css?v=20261213-report" />
   <script src="static/vendor/leaflet.js"></script>
   <script src="static/vendor/qrcode.js"></script>
 </head>
@@ -54,6 +54,10 @@
     <div class="evl-pop hidden" id="pop-charge" role="dialog" aria-modal="true" aria-labelledby="pop-charge-t">
       <div class="pop-head"><h2 id="pop-charge-t">Ladeindstillinger</h2><button type="button" class="pop-close" aria-label="Luk">✕</button></div>
       <div class="pop-body"><div id="chargers-grid"></div></div>
+    </div>
+    <div class="evl-pop hidden" id="pop-report" role="dialog" aria-modal="true" aria-labelledby="pop-report-t">
+      <div class="pop-head"><h2 id="pop-report-t">Ladningen</h2><button type="button" class="pop-close" aria-label="Luk">✕</button></div>
+      <div class="pop-body"><div id="report-pop-body"></div></div>
     </div>
     <div class="evl-pop hidden" id="pop-price" role="dialog" aria-modal="true" aria-labelledby="pop-price-t">
       <div class="pop-head"><h2 id="pop-price-t">Elpriser</h2><button type="button" class="pop-close" aria-label="Luk">✕</button></div>
@@ -123,6 +127,7 @@
       <section id="tab-dashboard" class="tab-panel">
         <div id="setup-checks" class="setup-checks"></div>
         <div id="hero-cockpit" class="card hero-cockpit"></div>
+        <div id="charge-report" class="card charge-report hidden" data-pop="pop-report" role="button" tabindex="0" aria-label="Se hele ladningen" onkeydown="if (event.key === 'Enter' || event.key === ' ') { event.preventDefault(); openPop('pop-report'); }"></div>
         <div id="plan-ready-box"></div>
 
         <div id="energy-cards" style="display:none">
@@ -819,7 +824,7 @@
   </div>
   <div id="mob-sub-backdrop" class="mob-sub-backdrop hidden"></div>
   <div id="mob-sub-sheet" class="mob-sub-sheet hidden" role="menu" aria-label="Undermenu"></div>
-  <script src="static/app.js?v=20261213-c2"></script>
-<script src="static/ptr.js?v=20261213-c2"></script>
+  <script src="static/app.js?v=20261213-report"></script>
+<script src="static/ptr.js?v=20261213-report"></script>
 </body>
 </html>

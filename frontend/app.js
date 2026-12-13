@@ -1351,6 +1351,81 @@ function renderHeroCockpit() {
 
   renderModeBar(v, hasSolar, plugged || charging);
   renderModePop();
+  renderChargeReport(v);
+}
+
+// ---------------------------------------------------------------- "Bilen er færdig" (the report of the last charge)
+// Shown under the car when the charge is done and the cable is in, and for ten minutes after it is taken out.
+let _reportVid = null;
+function fmtDur(min) {
+  const m = Math.round(Math.abs(Number(min) || 0));
+  return m >= 60 ? `${Math.floor(m / 60)} t${m % 60 ? ` ${m % 60} min` : ""}` : `${m} min`;
+}
+function reportCourse(r) {
+  const parts = [`Ladede ${fmtTime(r.started_at)}–${fmtTime(r.finished_at)}`];
+  if (r.starts > 1) parts[0] += ` i ${r.starts} omgange`;
+  if (r.soc_start != null && r.soc_end != null) parts.push(`${fmtNum(r.soc_start)} → ${fmtNum(r.soc_end)} %`);
+  if (r.margin_min != null && r.deadline) {
+    parts.push(r.margin_min >= 0 ? `klar ${fmtDur(r.margin_min)} før ${fmtTime(r.deadline)}` : `${fmtDur(r.margin_min)} efter ${fmtTime(r.deadline)}`);
+  }
+  if (r.solar_share_pct >= 1) parts.push(`${fmtNum(r.solar_share_pct)} % sol`);
+  return parts.join(" · ");
+}
+function reportBars(r, tall) {
+  const qs = r.quarters || [];
+  if (!qs.length) return "";
+  const maxK = Math.max(...qs.map((q) => q.kwh), 0.01);
+  const prices = qs.map((q) => q.price);
+  const lo = Math.min(...prices), hi = Math.max(...prices), span = Math.max(hi - lo, 0.3);
+  const hue = (p) => Math.round(140 - 115 * Math.min(1, (p - lo) / span));  // green when cheap, orange when dear
+  const bars = qs.map((q) => `<i style="height:${Math.max(6, Math.round((q.kwh / maxK) * 100))}%;background:hsl(${hue(q.price)} 70% 48%)" title="${fmtTime(q.t)} · ${fmtNum(q.kwh, 1)} kWh · ${fmtNum(q.price, 2)} kr/kWh"></i>`).join("");
+  const axis = tall ? `<div class="cr-axis"><span>${fmtTime(qs[0].t)}</span><span>${fmtTime(r.finished_at)}</span></div>` : "";
+  return `<div class="cr-bars ${tall ? "tall" : ""}">${bars}</div>${axis}`;
+}
+function renderChargeReport(v) {
+  const el = document.getElementById("charge-report");
+  if (!el) return;
+  const r = v?.charge_report;
+  el.classList.toggle("hidden", !r);
+  if (!r) { setHtml(el, ""); _reportVid = null; if (!document.getElementById("pop-report")?.classList.contains("hidden")) closePop(); return; }
+  _reportVid = v.id;
+  const head = r.reached ? `✅ ${escapeHtml(r.vehicle_name)} er færdig${r.soc_end != null ? ` · ${fmtNum(r.soc_end)}&nbsp;%` : ""}`
+    : `⚠️ ${escapeHtml(r.vehicle_name)} nåede ikke målet${r.soc_end != null ? ` · ${fmtNum(r.soc_end)}&nbsp;%` : ""}`;
+  const saved = r.saved != null && r.saved >= 1 ? `<div class="cr-saved">Sparet ${fmtKr(r.saved)} ved at vente på billig strøm</div>` : "";
+  const out = r.phase === "unplugged" ? `<div class="muted small">Stikket er taget ud · forsvinder kl. ${fmtTime(r.hide_at)}</div>` : "";
+  setHtml(el, `
+    <div class="cr-top"><strong class="cr-head">${head}</strong><span class="cr-more">Se forløbet ›</span></div>
+    <div class="cr-nums"><span><b>${fmtKr(r.cost)}</b></span><span><b>${fmtNum(r.kwh, 1)}</b> kWh</span><span><b>${fmtNum(r.avg_price, 2)}</b> kr/kWh</span></div>
+    ${saved}
+    ${reportBars(r, false)}
+    <div class="muted small cr-course">${reportCourse(r)}</div>
+    ${out}`);
+  renderReportPop();
+}
+function renderReportPop() {
+  const body = document.getElementById("report-pop-body");
+  const v = _reportVid && state?.vehicles?.[_reportVid];
+  const r = v?.charge_report;
+  if (!body || !r) return;
+  document.getElementById("pop-report-t").textContent = `Ladningen · ${r.vehicle_name}`;
+  const row = (k, val) => val ? `<div class="pop-row"><span>${k}</span><strong>${val}</strong></div>` : "";
+  const periods = (r.periods || []).map((p) => `<div class="pop-row"><span>${fmtTime(p.start)}–${fmtTime(p.end)}</span><strong>${fmtNum(p.kwh, 1)} kWh · ${fmtKr(p.cost)}</strong></div>`).join("");
+  const tiles = [["Pris", fmtKr(r.cost)], ["Energi", `${fmtNum(r.kwh, 1)} kWh`], ["Gns. pris", `${fmtNum(r.avg_price, 2)} kr/kWh`]];
+  if (r.saved != null && r.saved >= 1) tiles.push(["Sparet", fmtKr(r.saved)]);
+  setHtml(body, `
+    <div class="cr-tiles">${tiles.map(([k, val]) => `<div><span>${k}</span><strong>${val}</strong></div>`).join("")}</div>
+    <div class="pop-sec"><div class="pop-row"><span>Forløbet</span><span class="muted small">kWh pr. kvarter · grøn = billig</span></div>${reportBars(r, true)}</div>
+    <div class="pop-sec">${periods}</div>
+    <div class="pop-sec">
+      ${row("Sat til", r.plugged_at ? fmtTime(r.plugged_at) : "")}
+      ${row("Batteri", r.soc_start != null && r.soc_end != null ? `${fmtNum(r.soc_start)} → ${fmtNum(r.soc_end)} %${r.target_soc ? ` (mål ${fmtNum(r.target_soc)} %)` : ""}` : "")}
+      ${row("Klar senest", r.deadline ? `${fmtTime(r.deadline)}${r.margin_min != null ? (r.margin_min >= 0 ? ` · klar ${fmtDur(r.margin_min)} før` : ` · ${fmtDur(r.margin_min)} for sent`) : ""}` : "")}
+      ${row("Ladeeffekt", r.max_kw ? `højst ${fmtNum(r.max_kw, 1)} kW · gns. ${fmtNum(r.avg_kw, 1)} kW` : "")}
+      ${row("Hvis den havde ladet med det samme", r.cost_now != null ? fmtKr(r.cost_now) : "")}
+      ${row("Solstrøm", r.solar_share_pct >= 1 ? `${fmtNum(r.solar_share_pct)} %` : "")}
+      ${row("CO₂", r.co2_kg != null ? `ca. ${fmtNum(r.co2_kg, 1)} kg` : "")}
+      ${row("Stikket taget ud", r.unplugged_at ? fmtTime(r.unplugged_at) : "")}
+    </div>`);
 }
 
 function renderHistoryOverview() {

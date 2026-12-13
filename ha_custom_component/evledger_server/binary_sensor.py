@@ -1,4 +1,4 @@
-"""Binary sensor entities for EV Ledger – Smart Charge (charge_now, plugged_in, charging)."""
+"""Binary sensor entities for EV Ledger – Smart Charge (charge_now, plugged_in, charging, charge_report)."""
 from __future__ import annotations
 
 from homeassistant.components.binary_sensor import (
@@ -28,6 +28,7 @@ async def async_setup_entry(
             EvLedgerVehicleBinarySensor(coordinator, vid, name, "plugged_in", "Plugged in", BinarySensorDeviceClass.PLUG, "plugged"),
             EvLedgerVehicleBinarySensor(coordinator, vid, name, "charging", "Charging", BinarySensorDeviceClass.BATTERY_CHARGING, "charging"),
             EvLedgerVehicleBinarySensor(coordinator, vid, name, "evl_online", "EVL Online", BinarySensorDeviceClass.CONNECTIVITY, "awake"),
+            EvLedgerChargeReportBinarySensor(coordinator, vid, name, "charge_report", "Charge report", None, "charge_report"),
         ])
     async_add_entities(entities)
 
@@ -67,3 +68,25 @@ class EvLedgerVehicleBinarySensor(CoordinatorEntity[EvLedgerServerCoordinator], 
         if self._field == "awake":
             return bool((v.get("telemetry") or {}).get("awake", False))
         return bool(v.get(self._field))
+
+
+class EvLedgerChargeReportBinarySensor(EvLedgerVehicleBinarySensor):
+    """On while "Bilen er færdig" should be shown (the charge is done and the cable is in, or it was taken out less
+    than ten minutes ago). The report itself is in the attributes, for the car card."""
+
+    _attr_icon = "mdi:clipboard-check-outline"
+    # the course over the night is only for showing now; it does not need to fill the history database
+    _unrecorded_attributes = frozenset({"quarters", "periods"})
+
+    @property
+    def is_on(self) -> bool | None:
+        v = ((self.coordinator.data or {}).get("vehicles") or {}).get(self._vid)
+        if v is None:
+            return None
+        return bool(v.get("charge_report"))
+
+    @property
+    def extra_state_attributes(self) -> dict | None:
+        v = ((self.coordinator.data or {}).get("vehicles") or {}).get(self._vid) or {}
+        rep = v.get("charge_report")
+        return dict(rep) if isinstance(rep, dict) else None

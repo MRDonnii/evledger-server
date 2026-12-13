@@ -2,7 +2,7 @@
 
 **Selvstændig, smart EV-ladeplatform** — kør den enten **direkte i Home Assistant som Add-on** (uden separat server) eller i **Docker / Unraid**.
 
-> **Status:** Offentlig Beta (`v0.27.0-beta.1`)
+> **Status:** Offentlig Beta (`v0.28.0-beta.1`)
 
 ## ✨ Højdepunkter
 - **Smart beslutningsmotor (EVCC+):**
@@ -11,6 +11,7 @@
   - **💸 Prisloft ("Lad altid under X kr/kWh"):** Udnyt negativ eller ultra-billig strøm automatisk.
   - **🚀 Engangs-langtur:** Overtrumf midlertidigt ugeplanen for en bestemt dato/tid og mål-SoC (nulstilles automatisk bagefter).
   - **📅 Individuelt ugeskema:** Forskellige klar-tider og mål-SoC pr. ugedag.
+- **✅ "Bilen er færdig"-rapport:** Når ladningen er færdig, vises forløbet lige under bilen: hvornår den ladede, kWh, pris, gennemsnitspris og hvad det sparede at vente på billig strøm. Den står der, så længe stikket sidder i, og 10 minutter efter. I Home Assistant som `binary_sensor.<bil>_charge_report` med hele rapporten som attributter.
 - **7-dages pendler- & vejrrådgiver:** Selvlærende `Wh/km`-temperaturkurve ud fra dine egne ture + Open-Meteo 7-dages vejrudsigt + estimeret ladepris i kr.
 - **Danske elpriser & 15-min blokke:** Indbygget Strømligning & Energi Data Service (spot + nettarif + elafgift + moms).
 - **Solcelleoverskud & hovedsikringsbeskyttelse:** Dynamisk strømstyring (6–32 A), L1/L2/L3 sikringsvagt (fx Shelly Pro 3EM) og husbatteri-lås.

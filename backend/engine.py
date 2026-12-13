@@ -18,6 +18,7 @@ from .catalog.car_images import resolve_car_image, resolve_default_car_image
 from .commute import compute_commute_advice, fetch_weather_forecast
 from .core import plan as plan_core
 from .core import cheap_fill as cheap_fill_core
+from .core import charge_report as charge_report_core
 from .core import solar as solar_core
 from .core.control import Action, ChargerState, Controller
 from .core.governor import RESTART_COMMANDS, STOP_COMMANDS, TOGGLE_COMMANDS, CommandGovernor
@@ -172,6 +173,8 @@ class ChargingEngine:
         self._limit_sync_tasks: dict[str, asyncio.Task] = {}
         self._edge: dict[str, dict[str, Any]] = {}  # per charger: the plan window we sent a start/stop for (kept in kv)
         self._plug_id: dict[str, str] = {}
+        self._unplugs: dict[str, dict[str, Any]] = {}  # per charger: when the cable was last taken out (for the report)
+        self._report_memo: dict[str, dict[str, Any]] = {}  # per car: deadline/target that applied to the report
         # Deadline guard (fail-safe towards charging, see CLAUDE.md): per charger, kept in kv so a restart neither
         # forgets a start it made nor makes a second one.
         self._deadline: dict[str, dict[str, Any]] = {}
@@ -1390,10 +1393,13 @@ class ChargingEngine:
     def _plug_in_ended(self, ch: dict[str, Any], vehicle: dict[str, Any] | None, live_vehicles: dict[str, Any],
                        replug: bool) -> None:
         cid = ch["id"]
-        ended = bool(self._plug_of(cid))
+        plug = self._plug_of(cid)
+        ended = bool(plug)
         self._reset_plug_state(ch)
         if not ended:
             return  # (every round while nothing is connected: the plug-in already ended)
+        if not replug:
+            self._note_unplug(cid, plug, vehicle)
         self._clear_manual_hold(cid)
         self._car_limit.pop((vehicle or {}).get("id") or "", None)
         event("plug", f"{ch.get('name')}: {'kablet er taget ud og sat i igen' if replug else 'kablet er taget ud'}",
@@ -1429,6 +1435,93 @@ class ChargingEngine:
 
     def _plug_of(self, cid: str) -> str | None:
         return self._plug_id.get(cid) or self._edge_state(cid).get("plug")
+
+    # ------------------------------------------------------------ "Bilen er færdig" (display only)
+    def _remember_plug_prices(self, cid: str, now: datetime) -> None:
+        """The prices from this plug-in on, so the report can later tell what charging at once would have cost
+        (the price list itself drops yesterday's prices at midnight)."""
+        try:
+            keep = [[sl.start.astimezone(UTC).isoformat(), sl.end.astimezone(UTC).isoformat(), round(float(sl.price), 4)]
+                    for sl in sorted(getattr(self.prices, "slots", None) or [], key=lambda sl: sl.start)
+                    if sl.end > now - timedelta(minutes=15)][:200]
+            self.db.set_archive(f"plug_prices:{cid}", {"plug": self._plug_id.get(cid), "slots": keep})
+        except Exception as exc:  # a report detail must never stop the control
+            _LOGGER.warning("Could not keep the plug-in prices for %s: %s", cid, exc)
+
+    def _note_unplug(self, cid: str, plug: str | None, vehicle: dict[str, Any] | None) -> None:
+        try:
+            info = {"at": datetime.now(UTC).isoformat(), "plug": plug, "vehicle_id": (vehicle or {}).get("id")}
+            self._unplugs[cid] = info
+            self.db.set_archive(f"unplug:{cid}", info)
+        except Exception as exc:
+            _LOGGER.warning("Could not note the unplug on %s: %s", cid, exc)
+
+    def _unplug_info(self, cid: str) -> dict[str, Any] | None:
+        if cid not in self._unplugs:
+            try:
+                saved = self.db.get_archive(f"unplug:{cid}")
+            except Exception:
+                saved = None
+            self._unplugs[cid] = saved if isinstance(saved, dict) else {}
+        return self._unplugs[cid] or None
+
+    def _charge_report(self, vid: str, lv: dict[str, Any], live_chargers: dict[str, Any], now: datetime,
+                       currency: str) -> dict[str, Any] | None:
+        """The report of this car's last charge, while it should be shown (see core/charge_report.py)."""
+        with self.db.connect() as conn:
+            row = conn.execute("SELECT * FROM charge_sessions WHERE vehicle_id = ? AND kind = 'home' "
+                               "ORDER BY started_at DESC LIMIT 1", (vid,)).fetchone()
+        sess = dict(row) if row else None
+        if not sess or float(sess.get("kwh") or 0.0) < charge_report_core.MIN_KWH:
+            return None
+        cid = sess.get("charger_id") or ""
+        ch = live_chargers.get(cid) or {}
+        ch_state = str(ch.get("state") or "").lower()
+        mine = ch.get("active_vehicle_id") in (None, vid)
+        plugged = bool(lv.get("plugged")) or (mine and ch_state not in ("", "disconnected", "unknown", "offline"))
+        charging = bool(lv.get("charging")) or (mine and ch_state == "charging")
+        target = charge_report_core._num(lv.get("effective_target_soc") or lv.get("target_soc"))
+        soc = charge_report_core._num(lv.get("soc"))
+        done = ch.get("status") == "target_reached" or (soc is not None and target is not None and soc >= target - 0.5)
+        if plugged and (charging or not done):
+            return None
+        unplug = None if plugged else self._unplug_info(cid)
+        if not plugged and not unplug:
+            return None
+        plug_s = self._plug_of(cid) if plugged else (unplug or {}).get("plug")
+        # The deadline and target that applied are kept from the moment the report first appeared: the plan's own
+        # deadline moves on to the next day once this one has passed.
+        memo = self._report_memo.get(vid)
+        if memo is None:
+            try:
+                memo = self.db.get_archive(f"charge_report:{vid}") or {}
+            except Exception:
+                memo = {}
+            self._report_memo[vid] = memo
+        if memo.get("session") != sess.get("id"):
+            memo = {"session": sess.get("id"), "deadline": lv.get("deadline"), "target": target}
+            self._report_memo[vid] = memo
+            self._safe_archive(f"charge_report:{vid}", memo)
+        slots: list[tuple[datetime, datetime, float]] = []
+        try:
+            snap = self.db.get_archive(f"plug_prices:{cid}") or {}
+        except Exception:
+            snap = {}
+        if snap.get("plug") and snap.get("plug") == plug_s:
+            for a, b, pr in snap.get("slots") or []:
+                ta, tb = charge_report_core.parse_dt(a), charge_report_core.parse_dt(b)
+                if ta and tb:
+                    slots.append((ta, tb, float(pr)))
+        else:
+            slots = [(sl.start, sl.end, float(sl.price)) for sl in (getattr(self.prices, "slots", None) or [])]
+        with self.db.connect() as conn:
+            quarters = [dict(r) for r in conn.execute(
+                "SELECT bucket AS t, kwh, cost FROM charge_energy WHERE session_id = ? ORDER BY bucket", (sess["id"],))]
+        return charge_report_core.build_report(
+            session=sess, quarters=quarters, vehicle_name=lv.get("name") or "Bilen", plugged=plugged,
+            charging=charging, done=done, plug_at=charge_report_core.parse_dt(plug_s), unplug=unplug, now=now,
+            target_soc=charge_report_core._num(memo.get("target")) or target,
+            deadline=charge_report_core.parse_dt(memo.get("deadline")), price_slots=slots, currency=currency)
 
     def _deadline_state(self, cid: str) -> dict[str, Any]:
         """The guard's state for this plug-in (kept in kv; a state from an earlier plug-in is ignored)."""
@@ -2526,6 +2619,7 @@ class ChargingEngine:
                         and not self._plug_of(cid)):
                     self._plug_id[cid] = now.isoformat()  # this plug-in's identity (kept over a restart), in every mode
                     self._set_edge(cid)
+                    self._remember_plug_prices(cid, now)
 
                 # Simulate SoC increase when simulator is charging
                 if isinstance(drv, SimulatorChargerDriver) and vehicle and tel.state == ChargerState.CHARGING:
@@ -3075,6 +3169,13 @@ class ChargingEngine:
             or (site_tel.pv_w and site_tel.pv_w > 5.0)
         )
         has_battery = bool(site_tel.battery_soc is not None or (site_tel.battery_w is not None and abs(site_tel.battery_w) > 1.0))
+
+        for vid, lv in live_vehicles.items():  # "Bilen er færdig": the report of the last charge (display only)
+            try:
+                lv["charge_report"] = self._charge_report(vid, lv, live_chargers, now, settings.get("currency", "DKK"))
+            except Exception as exc:  # a report must never stop the charging control
+                _LOGGER.warning("Charge report failed for %s: %s", lv.get("name"), exc)
+                lv["charge_report"] = None
 
         self.live_state = {
             "updated_at": now.isoformat(),

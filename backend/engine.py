@@ -1485,6 +1485,8 @@ class ChargingEngine:
         done = ch.get("status") == "target_reached" or (soc is not None and target is not None and soc >= target - 0.5)
         if plugged and (charging or not done):
             return None
+        if plugged and soc is not None and soc > float(sess.get("end_soc") or 0.0):
+            sess["end_soc"] = soc  # the car often adds the last percent after the last energy was booked
         unplug = None if plugged else self._unplug_info(cid)
         if not plugged and not unplug:
             return None

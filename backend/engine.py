@@ -830,9 +830,15 @@ class ChargingEngine:
     def _learn_charge_rate(self, cid: str, vehicle: dict[str, Any] | None, tel: Any, status_text: str, max_a: float,
                            fuse_throttled: bool, now_ts: float) -> None:
         """Learn the car's real charging power per battery band from the charger's measured power, only while it
-        charges at the charger's full current (no planned reduction, no fuse limit, not ramping up after a start)."""
-        if not vehicle or fuse_throttled or status_text in ("solar_charging", "waiting_solar"):
+        actively charges at the charger's full current (no planned reduction, no fuse limit, no cabin preheating,
+        not user-started/idle, and not ramping up after a start)."""
+        if not vehicle or fuse_throttled:
             return
+        if status_text not in ("scheduled_charging", "charging_now", "cheap_price_override",
+                               "deadline_guard", "emergency_min_soc"):
+            return
+        if bool(vehicle.get("climate_on")):
+            return  # cabin preheating / defrost draws 2-4 kW on the plug and is not the battery's full charge rate
         if not tel.online or tel.state != ChargerState.CHARGING or float(tel.power_w or 0.0) < 1000.0:
             return
         if tel.setpoint_a is not None and float(tel.setpoint_a) < max_a - 0.5:
@@ -850,13 +856,30 @@ class ChargingEngine:
                 return  # the SoC is old: the band could be wrong
         except Exception:
             return
+        ch_v = self.db.get_row("chargers", cid) or self._charger_for_vehicle(vehicle)
+        model = lookup_ev_model(str(vehicle.get("model_key") or ""))
+        nominal_kw = plan_core.nominal_power_kw(
+            max_a, int((ch_v or {}).get("phases") or 3), model.get("max_ac_kw"), model.get("phases")
+        )
+        measured_kw = float(tel.power_w) / 1000.0
+        band_idx = plan_core.rate_band(soc)
+        min_kw = plan_core.min_band_power_kw(nominal_kw, band_idx)
+        if measured_kw < min_kw:
+            return  # implausibly low power at full current (e.g. preheat, thermal conditioning or car-side cap)
         vid = vehicle["id"]
         key = f"charge_rate:{vid}"
         store = self._rate_cache.get(vid)
         if store is None:
             saved = self.db.get_archive(key)
             store = saved if isinstance(saved, dict) else {}
-        store = plan_core.learn_rate(store, soc, float(tel.power_w) / 1000.0)
+        # Self-heal any previously poisoned band immediately instead of dragging a bad average via EMA.
+        bkey = str(band_idx)
+        old_band = store.get(bkey)
+        if isinstance(old_band, dict):
+            old_kw = plan_core.finite(old_band.get("kw"))
+            if old_kw is not None and old_kw < min_kw:
+                store = {k: v for k, v in store.items() if k != bkey}
+        store = plan_core.learn_rate(store, soc, measured_kw)
         self._rate_cache[vid] = store
         if now_ts - self._rate_saved.get(vid, 0.0) >= 300.0:
             self._rate_saved[vid] = now_ts
@@ -3545,6 +3568,10 @@ class ChargingEngine:
                 )
                 if sp_deadline.tzinfo is None:
                     sp_deadline = sp_deadline.replace(tzinfo=UTC)
+                saved_kw_sane = all(
+                    bool(b.get("reduced_amps")) or float(b.get("kw") or power_kw) >= power_kw * 0.70
+                    for b in sp_blocks
+                )
                 if (
                     sp_mode == mode
                     and abs(sp_target - eff_target) < 1.0
@@ -3554,6 +3581,7 @@ class ChargingEngine:
                         saved_plan, self._plan_constraints(before_trip, deadline, eff_target), now_utc))
                     and sp_deadline > now_utc
                     and has_live_block
+                    and saved_kw_sane
                     and float(v.get("soc") or 0) < eff_target - 0.5
                 ):
                     restored_blocks = [
@@ -3669,7 +3697,12 @@ class ChargingEngine:
             "blocks": blocks,
             "plan_source": plan_source,
             "plan_power_kw": power_kw,
-            "plan_power_learned": isinstance(learned_rate, dict) and bool(learned_rate),
+            "plan_power_learned": isinstance(learned_rate, dict) and any(
+                isinstance(learned_rate.get(str(i)), dict)
+                and int(learned_rate[str(i)].get("n") or 0) >= plan_core.RATE_MIN_SAMPLES
+                and (plan_core.finite(learned_rate[str(i)].get("kw")) or 0.0) >= plan_core.min_band_power_kw(nominal_kw, i)
+                for i in range(len(plan_core.RATE_BANDS))
+            ),
             **self._prices_status(deadline),
             **self._price_cap_status(sched, cap_kr, deadline),
             **self._honest_status(v, mode, eff_target, deadline, blocks, now_local, power_kw),

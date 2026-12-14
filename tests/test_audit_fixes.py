@@ -141,6 +141,80 @@ class AuditFixesTest(unittest.TestCase):
         self.assertNotEqual(v_live["charge_status"], "emergency_min_soc")
         drv.start.assert_not_called()
 
+    def test_preheat_and_user_started_do_not_poison_charge_rate(self) -> None:
+        from backend.core import plan as plan_core
+        v = self.db.save_vehicle({
+            "name": "FrostEV",
+            "charge_mode": "smart",
+            "soc": 78.0,
+            "target_soc": 80.0,
+            "capacity_kwh": 75.0,
+            "last_api_sync": datetime.now(UTC).isoformat(),
+        })
+        ch = self.db.save_charger({"name": "Ch1", "driver": "simulator", "max_current": 16.0, "phases": 3, "active_vehicle_id": v["id"]})
+        eng = ChargingEngine(self.db, MagicMock())
+        # 2.1 kW cabin preheating under user_started or scheduled_charging must never be learned
+        tel_preheat = ChargerTelemetry(state=ChargerState.CHARGING, online=True, power_w=2100.0, setpoint_a=16.0)
+        for i in range(40):
+            eng._learn_charge_rate(ch["id"], v, tel_preheat, "user_started", 16.0, False, 1000.0 + i)
+            eng._learn_charge_rate(ch["id"], v, tel_preheat, "scheduled_charging", 16.0, False, 2000.0 + i)
+        # Even at 10 kW, active cabin climate must not pollute charge rate learning
+        tel_full = ChargerTelemetry(state=ChargerState.CHARGING, online=True, power_w=10500.0, setpoint_a=16.0)
+        v_climate = {**v, "climate_on": True}
+        eng._learn_charge_rate(ch["id"], v_climate, tel_full, "scheduled_charging", 16.0, False, 3000.0)
+        self.assertNotIn(v["id"], eng._rate_cache)
+        # Poisoned DB entry from earlier version is ignored by planner and self-heals on real charge
+        self.db.set_archive(f"charge_rate:{v['id']}", {"1": {"kw": 2.0, "n": 120}})
+        p_kw = plan_core.plan_power_kw(40.0, 80.0, 11.04, self.db.get_archive(f"charge_rate:{v['id']}"))
+        self.assertGreater(p_kw, 10.0)
+        eng._learn_charge_rate(ch["id"], v, tel_full, "scheduled_charging", 16.0, False, 4000.0)
+        self.assertAlmostEqual(eng._rate_cache[v["id"]]["1"]["kw"], 10.5, places=1)
+        self.assertEqual(eng._rate_cache[v["id"]]["1"]["n"], 1)
+
+    def test_poisoned_saved_active_plan_is_not_restored(self) -> None:
+        from backend.drivers.prices import PriceSlot
+        now_local = datetime.now(UTC).astimezone()
+        base = now_local.replace(minute=0, second=0, microsecond=0)
+        # Expensive right now (2.50 kr), cheap 8-12 hours later (1.40 kr)
+        slots = []
+        for i in range(72):
+            st = (base + timedelta(minutes=15 * i)).astimezone(UTC)
+            price = 1.40 if 28 <= i < 48 else 2.50
+            slots.append(PriceSlot(start=st, end=st + timedelta(minutes=15), price=price))
+        ready_dt = base + timedelta(hours=13)
+        v = self.db.save_vehicle({
+            "name": "TestEV",
+            "charge_mode": "smart",
+            "soc": 40.0,
+            "target_soc": 80.0,
+            "capacity_kwh": 75.0,
+            "plugged": True,
+            "ready_by": ready_dt.strftime("%H:%M"),
+        })
+        self.db.save_charger({"name": "Ch1", "driver": "simulator", "max_current": 16.0, "phases": 3, "active_vehicle_id": v["id"]})
+        # Simulate poisoned learned rate + poisoned live active_plan starting now at 2.7 kW
+        self.db.set_archive(f"charge_rate:{v['id']}", {"1": {"kw": 2.0, "n": 120}})
+        self.db.set_archive(f"active_plan:{v['id']}", {
+            "mode": "smart",
+            "target_soc": 80.0,
+            "deadline": ready_dt.astimezone(UTC).isoformat(),
+            "blocks": [{
+                "start": (now_local - timedelta(minutes=10)).isoformat(),
+                "end": (ready_dt - timedelta(minutes=20)).isoformat(),
+                "kwh": 35.0,
+                "cost": 75.3,
+                "kw": 2.7,
+                "amps": 16,
+                "throttled": False,
+            }],
+        })
+        eng = ChargingEngine(self.db, MagicMock())
+        eng.prices.slots = slots
+        res = eng._plan_vehicle(v, now_local)
+        self.assertNotEqual(res["plan_source"], "restored")
+        self.assertGreater(res["plan_power_kw"], 10.0)
+        self.assertFalse(res["charge_now"])
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -166,6 +166,10 @@ RATE_BANDS = ((0.0, 50.0), (50.0, 80.0), (80.0, 90.0), (90.0, 100.0))
 # Without measurements: a conservative share of the nominal power per band (a car charges a little below the nominal
 # power, and slower near full), so the plan rather starts a little early than finishes late.
 DEFAULT_RATE_SHARE = (0.95, 0.95, 0.90, 0.80)
+# Floor share of nominal power per band: below this a measurement at full charger current is cabin preheating,
+# battery conditioning or a car-side limit rather than the car's real charging speed (e.g. 2 kW preheat in frost
+# poisoning the 50-80 % band and making the planner reserve 13 hours instead of 3).
+MIN_RATE_SHARE = (0.55, 0.55, 0.40, 0.25)
 RATE_MIN_SAMPLES = 30   # measurements in a band (one per control round) before the learned power is used
 RATE_ALPHA = 0.05       # weight of a new measurement in the learned power of its band
 
@@ -204,14 +208,21 @@ def learn_rate(store: dict | None, soc: float, kw: float, alpha: float = RATE_AL
     return store
 
 
+def min_band_power_kw(nominal_kw: float, band_index: int) -> float:
+    """Minimum plausible charging power (kW) at full current for the given band."""
+    idx = max(0, min(int(band_index), len(MIN_RATE_SHARE) - 1))
+    return max(0.5, float(nominal_kw) * MIN_RATE_SHARE[idx])
+
+
 def band_powers(nominal_kw: float, learned: dict | None = None) -> list[float]:
-    """The power to plan with in each band: the learned one (never above the nominal power) when there are enough
+    """The power to plan with in each band: the learned one (clamped to plausible bounds) when there are enough
     measurements, otherwise the conservative default share of the nominal power."""
     powers = []
     for index, share in enumerate(DEFAULT_RATE_SHARE):
         band = (learned or {}).get(str(index)) or {}
         kw = finite(band.get("kw"))
-        if kw is not None and kw > 0.5 and int(band.get("n") or 0) >= RATE_MIN_SAMPLES:
+        floor_kw = min_band_power_kw(nominal_kw, index)
+        if kw is not None and kw >= floor_kw and int(band.get("n") or 0) >= RATE_MIN_SAMPLES:
             powers.append(min(kw, nominal_kw))
         else:
             powers.append(nominal_kw * share)

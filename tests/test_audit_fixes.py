@@ -215,6 +215,47 @@ class AuditFixesTest(unittest.TestCase):
         self.assertGreater(res["plan_power_kw"], 10.0)
         self.assertFalse(res["charge_now"])
 
+    def test_commute_best_hour_uses_contiguous_cheapest_window(self):
+        from zoneinfo import ZoneInfo
+        from backend.commute import compute_commute_advice
+        from backend.drivers.prices import PriceSlot
+
+        tz = ZoneInfo("Europe/Copenhagen")
+        now_local = datetime(2026, 12, 26, 19, 30, tzinfo=tz)
+        # Tomorrow 00:00-06:00: 00:30 is a single slightly cheaper outlier (0.285),
+        # while the real cheapest 3h window is 03:00-06:00 (0.263-0.276).
+        base = datetime(2026, 12, 27, 0, 0, tzinfo=tz)
+        slots = []
+        for i in range(48):
+            st = base + timedelta(minutes=15 * i)
+            hhmm = st.strftime("%H:%M")
+            if hhmm == "00:30":
+                price = 0.285
+            elif "03:00" <= hhmm < "05:30":
+                price = 0.265
+            elif "00:00" <= hhmm < "06:00":
+                price = 0.290
+            else:
+                price = 0.70
+            slots.append(PriceSlot(start=st.astimezone(UTC), end=(st + timedelta(minutes=15)).astimezone(UTC), price=price))
+
+        v = {
+            "id": "v1",
+            "name": "TestEV",
+            "chemistry": "lfp",
+            "capacity_kwh": 60.0,
+            "soc": 60.0,
+            "target_soc": 100.0,
+            "min_soc": 20.0,
+            "commute_config": {"enabled": True, "round_trip_km": 60.0, "days": [0, 1, 2, 3, 4, 5, 6]},
+        }
+        adv = compute_commute_advice(v, slots, now_local)
+        self.assertIsNotNone(adv)
+        tomorrow = next(d for d in adv["days"] if d["date"] == "2026-12-27")
+        # Must anchor the 3h window inside the actual cheapest block (02:30-03:00), NOT 00:30.
+        self.assertGreaterEqual(tomorrow["best_hour"], "02:30")
+        self.assertLessEqual(tomorrow["best_hour"], "03:00")
+
 
 if __name__ == "__main__":
     unittest.main()

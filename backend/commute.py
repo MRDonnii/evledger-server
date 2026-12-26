@@ -561,14 +561,29 @@ def compute_commute_advice(
 
     day_best_price: dict[str, dict[str, Any]] = {}
     for dkey, slots in by_day.items():
-        ordered = sorted(slots, key=lambda x: x.price)
-        top = ordered[: min(12, len(ordered))]  # best 3 hours of that day
-        avg_p = sum(x.price for x in top) / len(top)
-        best_start = min(top, key=lambda x: x.start).start.astimezone(LOCAL_TZ)
+        # Find the cheapest contiguous 3-hour window of that day (12 quarter-hour slots or 3 hourly slots).
+        # Taking scattered cheapest slots + min(start) could anchor the 3h "Billigst" highlight hours too early
+        # whenever a single earlier quarter-hour sneaks into the top 12.
+        by_time = sorted(slots, key=lambda x: x.start)
+        step_min = 15
+        if len(by_time) >= 2:
+            diff_min = int(round((by_time[1].start - by_time[0].start).total_seconds() / 60.0))
+            if diff_min in (15, 30, 60):
+                step_min = diff_min
+        win_len = min(max(1, 180 // step_min), len(by_time))
+        best_win = by_time[:win_len]
+        best_avg = sum(x.price for x in best_win) / win_len
+        for idx in range(1, len(by_time) - win_len + 1):
+            win = by_time[idx : idx + win_len]
+            avg = sum(x.price for x in win) / win_len
+            if avg < best_avg - 1e-9:
+                best_avg = avg
+                best_win = win
+        best_start = best_win[0].start.astimezone(LOCAL_TZ)
         day_best_price[dkey] = {
-            "avg_best_price": round(avg_p, 2),
+            "avg_best_price": round(best_avg, 2),
             "best_hour": best_start.strftime("%H:%M"),
-            "estimated": any(x.estimated for x in top),
+            "estimated": any(x.estimated for x in best_win),
         }
 
     # Self-learning consumption model from real historical trips + temperatures

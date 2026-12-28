@@ -8,13 +8,30 @@ from typing import Any
 
 import aiohttp
 from homeassistant.core import HomeAssistant
-from homeassistant.exceptions import ConfigEntryAuthFailed
+from homeassistant.exceptions import ConfigEntryAuthFailed, HomeAssistantError
 from homeassistant.helpers.aiohttp_client import async_get_clientsession
 from homeassistant.helpers.update_coordinator import DataUpdateCoordinator, UpdateFailed
 
 from .const import DOMAIN
 
 _LOGGER = logging.getLogger(__name__)
+
+
+async def _raise_server_error(resp: aiohttp.ClientResponse) -> None:
+    """Show the server's own Danish explanation instead of a general HTTP error."""
+    if resp.status < 400:
+        return
+    message: Any = None
+    try:
+        body = await resp.json(content_type=None)
+        message = body.get("detail") or body.get("error")
+        if isinstance(message, dict):
+            message = message.get("message")
+    except Exception:  # noqa: BLE001 - no readable body
+        pass
+    if not isinstance(message, str) or not message.strip():
+        message = f"EV Ledger kunne ikke udføre det (fejl {resp.status}). Prøv igen om lidt."
+    raise HomeAssistantError(message.strip())
 
 
 class EvLedgerServerCoordinator(DataUpdateCoordinator[dict[str, Any]]):
@@ -88,7 +105,7 @@ class EvLedgerServerCoordinator(DataUpdateCoordinator[dict[str, Any]]):
             json=patch,
             timeout=aiohttp.ClientTimeout(total=10),
         ) as resp:
-            resp.raise_for_status()
+            await _raise_server_error(resp)
         await self.async_request_refresh()
 
     async def async_patch_charger(self, charger_id: str, patch: dict[str, Any]) -> None:
@@ -98,7 +115,7 @@ class EvLedgerServerCoordinator(DataUpdateCoordinator[dict[str, Any]]):
             json=patch,
             timeout=aiohttp.ClientTimeout(total=10),
         ) as resp:
-            resp.raise_for_status()
+            await _raise_server_error(resp)
         await self.async_request_refresh()
 
     async def async_answer_cheap_fill(self, vehicle_id: str, night: str, yes: bool) -> None:
@@ -109,7 +126,7 @@ class EvLedgerServerCoordinator(DataUpdateCoordinator[dict[str, Any]]):
             json={"night": night, "answer": "yes" if yes else "no"},
             timeout=aiohttp.ClientTimeout(total=25),
         ) as resp:
-            resp.raise_for_status()
+            await _raise_server_error(resp)
         await self.async_request_refresh()
 
     async def async_sync_vehicle(self, vehicle_id: str) -> None:
@@ -118,7 +135,7 @@ class EvLedgerServerCoordinator(DataUpdateCoordinator[dict[str, Any]]):
             headers=self._headers(),
             timeout=aiohttp.ClientTimeout(total=20),
         ) as resp:
-            resp.raise_for_status()
+            await _raise_server_error(resp)
         await self.async_request_refresh()
 
     async def async_vehicle_command(
@@ -130,7 +147,7 @@ class EvLedgerServerCoordinator(DataUpdateCoordinator[dict[str, Any]]):
             json={"command": command, "params": params or {}},
             timeout=aiohttp.ClientTimeout(total=25),
         ) as resp:
-            resp.raise_for_status()
+            await _raise_server_error(resp)
             data = await resp.json()
         await self.async_request_refresh()
         return data if isinstance(data, dict) else {"ok": True}
@@ -141,7 +158,7 @@ class EvLedgerServerCoordinator(DataUpdateCoordinator[dict[str, Any]]):
             headers=self._headers(),
             timeout=aiohttp.ClientTimeout(total=60),
         ) as resp:
-            resp.raise_for_status()
+            await _raise_server_error(resp)
             data = await resp.json()
         self._update_checked_at = 0.0
         return data if isinstance(data, dict) else {"ok": True}
@@ -153,7 +170,7 @@ class EvLedgerServerCoordinator(DataUpdateCoordinator[dict[str, Any]]):
             headers=self._headers(),
             timeout=aiohttp.ClientTimeout(total=10),
         ) as resp:
-            resp.raise_for_status()
+            await _raise_server_error(resp)
             data = await resp.json()
             return data if isinstance(data, list) else []
 
@@ -164,7 +181,7 @@ class EvLedgerServerCoordinator(DataUpdateCoordinator[dict[str, Any]]):
             json={"home_address": home_address, "dest_address": dest_address},
             timeout=aiohttp.ClientTimeout(total=15),
         ) as resp:
-            resp.raise_for_status()
+            await _raise_server_error(resp)
             return await resp.json()
 
     async def async_save_commute(self, vehicle_id: str, commute_config: dict[str, Any]) -> None:
@@ -180,7 +197,7 @@ class EvLedgerServerCoordinator(DataUpdateCoordinator[dict[str, Any]]):
             json={"dry_run": "1" if enabled else "0"},
             timeout=aiohttp.ClientTimeout(total=10),
         ) as resp:
-            resp.raise_for_status()
+            await _raise_server_error(resp)
         await self.async_request_refresh()
 
     async def async_save_tyres(self, payload: dict[str, Any]) -> None:
@@ -190,7 +207,7 @@ class EvLedgerServerCoordinator(DataUpdateCoordinator[dict[str, Any]]):
             json=payload,
             timeout=aiohttp.ClientTimeout(total=10),
         ) as resp:
-            resp.raise_for_status()
+            await _raise_server_error(resp)
         await self.async_request_refresh()
 
     async def async_get_price_chart(self, vehicle_id: str | None = None) -> dict[str, Any]:
@@ -199,7 +216,7 @@ class EvLedgerServerCoordinator(DataUpdateCoordinator[dict[str, Any]]):
             headers=self._headers(),
             timeout=aiohttp.ClientTimeout(total=10),
         ) as resp:
-            resp.raise_for_status()
+            await _raise_server_error(resp)
             pdata = await resp.json()
         vehicles = (self.data or {}).get("vehicles") or {}
         v = vehicles.get(vehicle_id) if vehicle_id else (next(iter(vehicles.values()), {}) if vehicles else {})
@@ -221,5 +238,5 @@ class EvLedgerServerCoordinator(DataUpdateCoordinator[dict[str, Any]]):
             json=payload,
             timeout=aiohttp.ClientTimeout(total=10),
         ) as resp:
-            resp.raise_for_status()
+            await _raise_server_error(resp)
         await self.async_request_refresh()

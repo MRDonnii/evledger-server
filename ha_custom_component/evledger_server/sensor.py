@@ -17,6 +17,7 @@ from homeassistant.helpers.entity_platform import AddEntitiesCallback
 from homeassistant.helpers.update_coordinator import CoordinatorEntity
 from homeassistant.util import dt as dt_util, slugify
 
+from .compat import known_status, status_text
 from .const import DOMAIN
 from .coordinator import EvLedgerServerCoordinator
 
@@ -204,8 +205,8 @@ class EvLedgerChargerSensor(CoordinatorEntity[EvLedgerServerCoordinator], Sensor
     def native_value(self) -> Any:
         ch = ((self.coordinator.data or {}).get("chargers") or {}).get(self._cid)
         val = ch.get(self._field) if ch else None
-        if self._attr_device_class == SensorDeviceClass.ENUM and val not in CHARGE_STATUS_OPTIONS:
-            return None
+        if self._attr_device_class == SensorDeviceClass.ENUM:
+            return known_status(val, CHARGE_STATUS_OPTIONS)
         return val
 
     @property
@@ -213,7 +214,7 @@ class EvLedgerChargerSensor(CoordinatorEntity[EvLedgerServerCoordinator], Sensor
         ch = ((self.coordinator.data or {}).get("chargers") or {}).get(self._cid)
         if not ch or self._field != "status":
             return None
-        return {
+        attrs = {
             "explain": ch.get("status_explain"),
             "current_a": ch.get("current_a"),
             "active_phases": ch.get("active_phases"),
@@ -221,6 +222,9 @@ class EvLedgerChargerSensor(CoordinatorEntity[EvLedgerServerCoordinator], Sensor
             "fuse_throttled": ch.get("fuse_throttled"),
             "active_vehicle": ch.get("active_vehicle_name"),
         }
+        if text := status_text(ch):
+            attrs["status_text"] = text
+        return attrs
 
 
 class EvLedgerVehicleSensor(CoordinatorEntity[EvLedgerServerCoordinator], SensorEntity):
@@ -291,8 +295,7 @@ class EvLedgerVehicleSensor(CoordinatorEntity[EvLedgerServerCoordinator], Sensor
             cf = v.get("cheap_fill")
             return cf.get("saving_kr") if isinstance(cf, dict) else None
         if self._attr_device_class == SensorDeviceClass.ENUM:
-            val = v.get(self._field)
-            return val if val in CHARGE_STATUS_OPTIONS else None
+            return known_status(v.get(self._field), CHARGE_STATUS_OPTIONS)
         return v.get(self._field)
 
     @property
@@ -345,7 +348,7 @@ class EvLedgerVehicleSensor(CoordinatorEntity[EvLedgerServerCoordinator], Sensor
             }
         if self._field not in ("charge_status", "next_start", "next_end"):
             return None
-        return {
+        attrs = {
             # plugged False + plan_if_plugged True: the next charge is only what happens IF the car is plugged in.
             "plugged": v.get("plugged"),
             "plan_if_plugged": bool(v.get("plan_if_plugged")),
@@ -362,3 +365,6 @@ class EvLedgerVehicleSensor(CoordinatorEntity[EvLedgerServerCoordinator], Sensor
             "blocks": v.get("blocks"),
             "slot_minutes": 15,
         }
+        if self._field == "charge_status" and (text := status_text(v)):
+            attrs["status_text"] = text
+        return attrs

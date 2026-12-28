@@ -8,6 +8,7 @@ from homeassistant.helpers.device_registry import DeviceInfo
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
 from homeassistant.helpers.update_coordinator import CoordinatorEntity
 
+from .compat import known_mode
 from .const import CHARGE_MODES, DOMAIN
 from .coordinator import EvLedgerServerCoordinator
 
@@ -24,6 +25,7 @@ class EvLedgerModeSelect(CoordinatorEntity[EvLedgerServerCoordinator], SelectEnt
     _attr_has_entity_name = True
     _attr_name = "Charge mode"
     _attr_icon = "mdi:ev-station"
+    _attr_translation_key = "charge_mode"  # Danish option names (translations)
 
     @property
     def options(self) -> list[str]:
@@ -48,7 +50,7 @@ class EvLedgerModeSelect(CoordinatorEntity[EvLedgerServerCoordinator], SelectEnt
     @property
     def current_option(self) -> str | None:
         v = ((self.coordinator.data or {}).get("vehicles") or {}).get(self._vid)
-        return v.get("charge_mode") if v else None
+        return known_mode(v.get("charge_mode"), self.options) if v else None
 
     async def async_select_option(self, option: str) -> None:
         await self.coordinator.async_patch_vehicle(self._vid, {"charge_mode": option})

@@ -10,6 +10,7 @@ from homeassistant.helpers.device_registry import DeviceInfo
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
 from homeassistant.helpers.update_coordinator import CoordinatorEntity
 
+from .compat import is_v2, remove_entities
 from .const import DOMAIN
 from .coordinator import EvLedgerServerCoordinator
 
@@ -22,7 +23,9 @@ async def async_setup_entry(
     entities: list[SwitchEntity] = []
     for vid, v in (data.get("vehicles") or {}).items():
         entities.append(EvLedgerWeekPlanSwitch(coordinator, vid, v["name"]))
-        if str(v.get("chemistry", "")).lower() != "lfp":
+        if is_v2(data):
+            remove_entities(hass, "switch", [f"{vid}_nmc_top_up"])  # the 2.x server ignores it
+        elif str(v.get("chemistry", "")).lower() != "lfp":
             entities.append(EvLedgerNmcTopUpSwitch(coordinator, vid, v["name"]))
         if v.get("supports_commands"):
             entities.append(EvLedgerVehicleCommandSwitch(coordinator, vid, v["name"], "sentry_mode", "Sentry Mode", "sentry_mode", "sentry_on", "sentry_off", "mdi:shield-car"))

@@ -49,6 +49,20 @@
           "idle": "No plan"
         }
       }
+    },
+    "select": {
+      "charge_mode": {
+        "name": "Charge mode",
+        "state": {
+          "smart": "Smart",
+          "solar_cheapest": "Sol + billigst",
+          "solar": "Kun sol",
+          "price_cap": "Lad kun under pris",
+          "now": "Lad nu",
+          "off": "Stop",
+          "manual": "Styr selv"
+        }
+      }
     }
   }
 }

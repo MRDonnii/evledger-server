@@ -9,6 +9,7 @@ from homeassistant.helpers.device_registry import DeviceInfo
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
 from homeassistant.helpers.update_coordinator import CoordinatorEntity
 
+from .compat import is_v2, remove_entities
 from .const import DOMAIN
 from .coordinator import EvLedgerServerCoordinator
 
@@ -19,14 +20,19 @@ async def async_setup_entry(
     coordinator: EvLedgerServerCoordinator = hass.data[DOMAIN][entry.entry_id]
     data = coordinator.data or {}
     entities: list[NumberEntity] = []
+    v2 = is_v2(data)
     for vid, v in (data.get("vehicles") or {}).items():
         name = v["name"]
         entities.extend([
             EvLedgerVehicleNumber(coordinator, vid, name, "target_soc", "Target SOC", "target_soc", PERCENTAGE, 30.0, 100.0, 5.0, "mdi:battery-charging-80"),
-            EvLedgerVehicleNumber(coordinator, vid, name, "minimum_soc", "Minimum SOC", "min_soc", PERCENTAGE, 10.0, 80.0, 5.0, "mdi:battery-20"),
             EvLedgerVehicleNumber(coordinator, vid, name, "price_cap", "Price cap", "price_cap", "DKK/kWh", 0.0, 10.0, 0.1, "mdi:cash-lock"),
         ])
-        if str(v.get("chemistry", "")).lower() != "lfp":
+        if v2:
+            # The 2.x server ignores these, so they would only look like they work.
+            remove_entities(hass, "number", [f"{vid}_{key}" for key in ("minimum_soc", "top_up_from_level", "top_up_window")])
+        else:
+            entities.append(EvLedgerVehicleNumber(coordinator, vid, name, "minimum_soc", "Minimum SOC", "min_soc", PERCENTAGE, 10.0, 80.0, 5.0, "mdi:battery-20"))
+        if not v2 and str(v.get("chemistry", "")).lower() != "lfp":
             entities.extend([
                 EvLedgerVehicleNumber(coordinator, vid, name, "top_up_from_level", "Top-up from level", "top_up_soc", PERCENTAGE, 50.0, 95.0, 5.0, "mdi:battery-arrow-up"),
                 EvLedgerVehicleNumber(coordinator, vid, name, "top_up_window", "Top-up window", "top_up_window_h", UnitOfTime.HOURS, 1.0, 8.0, 0.5, "mdi:clock-outline"),

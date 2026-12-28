@@ -8,7 +8,7 @@ from homeassistant.helpers.device_registry import DeviceInfo
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
 from homeassistant.helpers.update_coordinator import CoordinatorEntity
 
-from .compat import known_mode
+from .compat import is_v2, known_mode
 from .const import CHARGE_MODES, DOMAIN
 from .coordinator import EvLedgerServerCoordinator
 
@@ -32,7 +32,7 @@ class EvLedgerModeSelect(CoordinatorEntity[EvLedgerServerCoordinator], SelectEnt
         data = self.coordinator.data or {}
         site = data.get("site") or {}
         has_solar = bool(site.get("has_solar"))
-        if has_solar:
+        if has_solar and not is_v2(data):  # the 2.x server turns the solar choices into Smart
             return CHARGE_MODES
         return [m for m in CHARGE_MODES if m not in ("solar", "solar_cheapest")]
 

@@ -83,8 +83,32 @@
       }
     }
 
+    /** EV Ledger 2.x: one plan, three buttons and no route adviser. */
+    _isV2() {
+      const st = this._hass?.states || {};
+      const own = st[String(this._config.entity || "").replace(/_commute_advisor$/, "_charge_status")]?.attributes?.server_version;
+      const ver = own || st["update.ev_ledger_server_ev_ledger_server_docker"]?.attributes?.installed_version || "";
+      return String(ver).startsWith("2.");
+    }
+
+    /** The server's own finished sentence about the car, or "". */
+    _statusText() {
+      const st = this._hass?.states?.[String(this._config.entity || "").replace(/_commute_advisor$/, "_charge_status")];
+      return typeof st?.attributes?.status_text === "string" ? st.attributes.status_text.trim() : "";
+    }
+
+    _modesV2() {
+      const cap = String(this._hass?.states?.[this._config.mode_entity]?.state || "").toLowerCase() === "price_cap";
+      return [
+        { id: "smart", ico: "⚡", lbl: "Smart", sub: "Følger planen", act: cap ? "Kun under din pris" : "Følger planen nu" },
+        { id: "now", ico: "🚀", lbl: "Lad nu", sub: "Starter med det samme", act: "Gælder nu" },
+        { id: "off", ico: "⏹️", lbl: "Stop", sub: "Lader ikke", act: "Stoppet" },
+      ];
+    }
+
     _activeModeKey() {
       const curMode = String(this._hass?.states?.[this._config.mode_entity]?.state || "").toLowerCase();
+      if (this._isV2()) return curMode === "price_cap" ? "smart" : curMode === "pause" ? "off" : curMode;
       const a = this._getState()?.attributes || {};
       if (a.one_time_active) return "onetime";
       if (curMode === "smart" && a.week_plan_enabled) return "schedule";
@@ -103,15 +127,18 @@
         pause: "Sæt på hold",
         off: "Ingen opladning",
       };
+      const acts = {};
+      if (this._isV2()) this._modesV2().forEach((m) => { subs[m.id] = m.sub; acts[m.id] = m.act; });
       this.shadowRoot?.querySelectorAll(".mode-btn").forEach((btn) => {
         const id = btn.dataset.mode;
         const isAct = activeKey === id;
         const isArm = this._armedMode === id;
         btn.classList.toggle("active", isAct);
+        btn.setAttribute("aria-pressed", String(isAct));
         btn.classList.toggle("armed", isArm);
         const subEl = btn.querySelector(".m-sub");
         const armTxt = id === "onetime" ? (otAct ? "Tryk igen for at rette" : "Tryk igen for at vælge") : "Tryk igen for at aktivere";
-        if (subEl) subEl.textContent = isArm ? armTxt : (isAct ? "Aktiv nu" : (subs[id] || ""));
+        if (subEl) subEl.textContent = isArm ? armTxt : (isAct ? (acts[id] || "Aktiv nu") : (subs[id] || ""));
         const existingProg = btn.querySelector(".m-prog");
         if (isArm && !existingProg) {
           const p = document.createElement("span");
@@ -327,7 +354,7 @@
       const mapKey = hasCoords ? `${a.home_lat},${a.home_lon}|${a.dest_lat},${a.dest_lon}|${a.route_coords.length}` : "";
       const layout = this._config.layout || "full";
       const showTopBar = layout === "full" || layout === "compact";
-      const showDetails = layout === "full" || layout === "details";
+      const showDetails = (layout === "full" || layout === "details") && !this._isV2();
       const plugId = String(this._config.entity || "").replace(/^sensor\./, "binary_sensor.").replace(/_commute_advisor$/, "_plugged_in");
       const csId = String(this._config.entity || "").replace(/_commute_advisor$/, "_charge_status");
       const pst = this._hass?.states?.[plugId];
@@ -411,6 +438,7 @@
           .mode-bar { display: grid; grid-template-columns: repeat(6, minmax(0, 1fr)); gap: 8px; margin-top: 12px; }
           @media (max-width: 820px) { .mode-bar { grid-template-columns: repeat(3, minmax(0, 1fr)); } }
           @media (max-width: 480px) { .mode-bar { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+          .mode-bar.three { grid-template-columns: repeat(3, minmax(0, 1fr)); }
           .mode-btn { position: relative; overflow: hidden; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 3px; padding: 11px 8px; border-radius: 12px; border: 1px solid rgba(148, 163, 184, 0.22); background: rgba(30, 41, 59, 0.65); color: #e2e8f0; cursor: pointer; transition: transform .15s, border-color .2s, background .2s; }
           .mode-btn:hover { background: rgba(51, 65, 85, 0.85); transform: translateY(-1px); }
           .mode-btn .m-ico { font-size: 18px; line-height: 1; }
@@ -465,7 +493,8 @@
           ${showTopBar && isPlugged ? (() => {
             const activeKey = this._activeModeKey();
             const otAct = Boolean(a.one_time_active);
-            const modes = [
+            const v2 = this._isV2();
+            const modes = v2 ? this._modesV2() : [
               { id: "smart", ico: "⚡", lbl: "Smart (billigst)", sub: "Automatisk elpris" },
               { id: "schedule", ico: "📅", lbl: "Skema", sub: a.week_plan_enabled ? "Kalenderskema aktivt" : "Brug kalenderskema" },
               { id: "onetime", ico: "🗺️", lbl: "Engangstur", sub: otAct ? `${Math.round(Number(a.one_time_target_soc || 100))} % planlagt` : "Sæt enkelt tur" },
@@ -478,7 +507,7 @@
               d.setHours(8, 0, 0, 0);
               return new Date(d.getTime() - d.getTimezoneOffset() * 60000).toISOString().slice(0, 16);
             })();
-            const drawer = `<div id="top-ot-drawer" ${this._topOtOpen ? "" : "hidden"} style="margin-top:8px;padding:10px 12px;border-radius:12px;background:rgba(30,41,59,.85);border:1px solid rgba(167,139,250,.45);display:${this._topOtOpen ? "flex" : "none"};justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap">
+            const drawer = v2 ? "" : `<div id="top-ot-drawer" ${this._topOtOpen ? "" : "hidden"} style="margin-top:8px;padding:10px 12px;border-radius:12px;background:rgba(30,41,59,.85);border:1px solid rgba(167,139,250,.45);display:${this._topOtOpen ? "flex" : "none"};justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap">
               <div style="font-size:12px;color:#e9d5ff"><strong>🗺️ Engangstur</strong> <span class="muted xxs">(overtrumfer ugeplanen og nulstilles automatisk bagefter)</span></div>
               ${otAct ? `
                 <div style="display:flex;gap:6px;align-items:center;flex-wrap:wrap">
@@ -497,19 +526,19 @@
                 </div>
               `}
             </div>`;
-            return `<div class="mode-bar">${modes.map((m) => {
+            return `<div class="mode-bar${v2 ? " three" : ""}">${modes.map((m) => {
               const isAct = activeKey === m.id;
               const isArm = this._armedMode === m.id;
               const armTxt = m.id === "onetime" ? (otAct ? "Tryk igen for at rette" : "Tryk igen for at vælge") : "Tryk igen for at aktivere";
-              return `<button type="button" class="mode-btn ${isAct ? "active" : ""} ${isArm ? "armed" : ""}" data-mode="${m.id}">
+              return `<button type="button" class="mode-btn ${isAct ? "active" : ""} ${isArm ? "armed" : ""}" data-mode="${m.id}" aria-pressed="${isAct}">
                 <span class="m-ico">${m.ico}</span>
                 <span class="m-lbl">${m.lbl}</span>
-                <span class="m-sub">${isArm ? armTxt : (isAct ? "Aktiv nu" : m.sub)}</span>
+                <span class="m-sub">${isArm ? armTxt : (isAct ? (m.act || "Aktiv nu") : m.sub)}</span>
                 ${isArm ? `<span class="m-prog"></span>` : ""}
               </button>`;
             }).join("")}</div>${drawer}`;
           })() : ""}
-          ${showTopBar && enabled ? (() => {
+          ${showTopBar && enabled && !this._isV2() ? (() => {
             const stratNow = a.plan_strategy || "daily";
             const rdyStr = String(a.ready_by || "06:15").slice(0, 5);
             const todayKey = new Date().toISOString().slice(0, 10);
@@ -603,12 +632,12 @@
                 <div id="pc-tip" class="pc-tip" hidden></div>
               </div>
               <div style="display:flex;flex-wrap:wrap;gap:10px;margin-top:8px;font-size:10.5px;color:#94a3b8">
-                <span style="display:inline-flex;align-items:center;gap:4px"><i style="width:9px;height:9px;border-radius:3px;background:#22c55e;display:inline-block"></i>⚡ Fuld ladning</span>
+                ${this._isV2() ? `<span style="display:inline-flex;align-items:center;gap:4px"><i style="width:9px;height:9px;border-radius:3px;background:#22c55e;display:inline-block"></i>Lader</span><span style="display:inline-flex;align-items:center;gap:4px"><i style="width:9px;height:9px;border-radius:3px;background:#8b5cf6;display:inline-block"></i>Venter på billig strøm</span><span style="display:inline-flex;align-items:center;gap:4px"><i style="width:9px;height:9px;border-radius:3px;background:#38bdf8;display:inline-block"></i>Batteri %</span>` : `<span style="display:inline-flex;align-items:center;gap:4px"><i style="width:9px;height:9px;border-radius:3px;background:#22c55e;display:inline-block"></i>⚡ Fuld ladning</span>
                 <span style="display:inline-flex;align-items:center;gap:4px"><i style="width:9px;height:9px;border-radius:3px;background:#f59e0b;display:inline-block"></i>🔽 Reduceret styrke</span>
                 <span style="display:inline-flex;align-items:center;gap:4px"><i style="width:9px;height:9px;border-radius:3px;background:#8b5cf6;display:inline-block"></i>⏸️ Venter (pause)</span>
                 <span style="display:inline-flex;align-items:center;gap:4px"><i style="width:9px;height:9px;border-radius:3px;background:#7dd3fc;display:inline-block"></i>🛡️ Tryg</span>
                 <span style="display:inline-flex;align-items:center;gap:4px"><i style="width:9px;height:9px;border-radius:3px;background:#86efac;display:inline-block"></i>⭐ Billigst</span>
-                <span style="display:inline-flex;align-items:center;gap:4px"><i style="width:9px;height:9px;border-radius:3px;background:#38bdf8;display:inline-block"></i>SoC %</span>
+                <span style="display:inline-flex;align-items:center;gap:4px"><i style="width:9px;height:9px;border-radius:3px;background:#38bdf8;display:inline-block"></i>SoC %</span>`}
               </div>
             </div>
           ` : ""}
@@ -844,7 +873,10 @@
             this._topOtOpen = false;
             const dr = this.shadowRoot.getElementById("top-ot-drawer");
             if (dr) { dr.hidden = true; dr.style.display = "none"; }
-            if (mode === "schedule" && vid) {
+            if (this._isV2()) {
+              // One choice, one call. The plan itself is edited in one place and is never changed by these buttons.
+              await this._hass.callService("select", "select_option", { entity_id: this._config.mode_entity, option: mode });
+            } else if (mode === "schedule" && vid) {
               await this._hass.callService("evledger_server", "save_vehicle_plan", {
                 vehicle_id: vid,
                 plan: { charge_mode: "smart", week_plan_enabled: true, one_time_deadline: "", one_time_target_soc: null },
@@ -1208,7 +1240,10 @@
       const planMeta = [estKwh, estCost, d.ready_by ? `klar kl. ${esc(d.ready_by)}` : null].filter(Boolean).join(" · ");
       const nowBar = bars.find((b) => b.startMs <= nowMs && b.endMs > nowMs) || bars[0];
       if (kpis) {
-        const plugBadge = isPlugged
+        const said = this._isV2() ? this._statusText() : "";
+        const plugBadge = said
+          ? `<div style="width:100%;padding:6px 10px;border-radius:8px;background:${isPlugged ? "rgba(34,197,94,.13);border:1px solid rgba(74,222,128,.36);color:#bbf7d0" : "rgba(245,158,11,.12);border:1px solid rgba(251,191,36,.38);color:#fde68a"};font-size:11.5px">🔌 ${esc(said)}</div>`
+          : isPlugged
           ? `<div style="width:100%;padding:6px 10px;border-radius:8px;background:rgba(34,197,94,.13);border:1px solid rgba(74,222,128,.36);color:#bbf7d0;font-size:11.5px">🔌 <strong>Tilsluttet</strong> — ${startHm ? `⚡ Starter ladning kl. <strong>${startHm}</strong>${endHm ? ` (færdig ca. ${endHm})` : ""}${planMeta ? ` · ${planMeta}` : ""}` : (socStart != null && socStart >= socTarget ? `batteriet (${Math.round(socStart)} %) har nået målet (${Math.round(socTarget)} %)` : "aktiv ladeplan")}</div>`
           : `<div style="width:100%;padding:6px 10px;border-radius:8px;background:rgba(245,158,11,.12);border:1px solid rgba(251,191,36,.38);color:#fde68a;font-size:11.5px">🔌 <strong>Ikke tilsluttet lige nu</strong> — ${startHm ? `forventet start kl. <strong>${startHm}</strong> hvis du sætter bilen i i dag${planMeta ? ` (${planMeta})` : ""}` : (socStart != null && socStart >= socTarget ? `batteriet (${Math.round(socStart)} %) er allerede over målet (${Math.round(socTarget)} %)` : `viser elpriser og forventet ladevindue`)}</div>`;
         kpis.innerHTML = `
@@ -1219,9 +1254,9 @@
           <span>Gns.: <b>${avgP.toFixed(2).replace(".", ",")} kr</b></span>
           ${advA.safe_option?.day_name ? `<span style="color:#7dd3fc">🛡️ Tryg: <b>${esc(advA.safe_option.day_name)} ${esc(advA.safe_option.hour || "")}</b></span>` : ""}
           ${advA.cheapest_option?.day_name ? `<span style="color:#86efac">⭐ Billigst: <b>${esc(advA.cheapest_option.day_name)} ${esc(advA.cheapest_option.hour || "")}</b></span>` : ""}
-          ${plannedCount > 0 ? `<span style="color:#4ade80">🟢 Fuld (${plannedCount - throttledCount})</span>` : ""}
+          ${plannedCount > 0 && !this._isV2() ? `<span style="color:#4ade80">🟢 Fuld (${plannedCount - throttledCount})</span>` : ""}
           ${throttledCount > 0 ? `<span style="color:#fcd34d">🟠 Reduceret (${throttledCount})</span>` : ""}
-          ${planEndMs > nowMs ? `<span style="color:#c4b5fd">🟣 Venter</span>` : ""}
+          ${planEndMs > nowMs && !this._isV2() ? `<span style="color:#c4b5fd">🟣 Venter</span>` : ""}
         `;
       }
 

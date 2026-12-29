@@ -365,6 +365,8 @@ class EvLedgerVehicleSensor(CoordinatorEntity[EvLedgerServerCoordinator], Sensor
             "blocks": v.get("blocks"),
             "slot_minutes": 15,
         }
-        if self._field == "charge_status" and (text := status_text(v)):
-            attrs["status_text"] = text
+        if self._field == "charge_status":
+            attrs["server_version"] = data.get("version")
+            if text := status_text(v):
+                attrs["status_text"] = text
         return attrs

@@ -62,7 +62,7 @@ _LOGGER = logging.getLogger(__name__)
 # The send in progress (channels already delivered + push options); see _send_notification.
 _NOTIFY_CTX: contextvars.ContextVar[dict[str, Any] | None] = contextvars.ContextVar("evl_notify_ctx", default=None)
 
-# Charging safety (after the 7 and 9 Dec 2026 charging faults on EnerGitte)
+# Charging safety (after the 7 and 9 Dec 2026 charging faults on bil1)
 FRESH_DATA_HOLD_S = 60.0          # after offline/unknown: act only on data that has been good this long
 TOGGLE_WINDOW_S = 1800.0          # anti-toggle guard window ...
 TOGGLE_MAX_COMMANDS = 6           # ... at most this many start/stop commands per charger in it
@@ -1780,7 +1780,7 @@ class ChargingEngine:
         still shows another current than the plan CURRENT_TAKE_S after our one accepted setting; (3) the plan's start was
         accepted but the charger still waits for authorisation (Zaptec mode 2) after RESTART_NO_TAKE_S. Never when the car
         is the one refusing (the charger offers current and the car takes none, car-side warnings, the car says it is
-        complete): a restart did not clear EnerGitte's cable fault on 9 Dec 2026 – only an unplug did. Never while the
+        complete): a restart did not clear bil1's cable fault on 9 Dec 2026 – only an unplug did. Never while the
         car draws power normally (only a wrong current is fixed while charging)."""
         cid = ch["id"]
         warn = int(getattr(tel, "warnings", 0) or 0)

@@ -5,7 +5,7 @@ import re
 
 # Ordered keyword rules -> /static/cars/<file>
 MODEL_IMAGE_RULES: list[tuple[tuple[str, ...], str]] = [
-    (("model_3", "model 3", "m3_", "tesla_m3", "tesla", "energitte", "gokarten"), "/static/cars/tesla_model_3.webp"),
+    (("model_3", "model 3", "m3_", "tesla_m3", "tesla"), "/static/cars/tesla_model_3.webp"),
     (("model_y", "model y", "my_", "tesla_my"), "/static/cars/tesla_model_3.webp"),
     (("model_s", "model s", "ms_", "tesla_ms"), "/static/cars/tesla_model_3.webp"),
     (("model_x", "model x", "mx_", "tesla_mx"), "/static/cars/tesla_model_3.webp"),

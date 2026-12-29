@@ -27,11 +27,11 @@ class Base(unittest.TestCase):
     def setUp(self) -> None:
         self.tmp = tempfile.TemporaryDirectory()
         self.db = Database(Path(self.tmp.name) / "t.db")
-        self.db.save_vehicle({"id": "veh1", "name": "EnerGitte", "capacity_kwh": 57.5, "target_soc": 80.0,
+        self.db.save_vehicle({"id": "veh1", "name": "Min elbil", "capacity_kwh": 57.5, "target_soc": 80.0,
                               "soc": 50.0, "plugged": 1, "charge_mode": "smart"}, "veh1")
         self.eng = ChargingEngine(self.db, MagicMock())
         self.ch = {"id": "chg1", "name": "TH.Charger"}
-        self.veh = {"id": "veh1", "name": "EnerGitte", "soc": 50.0, "plugged": True}
+        self.veh = {"id": "veh1", "name": "Min elbil", "soc": 50.0, "plugged": True}
 
     def tel(self, state, kwh, power=11000.0, online=True):
         return ChargerTelemetry(state=state, power_w=power, energy_kwh=kwh, online=online)
@@ -198,7 +198,7 @@ class NotifyTests(Base):
             await self.eng._check_night_notifications(v, self._plan(), now + timedelta(minutes=1))
         run(go())
         self.assertEqual(len(sent), 1)
-        self.assertEqual(sent[0][0][1], "EnerGitte er klar: 80 % · 12,3 kWh · 18,40 kr")
+        self.assertEqual(sent[0][0][1], "Min elbil er klar: 80 % · 12,3 kWh · 18,40 kr")
         self.assertEqual(sent[0][1]["icon"], "mdi:car-electric")
 
     def test_morning_receipt_warns_when_target_missed(self):

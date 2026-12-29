@@ -1,4 +1,4 @@
-"""Charging safety after the 7 and 9 Dec 2026 charging faults on EnerGitte.
+"""Charging safety after the 7 and 9 Dec 2026 charging faults on bil1.
 
 What went wrong (from Zaptec charge history, HA history and the code):
 - 9 Dec 02:05-04:39 the charger was offline in Zaptec's cloud (internet on the 4G backup line); at 04:39:36 it came
@@ -210,7 +210,7 @@ class EngineSafety(unittest.TestCase):
         self.db = Database(Path(self.tmp.name) / "test.db")
         self.db.save_charger({"id": "chg1", "name": "TH.Charger", "driver": "simulator", "enabled": 1, "phases": 3,
                               "max_current": 16.0, "min_current": 6.0, "active_vehicle_id": "veh1"})
-        self.db.save_vehicle({"id": "veh1", "name": "EnerGitte", "model_key": "tesla_m3_rwd_lfp_60", "capacity_kwh": 57.5,
+        self.db.save_vehicle({"id": "veh1", "name": "Min elbil", "model_key": "tesla_m3_rwd_lfp_60", "capacity_kwh": 57.5,
                               "chemistry": "lfp", "charge_mode": "now", "target_soc": 100.0, "min_soc": 20.0,
                               "ready_by": "06:15", "soc": 81.0, "plugged": 1, "charging": 0}, "veh1")
         self.eng = ChargingEngine(self.db, MagicMock())
@@ -541,7 +541,7 @@ class EngineSafety(unittest.TestCase):
         run(self.eng.tick())
         self.assertEqual(self.eng._send_notification.await_count, 1)
         title, message = self.eng._send_notification.await_args.args
-        self.assertEqual(title, "EnerGitte lader ikke")
+        self.assertEqual(title, "Min elbil lader ikke")
         self.assertIn("Tag ladekablet ud af bilen og sæt det i igen", message)
         self.assertEqual(self.eng.live_state["chargers"]["chg1"]["fault"]["kind"], "no_current")
         # unplugging clears it, so the next plug-in can report again
@@ -568,14 +568,14 @@ class EngineSafety(unittest.TestCase):
                 return _Resp(200, [])
 
         with patch.object(engine_mod.httpx, "AsyncClient", _HA):
-            self.assertTrue(run(eng._send_notification("EnerGitte lader ikke", "Tag ladekablet ud")))
+            self.assertTrue(run(eng._send_notification("Min elbil lader ikke", "Tag ladekablet ud")))
         self.assertEqual([u for u, _ in sent], ["http://ha:8123/api/services/notify/mobile_app_x",
                                                  "http://ha:8123/api/services/notify/mobile_app_y"])
         data = sent[0][1]["data"]
         self.assertEqual(data["notification_icon"], "mdi:ev-station")
         self.assertEqual(data["notification_icon_color"], "white")
         self.assertEqual(data["color"], "#16a34a")
-        self.assertEqual(sent[0][1]["title"], "EnerGitte lader ikke")
+        self.assertEqual(sent[0][1]["title"], "Min elbil lader ikke")
 
     def test_late_energy_after_an_outage_stays_in_the_session(self) -> None:
         ch = self.db.list_rows("chargers")[0]

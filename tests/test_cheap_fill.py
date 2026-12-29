@@ -57,7 +57,7 @@ def days(kwh: float = 8.0) -> list[dict]:
 
 
 def car(**kw) -> dict:
-    return {"id": "veh1", "name": "EnerGitte", "capacity_kwh": 57.5, "chemistry": "lfp", "target_soc": 80.0,
+    return {"id": "veh1", "name": "Min elbil", "capacity_kwh": 57.5, "chemistry": "lfp", "target_soc": 80.0,
             "min_soc": 20.0, "soc": 80.0, "plugged": True, "ready_by": "07:00", **kw}
 
 
@@ -93,7 +93,7 @@ class Decision(unittest.TestCase):
 
     def test_unplugged_says_plug_in_tonight(self):
         s = cheap_fill.suggest(car(plugged=False), days(), prices(), SAT, 80.0)
-        self.assertTrue(s["text"].startswith("Sæt EnerGitte til i aften – natten til søndag er meget billig "
+        self.assertTrue(s["text"].startswith("Sæt Min elbil til i aften – natten til søndag er meget billig "
                                              "(0,45 kr/kWh). Lad op til 100 %"), s["text"])
 
     def test_no_commute_need_gives_none(self):
@@ -105,13 +105,13 @@ class EngineSide(unittest.TestCase):
         self.tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self.tmp.cleanup)
         self.db = Database(Path(self.tmp.name) / "t.db")
-        self.db.save_vehicle({"id": "veh1", "name": "EnerGitte", "capacity_kwh": 57.5, "chemistry": "lfp",
+        self.db.save_vehicle({"id": "veh1", "name": "Min elbil", "capacity_kwh": 57.5, "chemistry": "lfp",
                               "target_soc": 80.0, "soc": 70.0, "plugged": 0, "charge_mode": "smart",
                               "ready_by": "07:00"}, "veh1")
         self.eng = ChargingEngine(self.db, MagicMock())
         self.eng.prices.slots = prices()
         self.sug = {**cheap_fill.suggest(car(), days(), prices(), SAT, 80.0), "accepted": False}
-        self.eng.live_state = {"vehicles": {"veh1": {"name": "EnerGitte", "cheap_fill": self.sug}}}
+        self.eng.live_state = {"vehicles": {"veh1": {"name": "Min elbil", "cheap_fill": self.sug}}}
 
     def v(self, **kw) -> dict:
         return {**self.db.get_row("vehicles", "veh1"), **kw}
@@ -232,7 +232,7 @@ class CheapFillNight(unittest.TestCase):
             n.db.set_archive("cheap_fill_pending:car", {"night": "2026-12-09", "target_soc": 95.0, "applied": False,
                                                         "until": "2026-12-10T06:15:00+01:00"})
 
-        n = Night(name="EnerGitte", mode="smart", target=80, ready_by="06:15", chemistry="lfp",
+        n = Night(name="Min elbil", mode="smart", target=80, ready_by="06:15", chemistry="lfp",
                   car=Car(capacity_kwh=57.5, displayed_soc=62.0, gap=2.0, limit=100.0), tick_s=60.0,
                   events={"17:10": accept})
         self.addCleanup(n.close)

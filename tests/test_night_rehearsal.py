@@ -171,7 +171,7 @@ class NightRehearsal(unittest.TestCase):
         self.assertEqual([t for _, t, _ in n.notifications], [self.DISAGREE])
 
     def test_cloud_stuck_at_ready_far_below_target_no_guard_start(self) -> None:
-        # a low car whose deadline guard is armed for most of the night (like Gokarten 9-10 Dec at 31 %)
+        # a low car whose deadline guard is armed for most of the night (like bil2 9-10 Dec at 31 %)
         n = nmc_smart(car={"displayed_soc": 33.0}, start_local="2026-12-09T16:00:00", plug_local="2026-12-09T16:17:00",
                       events={"16:29": lambda n: n.db.save_vehicle({"session_target_soc": 100.0}, "car"),
                               "00:30": lambda n: n.cloud.stick("2", 0.0)}).run()

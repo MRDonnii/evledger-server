@@ -489,7 +489,7 @@ class ZaptecChargerDriver(ChargerDriver):
         mode 2 (Connected_Requesting): authorise the session.  mode 5 (Connected_Finished after our 506): 507
         ResumeCharging.  mode 3 (Connected_Charging): already authorised and offering current; the car decides, so
         nothing is sent.  The old escalation 507 -> 501 -> 10001 (DeauthorizeAndStop) + authorise, repeated every
-        20 s by the watchdog, ended and re-created the session every ~4.5 min on 9 Dec 2026 and kept EnerGitte in a
+        20 s by the watchdog, ended and re-created the session every ~4.5 min on 9 Dec 2026 and kept bil1 in a
         charging fault until it was unplugged (22 empty sessions 04:43-06:15).
         """
         if self._refuse_offline("start"):

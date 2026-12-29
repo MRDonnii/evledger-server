@@ -30,7 +30,7 @@ class Base(unittest.TestCase):
         self.db.save_vehicle({"id": "veh1", "name": "Min elbil", "capacity_kwh": 57.5, "target_soc": 80.0,
                               "soc": 50.0, "plugged": 1, "charge_mode": "smart"}, "veh1")
         self.eng = ChargingEngine(self.db, MagicMock())
-        self.ch = {"id": "chg1", "name": "TH.Charger"}
+        self.ch = {"id": "chg1", "name": "Lader1"}
         self.veh = {"id": "veh1", "name": "Min elbil", "soc": 50.0, "plugged": True}
 
     def tel(self, state, kwh, power=11000.0, online=True):

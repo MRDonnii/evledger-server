@@ -208,7 +208,7 @@ class EngineSafety(unittest.TestCase):
     def setUp(self) -> None:
         self.tmp = tempfile.TemporaryDirectory()
         self.db = Database(Path(self.tmp.name) / "test.db")
-        self.db.save_charger({"id": "chg1", "name": "TH.Charger", "driver": "simulator", "enabled": 1, "phases": 3,
+        self.db.save_charger({"id": "chg1", "name": "Lader1", "driver": "simulator", "enabled": 1, "phases": 3,
                               "max_current": 16.0, "min_current": 6.0, "active_vehicle_id": "veh1"})
         self.db.save_vehicle({"id": "veh1", "name": "Min elbil", "model_key": "tesla_m3_rwd_lfp_60", "capacity_kwh": 57.5,
                               "chemistry": "lfp", "charge_mode": "now", "target_soc": 100.0, "min_soc": 20.0,
@@ -580,7 +580,7 @@ class EngineSafety(unittest.TestCase):
     def test_late_energy_after_an_outage_stays_in_the_session(self) -> None:
         ch = self.db.list_rows("chargers")[0]
         veh = self.db.list_rows("vehicles")[0]
-        active = self.db.add_session({"vehicle_id": "veh1", "charger_id": "chg1", "charger_name": "TH.Charger",
+        active = self.db.add_session({"vehicle_id": "veh1", "charger_id": "chg1", "charger_name": "Lader1",
                                       "kwh": 0.716, "cost": 1.39, "start_soc": 35.0, "end_soc": 35.0})
         active["_last_energy"] = 0.716
         self.eng._active_sessions["chg1"] = active

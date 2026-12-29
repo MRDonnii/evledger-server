@@ -108,7 +108,13 @@
 
     _activeModeKey() {
       const curMode = String(this._hass?.states?.[this._config.mode_entity]?.state || "").toLowerCase();
-      if (this._isV2()) return curMode === "price_cap" ? "smart" : curMode === "pause" ? "off" : curMode;
+      if (this._isV2()) {
+        // The select can still say Smart or Lad nu while the charging is stopped or a guest has the charger, so the status comes first.
+        if (/Klar til gæst|Gæst lader|gæstens kabel/.test(this._statusText())) return "";
+        const status = this._hass?.states?.[String(this._config.entity || "").replace(/_commute_advisor$/, "_charge_status")]?.state;
+        if (status === "paused" || curMode === "pause") return "off";
+        return curMode === "price_cap" ? "smart" : curMode;
+      }
       const a = this._getState()?.attributes || {};
       if (a.one_time_active) return "onetime";
       if (curMode === "smart" && a.week_plan_enabled) return "schedule";
@@ -858,7 +864,9 @@
           ev.preventDefault();
           const mode = btn.dataset.mode;
           const activeKey = this._activeModeKey();
-          if (mode === activeKey && mode !== "onetime") {
+          // EV Ledger 2.x: Smart and Lad nu are sent also when already chosen (that press clears a stop or a failed start).
+          const again = this._isV2() && mode !== "off";
+          if (mode === activeKey && mode !== "onetime" && !again) {
             // Already chosen: a tap only takes back another button that waits for its second tap.
             if (this._armedMode) { clearTimeout(this._armTimer); this._armedMode = null; this._syncModeButtons(); }
             return;
@@ -879,7 +887,11 @@
             if (dr) { dr.hidden = true; dr.style.display = "none"; }
             if (this._isV2()) {
               // One choice, one call. The plan itself is edited in one place and is never changed by these buttons.
-              await this._hass.callService("select", "select_option", { entity_id: this._config.mode_entity, option: mode });
+              const now = String(this._hass?.states?.[this._config.mode_entity]?.state || "").toLowerCase();
+              const option = mode === "smart" && now === "price_cap" ? "price_cap" : mode; // Smart keeps the price limit
+              if (this._sentMode?.option === option && Date.now() - this._sentMode.at < 3000) return; // a double tap
+              this._sentMode = { option, at: Date.now() };
+              await this._hass.callService("select", "select_option", { entity_id: this._config.mode_entity, option });
             } else if (mode === "schedule" && vid) {
               await this._hass.callService("evledger_server", "save_vehicle_plan", {
                 vehicle_id: vid,

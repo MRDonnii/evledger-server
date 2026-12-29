@@ -2,9 +2,11 @@
 from __future__ import annotations
 
 import asyncio
+import json
 import shutil
 import tarfile
 import tempfile
+import time
 from pathlib import Path
 from typing import Any
 
@@ -15,8 +17,10 @@ from homeassistant.core import HomeAssistant
 from homeassistant.helpers.aiohttp_client import async_get_clientsession
 from homeassistant.helpers.device_registry import DeviceInfo
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
+from homeassistant.loader import async_get_integration
 from homeassistant.helpers.update_coordinator import CoordinatorEntity
 
+from .compat import is_v2
 from .const import DOMAIN
 from .coordinator import EvLedgerServerCoordinator
 
@@ -24,15 +28,27 @@ GITHUB_REPO = "MRDonnii/evledger-server"
 TARBALL_URL = f"https://github.com/{GITHUB_REPO}/archive/refs/heads/main.tar.gz"
 INTEGRATION_DIR = Path(__file__).resolve().parent
 LOCAL_COMMIT_FILE = INTEGRATION_DIR / ".installed_commit"
+MANIFEST_FILE = INTEGRATION_DIR / "manifest.json"
+DISK_CHECK_S = 600  # the manifest on disk is read at most every 10 minutes
+
+
+def _read_disk_version() -> str | None:
+    try:
+        return str(json.loads(MANIFEST_FILE.read_text(encoding="utf-8"))["version"])
+    except (OSError, ValueError, KeyError, TypeError):
+        return None
 
 
 async def async_setup_entry(
     hass: HomeAssistant, entry: ConfigEntry, async_add_entities: AddEntitiesCallback
 ) -> None:
     coordinator: EvLedgerServerCoordinator = hass.data[DOMAIN][entry.entry_id]
+    # The version Home Assistant loaded at start. It stays the same until Home Assistant is restarted.
+    integration = await async_get_integration(hass, DOMAIN)
+    running_version = str(integration.version) if integration.version else None
     async_add_entities([
         EvLedgerServerUpdateEntity(coordinator),
-        EvLedgerHaIntegrationUpdateEntity(coordinator),
+        EvLedgerHaIntegrationUpdateEntity(coordinator, running_version),
     ])
 
 
@@ -104,17 +120,24 @@ class EvLedgerServerUpdateEntity(CoordinatorEntity[EvLedgerServerCoordinator], U
 
 
 class EvLedgerHaIntegrationUpdateEntity(CoordinatorEntity[EvLedgerServerCoordinator], UpdateEntity):
-    """Update entity for the EV Ledger Home Assistant custom integration."""
+    """Update entity for the EV Ledger Home Assistant custom integration.
+
+    With the 2.x server it compares the running version with the one on disk (a difference means "restart").
+    The server's version says nothing about the integration, and nothing is downloaded from here.
+    With a 1.x server it works as before: compare with GitHub and install from there.
+    """
 
     _attr_has_entity_name = True
     _attr_name = "HA integration"
     _attr_title = "EV Ledger – Smart Charge (Home Assistant integration)"
     _attr_icon = "mdi:home-assistant"
-    _attr_supported_features = UpdateEntityFeature.INSTALL | UpdateEntityFeature.RELEASE_NOTES
     _attr_release_url = f"https://github.com/{GITHUB_REPO}/commits/main"
 
-    def __init__(self, coordinator: EvLedgerServerCoordinator) -> None:
+    def __init__(self, coordinator: EvLedgerServerCoordinator, running_version: str | None) -> None:
         super().__init__(coordinator)
+        self._running_version = running_version
+        self._disk_version: str | None = None
+        self._disk_checked = 0.0
         self._attr_unique_id = "evledger_ha_integration_update"
         self.entity_id = "update.ev_ledger_server_ev_ledger_ha_integration"
         self._sha_cache = ""
@@ -127,6 +150,35 @@ class EvLedgerHaIntegrationUpdateEntity(CoordinatorEntity[EvLedgerServerCoordina
 
     def _info(self) -> dict[str, Any]:
         return (self.coordinator.data or {}).get("update_info") or {}
+
+    def _v2(self) -> bool:
+        return is_v2(self.coordinator.data)
+
+    @property
+    def supported_features(self) -> UpdateEntityFeature:
+        if self._v2():
+            return UpdateEntityFeature.RELEASE_NOTES
+        return UpdateEntityFeature.INSTALL | UpdateEntityFeature.RELEASE_NOTES
+
+    async def _async_check_disk(self) -> None:
+        self._disk_checked = time.monotonic()
+        version = await self.hass.async_add_executor_job(_read_disk_version)
+        if version and version != self._disk_version:
+            self._disk_version = version
+            self.async_write_ha_state()
+
+    def _handle_coordinator_update(self) -> None:
+        if time.monotonic() - self._disk_checked >= DISK_CHECK_S:
+            self.hass.async_create_task(self._async_check_disk())
+        super()._handle_coordinator_update()
+
+    def _restart_needed(self) -> bool:
+        return bool(self._disk_version) and self._disk_version != self._running_version
+
+    def version_is_newer(self, latest_version: str, installed_version: str) -> bool:
+        if self._v2():  # any difference needs a restart, also after going back to an older version
+            return latest_version != installed_version
+        return super().version_is_newer(latest_version, installed_version)
 
     @staticmethod
     def _read_local_sha() -> str:
@@ -144,10 +196,13 @@ class EvLedgerHaIntegrationUpdateEntity(CoordinatorEntity[EvLedgerServerCoordina
     async def async_added_to_hass(self) -> None:
         await super().async_added_to_hass()
         self._sha_cache = await self.hass.async_add_executor_job(self._read_local_sha)
+        await self._async_check_disk()
         self.async_write_ha_state()
 
     @property
     def installed_version(self) -> str | None:
+        if self._v2():
+            return self._running_version
         info = self._info()
         ver = info.get("current_version") or "0.25.0"
         sha = self._local_sha()
@@ -155,6 +210,8 @@ class EvLedgerHaIntegrationUpdateEntity(CoordinatorEntity[EvLedgerServerCoordina
 
     @property
     def latest_version(self) -> str | None:
+        if self._v2():
+            return self._disk_version or self._running_version
         info = self._info()
         ver = info.get("current_version") or "0.25.0"
         sha = info.get("latest_commit") or ""
@@ -164,10 +221,19 @@ class EvLedgerHaIntegrationUpdateEntity(CoordinatorEntity[EvLedgerServerCoordina
 
     @property
     def release_summary(self) -> str | None:
+        if self._v2():
+            if not self._restart_needed():
+                return None
+            return (
+                f"Version {self._disk_version} ligger klar. "
+                "Genstart Home Assistant for at tage den nye version i brug."
+            )
         commits = self._info().get("commits") or []
         return str(commits[0].get("message") or "")[:240] if commits else None
 
     async def async_release_notes(self) -> str | None:
+        if self._v2():
+            return self.release_summary or f"Home Assistant kører version {self._running_version}."
         return _format_release_notes(self._info())
 
     async def async_install(self, version: str | None, backup: bool, **kwargs: Any) -> None:

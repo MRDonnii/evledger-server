@@ -4,7 +4,9 @@ from __future__ import annotations
 import asyncio
 import logging
 import time as time_mod
+from collections.abc import Awaitable, Callable
 from datetime import timedelta
+from functools import wraps
 from typing import Any
 
 import aiohttp
@@ -34,6 +36,19 @@ async def _raise_server_error(resp: aiohttp.ClientResponse) -> None:
     if not isinstance(message, str) or not message.strip():
         message = f"EV Ledger kunne ikke udføre det (fejl {resp.status}). Prøv igen om lidt."
     raise HomeAssistantError(message.strip())
+
+
+def _friendly(func: Callable[..., Awaitable[Any]]) -> Callable[..., Awaitable[Any]]:
+    """A lost connection becomes a plain Danish message instead of "Unknown error"."""
+
+    @wraps(func)
+    async def wrapper(*args: Any, **kwargs: Any) -> Any:
+        try:
+            return await func(*args, **kwargs)
+        except (aiohttp.ClientError, TimeoutError) as err:
+            raise HomeAssistantError("EV Ledger svarer ikke lige nu. Prøv igen om lidt.") from err
+
+    return wrapper
 
 
 class EvLedgerServerCoordinator(DataUpdateCoordinator[dict[str, Any]]):
@@ -142,6 +157,7 @@ class EvLedgerServerCoordinator(DataUpdateCoordinator[dict[str, Any]]):
             self._follow_up = None
         await super().async_shutdown()
 
+    @_friendly
     async def async_patch_vehicle(self, vehicle_id: str, patch: dict[str, Any]) -> None:
         async with self._session.patch(
             f"{self.base_url}/api/vehicles/{vehicle_id}",
@@ -152,6 +168,7 @@ class EvLedgerServerCoordinator(DataUpdateCoordinator[dict[str, Any]]):
             await _raise_server_error(resp)
         await self._async_after_command(vehicle_id, patch.get("charge_mode"))
 
+    @_friendly
     async def async_patch_charger(self, charger_id: str, patch: dict[str, Any]) -> None:
         async with self._session.patch(
             f"{self.base_url}/api/chargers/{charger_id}",
@@ -162,6 +179,7 @@ class EvLedgerServerCoordinator(DataUpdateCoordinator[dict[str, Any]]):
             await _raise_server_error(resp)
         await self._async_after_command()
 
+    @_friendly
     async def async_answer_cheap_fill(self, vehicle_id: str, night: str, yes: bool) -> None:
         """The answer to "Fyld op når det er billigt" (the push's "Ja, lad op" / "Nej tak")."""
         async with self._session.post(
@@ -173,6 +191,7 @@ class EvLedgerServerCoordinator(DataUpdateCoordinator[dict[str, Any]]):
             await _raise_server_error(resp)
         await self._async_after_command()
 
+    @_friendly
     async def async_sync_vehicle(self, vehicle_id: str) -> None:
         async with self._session.post(
             f"{self.base_url}/api/vehicles/{vehicle_id}/sync",
@@ -182,6 +201,7 @@ class EvLedgerServerCoordinator(DataUpdateCoordinator[dict[str, Any]]):
             await _raise_server_error(resp)
         await self._async_after_command()
 
+    @_friendly
     async def async_vehicle_command(
         self, vehicle_id: str, command: str, params: dict[str, Any] | None = None
     ) -> dict[str, Any]:
@@ -196,6 +216,7 @@ class EvLedgerServerCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         await self._async_after_command()
         return data if isinstance(data, dict) else {"ok": True}
 
+    @_friendly
     async def async_apply_server_update(self) -> dict[str, Any]:
         async with self._session.post(
             f"{self.base_url}/api/system/update/apply",
@@ -207,6 +228,7 @@ class EvLedgerServerCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         self._update_checked_at = 0.0
         return data if isinstance(data, dict) else {"ok": True}
 
+    @_friendly
     async def async_commute_suggest(self, query: str) -> list[dict[str, Any]]:
         async with self._session.get(
             f"{self.base_url}/api/commute/suggest",
@@ -218,6 +240,7 @@ class EvLedgerServerCoordinator(DataUpdateCoordinator[dict[str, Any]]):
             data = await resp.json()
             return data if isinstance(data, list) else []
 
+    @_friendly
     async def async_commute_route(self, home_address: str, dest_address: str) -> dict[str, Any]:
         async with self._session.post(
             f"{self.base_url}/api/commute/route",
@@ -234,6 +257,7 @@ class EvLedgerServerCoordinator(DataUpdateCoordinator[dict[str, Any]]):
     async def async_save_vehicle_plan(self, vehicle_id: str, plan: dict[str, Any]) -> None:
         await self.async_patch_vehicle(vehicle_id, dict(plan))
 
+    @_friendly
     async def async_set_dry_run(self, enabled: bool) -> None:
         async with self._session.put(
             f"{self.base_url}/api/settings",
@@ -244,6 +268,7 @@ class EvLedgerServerCoordinator(DataUpdateCoordinator[dict[str, Any]]):
             await _raise_server_error(resp)
         await self._async_after_command()
 
+    @_friendly
     async def async_save_tyres(self, payload: dict[str, Any]) -> None:
         async with self._session.post(
             f"{self.base_url}/api/tyres",

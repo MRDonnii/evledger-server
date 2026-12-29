@@ -858,7 +858,11 @@
           ev.preventDefault();
           const mode = btn.dataset.mode;
           const activeKey = this._activeModeKey();
-          if (mode === activeKey && mode !== "onetime" && !this._armedMode) return;
+          if (mode === activeKey && mode !== "onetime") {
+            // Already chosen: a tap only takes back another button that waits for its second tap.
+            if (this._armedMode) { clearTimeout(this._armTimer); this._armedMode = null; this._syncModeButtons(); }
+            return;
+          }
           if (this._armedMode === mode) {
             clearTimeout(this._armTimer);
             this._armedMode = null;

@@ -61,6 +61,15 @@ def status_text(item: dict[str, Any]) -> str | None:
     return text or None
 
 
+def vehicle_history(data: dict[str, Any] | None, vid: str) -> dict[str, Any]:
+    """This car's own totals. An older server only sends one common set, which is then used as before."""
+    history = (data or {}).get("history") or {}
+    per_vehicle = history.get("vehicles")
+    if isinstance(per_vehicle, dict):
+        return per_vehicle.get(vid) or {}
+    return history
+
+
 def remove_entities(hass: HomeAssistant, platform: str, unique_ids: Iterable[str]) -> None:
     """Remove entities this server no longer uses from the entity registry."""
     registry = er.async_get(hass)

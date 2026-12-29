@@ -1,15 +1,17 @@
 """Coordinator communicating with the standalone EV Ledger – Smart Charge Docker instance."""
 from __future__ import annotations
 
+import asyncio
 import logging
 import time as time_mod
 from datetime import timedelta
 from typing import Any
 
 import aiohttp
-from homeassistant.core import HomeAssistant
+from homeassistant.core import CALLBACK_TYPE, HomeAssistant
 from homeassistant.exceptions import ConfigEntryAuthFailed, HomeAssistantError
 from homeassistant.helpers.aiohttp_client import async_get_clientsession
+from homeassistant.helpers.event import async_call_later
 from homeassistant.helpers.update_coordinator import DataUpdateCoordinator, UpdateFailed
 
 from .const import DOMAIN
@@ -47,6 +49,7 @@ class EvLedgerServerCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         self._session = async_get_clientsession(hass)
         self._update_cache: dict[str, Any] = {}
         self._update_checked_at: float = 0.0
+        self._follow_up: CALLBACK_TYPE | None = None
 
     def _headers(self) -> dict[str, str]:
         return {
@@ -98,6 +101,47 @@ class EvLedgerServerCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         except Exception as err:
             raise UpdateFailed(f"Error communicating with EV Ledger – Smart Charge: {err}") from err
 
+    async def _async_after_command(self, vehicle_id: str | None = None, mode: str | None = None) -> None:
+        """Show the result of a press right away instead of at the next poll.
+
+        The server answers before it has made its new plan, so an immediate read still holds the
+        old choice. Wait until it shows the chosen mode, and look once more when the charger has reacted.
+        """
+        if self._follow_up:
+            self._follow_up()
+            self._follow_up = None
+        vehicle = ((self.data or {}).get("vehicles") or {}).get(vehicle_id) if vehicle_id else None
+        if mode and isinstance(vehicle, dict):
+            vehicle["charge_mode"] = mode  # the server has accepted it
+            self.async_update_listeners()
+        for _ in range(4):
+            await asyncio.sleep(1)
+            state = await self._async_read_state()
+            if state is None:
+                return  # the ordinary poll reports a lost connection
+            now = ((state.get("vehicles") or {}).get(vehicle_id) or {}).get("charge_mode") if vehicle_id else None
+            if not mode or now == mode or mode in ("solar", "solar_cheapest", "pause"):
+                break
+        self.async_set_updated_data(state)
+
+        async def _look_again(_now: Any) -> None:
+            self._follow_up = None
+            await self.async_refresh()
+
+        self._follow_up = async_call_later(self.hass, 6, _look_again)
+
+    async def _async_read_state(self) -> dict[str, Any] | None:
+        try:
+            return await self._async_update_data()
+        except (UpdateFailed, ConfigEntryAuthFailed):
+            return None
+
+    async def async_shutdown(self) -> None:
+        if self._follow_up:
+            self._follow_up()
+            self._follow_up = None
+        await super().async_shutdown()
+
     async def async_patch_vehicle(self, vehicle_id: str, patch: dict[str, Any]) -> None:
         async with self._session.patch(
             f"{self.base_url}/api/vehicles/{vehicle_id}",
@@ -106,7 +150,7 @@ class EvLedgerServerCoordinator(DataUpdateCoordinator[dict[str, Any]]):
             timeout=aiohttp.ClientTimeout(total=10),
         ) as resp:
             await _raise_server_error(resp)
-        await self.async_request_refresh()
+        await self._async_after_command(vehicle_id, patch.get("charge_mode"))
 
     async def async_patch_charger(self, charger_id: str, patch: dict[str, Any]) -> None:
         async with self._session.patch(
@@ -116,7 +160,7 @@ class EvLedgerServerCoordinator(DataUpdateCoordinator[dict[str, Any]]):
             timeout=aiohttp.ClientTimeout(total=10),
         ) as resp:
             await _raise_server_error(resp)
-        await self.async_request_refresh()
+        await self._async_after_command()
 
     async def async_answer_cheap_fill(self, vehicle_id: str, night: str, yes: bool) -> None:
         """The answer to "Fyld op når det er billigt" (the push's "Ja, lad op" / "Nej tak")."""
@@ -127,7 +171,7 @@ class EvLedgerServerCoordinator(DataUpdateCoordinator[dict[str, Any]]):
             timeout=aiohttp.ClientTimeout(total=25),
         ) as resp:
             await _raise_server_error(resp)
-        await self.async_request_refresh()
+        await self._async_after_command()
 
     async def async_sync_vehicle(self, vehicle_id: str) -> None:
         async with self._session.post(
@@ -136,7 +180,7 @@ class EvLedgerServerCoordinator(DataUpdateCoordinator[dict[str, Any]]):
             timeout=aiohttp.ClientTimeout(total=20),
         ) as resp:
             await _raise_server_error(resp)
-        await self.async_request_refresh()
+        await self._async_after_command()
 
     async def async_vehicle_command(
         self, vehicle_id: str, command: str, params: dict[str, Any] | None = None
@@ -149,7 +193,7 @@ class EvLedgerServerCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         ) as resp:
             await _raise_server_error(resp)
             data = await resp.json()
-        await self.async_request_refresh()
+        await self._async_after_command()
         return data if isinstance(data, dict) else {"ok": True}
 
     async def async_apply_server_update(self) -> dict[str, Any]:
@@ -198,7 +242,7 @@ class EvLedgerServerCoordinator(DataUpdateCoordinator[dict[str, Any]]):
             timeout=aiohttp.ClientTimeout(total=10),
         ) as resp:
             await _raise_server_error(resp)
-        await self.async_request_refresh()
+        await self._async_after_command()
 
     async def async_save_tyres(self, payload: dict[str, Any]) -> None:
         async with self._session.post(
@@ -208,7 +252,7 @@ class EvLedgerServerCoordinator(DataUpdateCoordinator[dict[str, Any]]):
             timeout=aiohttp.ClientTimeout(total=10),
         ) as resp:
             await _raise_server_error(resp)
-        await self.async_request_refresh()
+        await self._async_after_command()
 
     async def async_get_price_chart(self, vehicle_id: str | None = None) -> dict[str, Any]:
         async with self._session.get(

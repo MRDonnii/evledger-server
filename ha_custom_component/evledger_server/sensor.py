@@ -17,7 +17,7 @@ from homeassistant.helpers.entity_platform import AddEntitiesCallback
 from homeassistant.helpers.update_coordinator import CoordinatorEntity
 from homeassistant.util import dt as dt_util, slugify
 
-from .compat import known_status, status_text
+from .compat import known_status, status_text, vehicle_history
 from .const import DOMAIN
 from .coordinator import EvLedgerServerCoordinator
 
@@ -263,7 +263,7 @@ class EvLedgerVehicleSensor(CoordinatorEntity[EvLedgerServerCoordinator], Sensor
                     return ch.get("power_w", 0.0)
             return 0.0
         if self._bucket == "history":
-            h = data.get("history") or {}
+            h = vehicle_history(data, self._vid)
             if self._field == "cost_per_km":
                 km = float(h.get("total_km") or 0.0)
                 cost = float(h.get("total_cost") or 0.0)
@@ -284,7 +284,7 @@ class EvLedgerVehicleSensor(CoordinatorEntity[EvLedgerServerCoordinator], Sensor
         if self._bucket == "telemetry":
             t = v.get("telemetry") or {}
             if self._field == "odometer_km" and t.get("odometer_km") is None:
-                return (data.get("history") or {}).get("odometer_km")
+                return vehicle_history(data, self._vid).get("odometer_km")
             return t.get(self._field)
         if self._field == "commute_advisor":
             adv = v.get("commute_advice")
@@ -302,10 +302,10 @@ class EvLedgerVehicleSensor(CoordinatorEntity[EvLedgerServerCoordinator], Sensor
     def extra_state_attributes(self) -> dict[str, Any] | None:
         data = self.coordinator.data or {}
         if self._bucket == "vstats" and self._field == "cost_year":
-            cc = (data.get("history") or {}).get("cost_chart")
+            cc = vehicle_history(data, self._vid).get("cost_chart")
             return cc if isinstance(cc, dict) else None
         if self._bucket == "history":
-            h = data.get("history") or {}
+            h = vehicle_history(data, self._vid)
             if self._field == "last_trip":
                 return h.get("last_trip") if isinstance(h.get("last_trip"), dict) else None
             if self._field == "last_charge":
